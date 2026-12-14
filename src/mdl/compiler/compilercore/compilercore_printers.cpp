@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -52,7 +28,10 @@
 #include <inttypes.h>
 
 #include "compilercore_cc_conf.h"
+#include "compilercore_comment.h"
+#include "compilercore_comment_replay.h"
 #include "compilercore_mangle.h"
+#include "compilercore_modules.h"
 #include "compilercore_printers.h"
 #include "compilercore_tools.h"
 #include "compilercore_wchar_support.h"
@@ -64,6 +43,88 @@ inline bool isfinite(double v)
 {
     return -HUGE_VAL < v && v < HUGE_VAL;
 }
+
+namespace {
+
+/// Get the point that is later in the source text.
+Source_point get_later_point(
+    Source_point const &first,
+    Source_point const &second)
+{
+    if (first.is_before(second)) {
+        return second;
+    }
+    return first;
+}
+
+/// Get the end of a node that has a name, an initializer and annotations (in this order): the end
+/// of the last of the parts that it has. This is a member of a struct or an enum, or the header
+/// of a struct or an enum (which has no initializer).
+///
+/// \param name         the name of the node
+/// \param init         the initializer of the node, or NULL
+/// \param annotations  the annotations of the node, or NULL
+Source_point get_named_node_end_point(
+    ISimple_name const      *name,
+    IExpression const       *init,
+    IAnnotation_block const *annotations)
+{
+    Source_point end = Source_point::get_end(name->access_position());
+    if (init != NULL) {
+        end = get_later_point(end, Source_point::get_end(init->access_position()));
+    }
+    if (annotations != NULL) {
+        end = get_later_point(end, Source_point::get_end(annotations->access_position()));
+    }
+    return end;
+}
+
+/// Get the begin of the first declaration of a module that comes from the source text, starting
+/// at an index. The declarations that the compiler added have no position.
+///
+/// \param module       the module
+/// \param first_index  the index of the first declaration that is looked at
+///
+/// \return the begin of the declaration, an invalid point if there is none
+Source_point get_declaration_begin_point(
+    IModule const *module,
+    size_t        first_index)
+{
+    for (size_t i = first_index, n = module->get_declaration_count(); i < n; ++i) {
+        IDeclaration const *decl = module->get_declaration(i);
+        Source_point begin = Source_point::get_start(decl->access_position());
+        if (begin.is_valid()) {
+            return begin;
+        }
+    }
+    return Source_point(0, 0);
+}
+
+/// Get the end of an expression.
+///
+/// \param expr  the expression, or NULL
+///
+/// \return the end of the expression, or an invalid point if there is no expression
+Source_point get_expression_end_point(IExpression const *expr)
+{
+    if (expr == NULL) {
+        return Source_point(0, 0);
+    }
+    return Source_point::get_end(expr->access_position());
+}
+
+/// Check if the source text has a blank line between a comment and what follows it.
+///
+/// \param comment     the comment
+/// \param next_start  the begin of what follows the comment in the source text
+bool has_blank_line_after(
+    Comment const      &comment,
+    Source_point const &next_start)
+{
+    return next_start.get_line() > comment.get_end_line() + 1;
+}
+
+}  // anonymous
 
 /// Captured output stream.
 class Captured_color_stream MDL_FINAL : public Allocator_interface_implement<IOutput_stream_colored>
@@ -472,7 +533,7 @@ restart:
             if (p_type->get_address_space() != 0) {
                 this->write('<');
                 this->push_color(ISyntax_coloring::C_LITERAL);
-                this->write(long(p_type->get_address_space()));
+                this->write(size_t(p_type->get_address_space()));
                 this->pop_color();
                 this->write('>');
             }
@@ -489,7 +550,7 @@ restart:
             if (r_type->get_address_space() != 0) {
                 this->write('<');
                 this->push_color(ISyntax_coloring::C_LITERAL);
-                this->write(long(r_type->get_address_space()));
+                this->write(size_t(r_type->get_address_space()));
                 this->pop_color();
                 this->write('>');
             }
@@ -513,7 +574,10 @@ Printer::Printer(IAllocator *alloc, IOutput_stream *ostr)
 : Base(alloc)
 , m_type_printer(ostr, this, /*show_extra_modifiers=*/false)
 , m_version(IMDL::MDL_LATEST_VERSION)
+, m_module_name(NULL)
+, m_current_constant(NULL)
 , m_indent(0)
+, m_replay(NULL)
 , m_color_output(false)
 , m_show_positions(false)
 , m_show_mdl_versions(false)
@@ -996,7 +1060,7 @@ void Printer::print_type_prefix(IType_enum const *e_type)
 }
 
 // Returns true if a variable declaration of kind T v(a); can be rewritten as T v = a;
-bool Printer::can_rewite_constructor_init(IExpression const * init)
+bool Printer::can_rewrite_constructor_init(IExpression const * init)
 {
     // need semantic info to decide
     return false;
@@ -1041,20 +1105,24 @@ void Printer::print_resource(IValue_resource const *res)
                 printf(" /* tag %d, version %u */", tex->get_tag_value(), tex->get_tag_version());
             }
             print(", ");
-            char const *s = "gamma_default";
-            switch (tex->get_gamma_mode()) {
-            case IValue_texture::gamma_default:
-                s = "gamma_default";
-                break;
-            case IValue_texture::gamma_linear:
-                s = "gamma_linear";
-                break;
-            case IValue_texture::gamma_srgb:
-                s = "gamma_srgb";
-                break;
+            if (m_version >= IMDL::MDL_VERSION_1_12) {
+                print(tex->get_color_space());
+            } else {
+                char const *s = "gamma_default";
+                switch (get_texture_gamma_mode(tex)) {
+                case IValue_texture::gamma_default:
+                    s = "gamma_default";
+                    break;
+                case IValue_texture::gamma_linear:
+                    s = "gamma_linear";
+                    break;
+                case IValue_texture::gamma_srgb:
+                    s = "gamma_srgb";
+                    break;
+                }
+                print("::tex::");
+                print(s);
             }
-            print("::tex::");
-            print(s);
 
             if (is_tex_2d(tex_type) || is_tex_3d(tex_type)) {
                 // 2D and 3D textures have a selector
@@ -1321,6 +1389,32 @@ void Printer::print(IValue const *value)
         {
             IValue_struct const *v = cast<IValue_struct>(value);
             IType_struct const  *type = cast<IType_struct>(v->get_type()->skip_type_alias());
+
+            if (type->get_predefined_id() == IType_struct::SID_COLOR_SPACE) {
+                if (char const *origin = v->get_origin_identifier()) {
+                    bool is_own_initializer = false;
+                    char const *local_name = NULL;
+                    if (m_module_name != NULL) {
+                        size_t const module_name_length = strlen(m_module_name);
+                        size_t const origin_length = strlen(origin);
+                        bool const is_current_module =
+                            origin_length > module_name_length + 2 &&
+                            strncmp(origin, m_module_name, module_name_length) == 0 &&
+                            origin[module_name_length] == ':' &&
+                            origin[module_name_length + 1] == ':';
+                        if (is_current_module) {
+                            local_name = origin + module_name_length + 2;
+                            is_own_initializer =
+                                m_current_constant != NULL &&
+                                strcmp(local_name, m_current_constant->get_name()) == 0;
+                        }
+                    }
+                    if (!is_own_initializer) {
+                        print(local_name != NULL ? local_name : origin);
+                        break;
+                    }
+                }
+            }
 
             print_type(type);
             print('(');
@@ -1729,8 +1823,21 @@ void Printer::print(IStatement const *stmt)
 // Print statement.
 void Printer::print(IStatement const *stmt, bool is_toplevel)
 {
+    print(stmt, is_toplevel, /*next_begin=*/Source_point(0, 0));
+}
+
+// Print statement that is followed by another statement.
+void Printer::print(
+    IStatement const   *stmt,
+    bool               is_toplevel,
+    Source_point const &next_begin)
+{
+    Source_point const stmt_begin = Source_point::get_start(stmt->access_position());
+    Source_point const stmt_end   = Source_point::get_end(stmt->access_position());
+
     if (is_toplevel) {
         nl();
+        print_leading_comments(stmt_begin);
         print_position(stmt);
     }
     switch (stmt->get_kind()) {
@@ -1744,10 +1851,27 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
         {
             IStatement_compound const *blk = cast<IStatement_compound>(stmt);
             print('{');
+
+            // a comment behind the { on its line stays there
+            Source_point first_begin(0, 0);
+            if (blk->get_statement_count() > 0) {
+                first_begin = Source_point::get_start(blk->get_statement(0)->access_position());
+            }
+            print_trailing_comments(stmt_begin, first_begin);
+
             ++m_indent;
             for (size_t i = 0, n = blk->get_statement_count(); i < n; ++i) {
-                print(blk->get_statement(i));
+                // the next statement, or the } of the block behind the last one
+                Source_point child_next_begin = stmt_end;
+                if (i + 1 < n) {
+                    child_next_begin =
+                        Source_point::get_start(blk->get_statement(i + 1)->access_position());
+                }
+                print(blk->get_statement(i), /*is_toplevel=*/true, child_next_begin);
             }
+
+            // the comments behind the last statement
+            print_closing_comments(stmt_end);
             --m_indent;
             nl();
             print('}');
@@ -1780,6 +1904,10 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
             IStatement const *t_stmt = i->get_then_statement();
             bool is_block = is<IStatement_compound>(t_stmt);
 
+            // The comments in the header (up to the then statement) are inside the if statement
+            // and have no place.
+            skip_inner_comments(Source_point::get_start(t_stmt->access_position()));
+
             if (is_block) {
                 print(' ');
                 print(t_stmt, /*is_toplevel=*/false);
@@ -1789,8 +1917,13 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
                     need_extra_block = true;
                     print(" {");
                 }
+                // what follows the then statement: the else statement or the next statement
+                Source_point then_next_begin = next_begin;
+                if (IStatement const *else_stmt = i->get_else_statement()) {
+                    then_next_begin = Source_point::get_start(else_stmt->access_position());
+                }
                 ++m_indent;
-                print(t_stmt);
+                print(t_stmt, /*is_toplevel=*/true, then_next_begin);
                 --m_indent;
                 if (need_extra_block) {
                     nl();
@@ -1800,17 +1933,29 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
 
             if (IStatement const *e_stmt = i->get_else_statement()) {
                 if (is_block) {
-                    print(' ');
+                    // A comment behind the } of the then block stays there. A line comment hides
+                    // everything behind it, so the else needs a new line then.
+                    Source_point const then_end = Source_point::get_end(t_stmt->access_position());
+                    Source_point const else_begin =
+                        Source_point::get_start(e_stmt->access_position());
+                    if (print_trailing_comments(then_end, else_begin)) {
+                        nl();
+                    } else {
+                        print(' ');
+                    }
                 } else {
                     nl();
                 }
                 keyword("else");
+
+                // the comments between the end of the then statement and the else statement
+                skip_inner_comments(Source_point::get_start(e_stmt->access_position()));
                 if (is<IStatement_compound>(e_stmt) || is<IStatement_if>(e_stmt)) {
                     print(' ');
                     print(e_stmt, /*is_toplevel=*/false);
                 } else {
                     ++m_indent;
-                    print(e_stmt);
+                    print(e_stmt, /*is_toplevel=*/true, next_begin);
                     --m_indent;
                 }
             }
@@ -1820,19 +1965,38 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
         {
             IStatement_case const *c = cast<IStatement_case>(stmt);
 
+            // The end of the label: comments inside the label are not printed, comments behind
+            // it on its line stay there.
+            Source_point label_end = stmt_begin;
             if (IExpression const *label = c->get_label()) {
                 keyword("case");
                 print(' ');
                 print(label);
                 print(':');
+                label_end = get_expression_end_point(label);
             } else {
                 keyword("default");
                 print(':');
             }
+            skip_inner_comments(label_end);
+
+            Source_point first_begin(0, 0);
+            if (c->get_statement_count() > 0) {
+                first_begin = Source_point::get_start(c->get_statement(0)->access_position());
+            }
+            print_trailing_comments(label_end, first_begin);
+
             ++m_indent;
             for (size_t i = 0, n = c->get_statement_count(); i < n; ++i) {
                 IStatement const *s = c->get_statement(i);
-                print(s);
+
+                // the next statement of the case, or what follows the case
+                Source_point child_next_begin = next_begin;
+                if (i + 1 < n) {
+                    child_next_begin =
+                        Source_point::get_start(c->get_statement(i + 1)->access_position());
+                }
+                print(s, /*is_toplevel=*/true, child_next_begin);
             }
             --m_indent;
             break;
@@ -1846,11 +2010,38 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
             print(s->get_condition());
             print(") {");
 
+            // The comments in the header are inside the switch statement and have no place. The
+            // position of the ) and the { is not known, so these are the comments on the last line
+            // of the condition in front of the first case.
+            Source_point const condition_end = get_expression_end_point(s->get_condition());
+            if (condition_end.is_valid()) {
+                Source_point header_end(condition_end.get_line() + 1, 1);
+                if (s->get_case_count() > 0) {
+                    Source_point const first_case_begin =
+                        Source_point::get_start(s->get_case(0)->access_position());
+                    if (first_case_begin.is_before(header_end)) {
+                        header_end = first_case_begin;
+                    }
+                }
+                skip_inner_comments(header_end);
+            }
+
             for (size_t i = 0, n = s->get_case_count(); i < n; ++i) {
                 IStatement const *c = s->get_case(i);
 
-                print(c);
+                // the next case, or the } of the switch behind the last one
+                Source_point case_next_begin = stmt_end;
+                if (i + 1 < n) {
+                    case_next_begin =
+                        Source_point::get_start(s->get_case(i + 1)->access_position());
+                }
+                print(c, /*is_toplevel=*/true, case_next_begin);
             }
+
+            // the comments behind the last case
+            ++m_indent;
+            print_closing_comments(stmt_end);
+            --m_indent;
             nl();
             print('}');
             break;
@@ -1866,12 +2057,15 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
 
             IStatement const *body = w->get_body();
 
+            // the comments in the header (up to the body) have no place
+            skip_inner_comments(Source_point::get_start(body->access_position()));
+
             if (is<IStatement_compound>(body)) {
                 print(' ');
                 print(body, /*is_toplevel=*/false);
             } else {
                 ++m_indent;
-                print(body);
+                print(body, /*is_toplevel=*/true, next_begin);
                 --m_indent;
             }
             break;
@@ -1883,14 +2077,30 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
             keyword("do");
 
             IStatement const *body = dw->get_body();
+
+            // the comments between the do and the body have no place
+            skip_inner_comments(Source_point::get_start(body->access_position()));
             if (is<IStatement_compound>(body)) {
                 print(' ');
                 print(body, /*is_toplevel=*/false);
-                print(' ');
+
+                // A comment behind the } of the body stays there. A line comment hides
+                // everything behind it, so the while needs a new line then.
+                Source_point const body_end = Source_point::get_end(body->access_position());
+                Source_point const condition_begin =
+                    Source_point::get_start(dw->get_condition()->access_position());
+                if (print_trailing_comments(body_end, condition_begin)) {
+                    nl();
+                } else {
+                    print(' ');
+                }
                 keyword("while");
             } else {
                 ++m_indent;
-                print(body);
+                print(
+                    body,
+                    /*is_toplevel=*/true,
+                    Source_point::get_start(dw->get_condition()->access_position()));
                 --m_indent;
                 nl();
                 keyword("while");
@@ -1926,12 +2136,15 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
             print(')');
 
             IStatement const *body = f->get_body();
+
+            // the comments in the header (up to the body) have no place
+            skip_inner_comments(Source_point::get_start(body->access_position()));
             if (is<IStatement_compound>(body)) {
                 print(' ');
                 print(body, /*is_toplevel=*/false);
             } else {
                 ++m_indent;
-                print(body);
+                print(body, /*is_toplevel=*/true, next_begin);
                 --m_indent;
             }
             break;
@@ -1955,6 +2168,13 @@ void Printer::print(IStatement const *stmt, bool is_toplevel)
             print(';');
             break;
         }
+    }
+
+    if (is_toplevel) {
+        // the comments inside the statement that were not printed are skipped, the comments
+        // behind it on its last line are printed
+        skip_inner_comments(stmt_end);
+        print_trailing_comments(stmt_end, next_begin);
     }
 }
 
@@ -2066,12 +2286,13 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
     case IDeclaration::DK_IMPORT:
         {
             IDeclaration_import const *d = cast<IDeclaration_import>(decl);
-            if (d->get_module_name()) {
+            IQualified_name const *q_mod_name = d->get_module_name();
+            if (q_mod_name != NULL) {
                 keyword("using");
                 print(' ');
                 push_color(C_LITERAL);
                 Store<bool> in_module_name(m_in_module_name, true);
-                print(d->get_module_name());
+                print(q_mod_name);
                 pop_color();
                 print(' ');
             }
@@ -2083,7 +2304,10 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
                     print(',');
                 }
                 print(' ');
-                print(d->get_name(i));
+
+                // print the imports "as is", not using semantic coloring, as the have
+                // definitions attached, which should be ignored here
+                Printer::print(d->get_name(i));
             }
             pop_color();
             print(';');
@@ -2150,6 +2374,8 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
                 pop_color();
 
                 IExpression const *init = d->get_constant_exp(i);
+                Store<ISymbol const *> current_constant_store(
+                    m_current_constant, cname->get_symbol());
                 if (is_constructor_init(d->get_type_name(),init)) {
                     IExpression_call const *call = cast<IExpression_call>(init);
                     int arg_count = call->get_argument_count();
@@ -2224,11 +2450,21 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
             print_anno_block(d->get_annotations(), " ");
             print(" {");
 
+            // the comments inside the header (in the annotations) have no place
+            Source_point header_end = get_named_node_end_point(
+                d->get_name(), /*init=*/NULL, d->get_annotations());
+            if (cat_name != NULL) {
+                header_end = get_later_point(
+                    header_end, Source_point::get_end(cat_name->access_position()));
+            }
+            skip_inner_comments(header_end);
+
             ++m_indent;
             for (size_t i = 0, n = d->get_field_count(); i < n; ++i) {
                 nl();
 
                 IType_name const *tname = d->get_field_type_name(i);
+                print_leading_comments(tname);
                 print(tname);
                 print(' ');
 
@@ -2237,7 +2473,8 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
                 print(fname);
 
                 // Get the initializer of the field at index.
-                if (IExpression const *init = d->get_field_init(i)) {
+                IExpression const *init = d->get_field_init(i);
+                if (init != NULL) {
                     print(" = ");
                     print(init, get_priority(IExpression::OK_ASSIGN));
                 }
@@ -2245,7 +2482,18 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
                 // Get the annotations of the field at index.
                 print_anno_block(d->get_annotations(i), " ");
                 print(';');
+
+                Source_point next_begin(0, 0);
+                if (i + 1 < n) {
+                    IType_name const *next_type_name = d->get_field_type_name(i + 1);
+                    next_begin = Source_point::get_start(next_type_name->access_position());
+                }
+                Source_point const field_end =
+                    get_named_node_end_point(fname, init, d->get_annotations(i));
+                skip_inner_comments(field_end);
+                print_trailing_comments(field_end, next_begin);
             }
+            print_closing_comments(Source_point::get_end(d->access_position()));
             --m_indent;
             nl();
             print("};");
@@ -2264,26 +2512,45 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
             print_anno_block(d->get_annotations(), " ");
             print(" {");
 
+            // the comments inside the header (in the annotations) have no place
+            skip_inner_comments(get_named_node_end_point(
+                d->get_name(), /*init=*/NULL, d->get_annotations()));
+
             ++m_indent;
             for (size_t i = 0, n = d->get_value_count(); i < n; ++i) {
-                if (i > 0) {
-                    print(',');
-                }
-
                 nl();
 
                 ISimple_name const *vname = d->get_value_name(i);
+                print_leading_comments(vname);
                 push_color(C_LITERAL);
                 print(vname);
                 pop_color();
 
-                if (IExpression const *init = d->get_value_init(i)) {
+                IExpression const *init = d->get_value_init(i);
+                if (init != NULL) {
                     print(" = ");
                     print(init, get_priority(IExpression::OK_ASSIGN));
                 }
 
                 print_anno_block(d->get_annotations(i), " ");
+
+                // The comma is printed behind the value and not in front of the next one, so
+                // that a comment that follows the value on its line is behind the comma.
+                if (i + 1 < n) {
+                    print(',');
+                }
+
+                Source_point next_begin(0, 0);
+                if (i + 1 < n) {
+                    ISimple_name const *next_name = d->get_value_name(i + 1);
+                    next_begin = Source_point::get_start(next_name->access_position());
+                }
+                Source_point const value_end =
+                    get_named_node_end_point(vname, init, d->get_annotations(i));
+                skip_inner_comments(value_end);
+                print_trailing_comments(value_end, next_begin);
             }
+            print_closing_comments(Source_point::get_end(d->access_position()));
             --m_indent;
             nl();
             print("};");
@@ -2308,7 +2575,7 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
                     if (is_constructor_init(d->get_type_name(), init)) {
                         IExpression_call const *call = cast<IExpression_call>(init);
                         int arg_count = call->get_argument_count();
-                        if (arg_count == 1 && can_rewite_constructor_init(init)) {
+                        if (arg_count == 1 && can_rewrite_constructor_init(init)) {
                             // rewrite T v(a) into T v = a;
                             print(" = ");
                             print(
@@ -2409,6 +2676,8 @@ void Printer::print(IDeclaration const *decl, bool is_toplevel)
             print_anno_block(d->get_annotations(), "\n");
             if (IStatement const *body = d->get_body()) {
                 if (IStatement_compound const *s = as<IStatement_compound>(body)) {
+                    // the comments inside the header (parameters, annotations) have no place
+                    skip_inner_comments(Source_point::get_start(s->access_position()));
                     print(s);
                 } else if (IStatement_expression const *e = as<IStatement_expression>(body)) {
                     nl();
@@ -2583,7 +2852,23 @@ void Printer::print(IArgument const *arg)
 // Print module.
 void Printer::print(IModule const *module)
 {
-    Store<unsigned> store(m_version, impl_cast<Module>(module)->get_version());
+    Module const *impl_module = impl_cast<Module>(module);
+
+    Store<unsigned> store(m_version, impl_module->get_version());
+    Store<char const *> module_name_store(m_module_name, module->get_name());
+
+    // The comments are printed again only if the module has collected them (syntax-only mode).
+    Comment_replay replay(*impl_module);
+    Comment_replay *active_replay = NULL;
+    if (impl_module->has_comments()) {
+        active_replay = &replay;
+    }
+    Store<Comment_replay *> replay_store(m_replay, active_replay);
+
+    Position const &version_position = impl_module->get_version_statement_position();
+
+    // the header comments of the module
+    print_leading_comments(Source_point::get_start(version_position));
 
     int major, minor;
     module->get_version(major, minor);
@@ -2593,6 +2878,10 @@ void Printer::print(IModule const *module)
     printf("%d.%d", major, minor);
     pop_color();
     print(';');
+
+    Source_point const version_end = Source_point::get_end(version_position);
+    skip_inner_comments(version_end);
+    print_trailing_comments(version_end, get_declaration_begin_point(module, /*first_index=*/0));
 
     IDeclaration::Kind last_kind = IDeclaration::Kind(-1);
     for (size_t i = 0, n = module->get_declaration_count(); i < n; ++i) {
@@ -2606,10 +2895,18 @@ void Printer::print(IModule const *module)
             nl();
         }
         nl();
+        print_leading_comments(decl);
         print(decl);
+
+        // the comments inside the declaration that were not printed are skipped, the comments
+        // behind it on its last line are printed
+        Source_point const decl_end = Source_point::get_end(decl->access_position());
+        skip_inner_comments(decl_end);
+        print_trailing_comments(decl_end, get_declaration_begin_point(module, i + 1));
 
         last_kind = kind;
     }
+    print_remaining_comments();
     nl();
 
     if (m_show_res_table && module->get_referenced_resources_count() > 0) {
@@ -2887,6 +3184,149 @@ void Printer::print_position(IDeclaration const *decl)
     }
 }
 
+// Print one comment as it was written.
+void Printer::print_comment(Comment const &comment)
+{
+    char const *text   = comment.get_text();
+    size_t     length  = comment.get_text_length();
+
+    // the indentation that the source has in front of the first line of the comment, the
+    // following lines of a block comment have at least this much if the comment is aligned
+    int const source_indentation = comment.get_begin_column() - 1;
+
+    push_color(C_COMMENT);
+    size_t i = 0;
+    while (i < length) {
+        char c = text[i];
+        ++i;
+
+        if (c == '\r') {
+            // the line ends are written by the printer, a CR is part of a line comment
+            // if the source has CR LF line ends
+            continue;
+        }
+        if (c == '\n') {
+            nl();
+
+            // replace the indentation of the source by the one of the printer
+            int removed = 0;
+            while (i < length && removed < source_indentation &&
+                (text[i] == ' ' || text[i] == '\t'))
+            {
+                ++i;
+                ++removed;
+            }
+            continue;
+        }
+        print(c);
+    }
+    pop_color();
+}
+
+template <typename T>
+void Printer::print_leading_comments(T const *ast_node) {
+    this->print_leading_comments(Source_point::get_start(ast_node->access_position()));
+}
+
+// Print the comments that begin in front of a node.
+void Printer::print_leading_comments(Source_point const &node_begin)
+{
+    if (m_replay == NULL) {
+        return;
+    }
+
+    while (Comment const *comment = m_replay->take_before(node_begin)) {
+        print_comment(*comment);
+
+        // What follows the comment is the next comment, if it is still in front of the node, or
+        // the node.
+        Source_point next_start = node_begin;
+        Comment const *next_comment = m_replay->peek_next();
+        if (next_comment != NULL) {
+            Source_point const next_comment_start = Source_point::get_start(*next_comment);
+            if (next_comment_start.is_before(node_begin)) {
+                next_start = next_comment_start;
+            }
+        }
+        if (has_blank_line_after(*comment, next_start)) {
+            // the empty line has no indentation, nl() indents the line that follows it
+            print('\n');
+        }
+        nl();
+    }
+}
+
+// Print the comments that follow a node on its last line.
+bool Printer::print_trailing_comments(
+    Source_point const &node_end,
+    Source_point const &next_begin)
+{
+    if (m_replay == NULL) {
+        return false;
+    }
+
+    bool printed = false;
+    while (Comment const *comment = m_replay->take_trailing(node_end, next_begin)) {
+        print(' ');
+        print_comment(*comment);
+        printed = true;
+    }
+    return printed;
+}
+
+// Print the comments that begin in front of the end of a node and are not printed yet.
+void Printer::print_closing_comments(Source_point const &node_end)
+{
+    if (m_replay == NULL) {
+        return;
+    }
+
+    Comment const *previous = NULL;
+    while (Comment const *comment = m_replay->take_before(node_end)) {
+        Source_point const start = Source_point::get_start(*comment);
+        if (previous != NULL && has_blank_line_after(*previous, start)) {
+            // the empty line has no indentation, nl() indents the line that follows it
+            print('\n');
+        }
+        nl();
+        print_comment(*comment);
+        previous = comment;
+    }
+}
+
+// Skip the comments that begin in front of the end of a node and that were not printed.
+void Printer::skip_inner_comments(Source_point const &node_end)
+{
+    if (m_replay == NULL) {
+        return;
+    }
+
+    m_replay->skip_before(node_end);
+}
+
+// Print all comments that are not printed yet.
+void Printer::print_remaining_comments()
+{
+    if (m_replay == NULL || !m_replay->has_pending()) {
+        return;
+    }
+
+    // a blank line between the last declaration and the comments
+    nl();
+
+    Comment const *previous = NULL;
+    while (Comment const *comment = m_replay->take_next()) {
+        Source_point const start = Source_point::get_start(*comment);
+        if (previous != NULL && has_blank_line_after(*previous, start)) {
+            // the empty line has no indentation, nl() indents the line that follows it
+            print('\n');
+        }
+        nl();
+        print_comment(*comment);
+        previous = comment;
+    }
+}
+
 void Printer::print_mdl_versions(IDefinition const *idef, bool insert)
 {
     if (m_show_mdl_versions && idef != NULL) {
@@ -2934,6 +3374,9 @@ void Printer::print_mdl_versions(IDefinition const *idef, bool insert)
             case IMDL::MDL_VERSION_1_11:
                 print(" Since MDL 1.11");
                 break;
+            case IMDL::MDL_VERSION_1_12:
+                print(" Since MDL 1.12");
+                break;
             case IMDL::MDL_VERSION_EXP:
                 print(" Since MDL experimental");
                 break;
@@ -2973,6 +3416,9 @@ void Printer::print_mdl_versions(IDefinition const *idef, bool insert)
                 break;
             case IMDL::MDL_VERSION_1_11:
                 print(" Removed in MDL 1.11");
+                break;
+            case IMDL::MDL_VERSION_1_12:
+                print(" Removed in MDL 1.12");
                 break;
             case IMDL::MDL_VERSION_EXP:
                 print(" Removed in MDL experimental");
@@ -3086,115 +3532,14 @@ void Printer::print_anno_block(
 
 // --------------------------------- exporter ---------------------------------
 
-/// Helper class.
-class Sema_printer : public Printer
+// Sets the module.
+void Sema_printer::set_module(IModule const *mod)
 {
-public:
-    typedef Printer Base;
-
-    /// Constructor.
-    ///
-    /// \param alloc        the allocator
-    /// \param ostr         the output stream
-    /// \param resource_cb  the resource callback
-    Sema_printer(
-        IAllocator                      *alloc,
-        IOutput_stream                  *ostr,
-        IMDL_exporter_resource_callback *resource_cb)
-    : Base(alloc, ostr)
-    , m_sym_stack(Symbol_stack::container_type(get_allocator()))
-    , m_resource_cb(resource_cb)
-    , m_module(NULL)
-    , m_global(NULL)
-    , m_replace_auto(false)
-    {
-    }
-
-    /// Prints a module.
-    void print(IModule const *mod) MDL_FINAL;
-
-    /// Print simple name.
-    void print(ISimple_name const *name) MDL_FINAL;
-
-    /// Print qualified name.
-    void print(IQualified_name const *name) MDL_FINAL;
-
-    /// Print type name.
-    /// \param  name    The name to print.
-    void print(IType_name const *name) MDL_FINAL;
-
-    // Print enable_if annotation.
-    void print(IAnnotation_enable_if const *anno) MDL_FINAL;
-
-    /// Print annotation block.
-    void print_anno_block(
-        IAnnotation_block const *anno,
-        char const              *prefix) MDL_FINAL;
-
-    /// Print a type with current color.
-    ///
-    /// \param type  the type to print
-    /// \param name  if type is a function type, print name instead of * if != NULL
-    void print_type(
-        IType const   *type,
-        ISymbol const *name = NULL) MDL_FINAL;
-
-    /// Print a type prefix (i.e. only the package name).
-    ///
-    /// \param e_type  the enum type to print
-    void print_type_prefix(IType_enum const *e_type) MDL_FINAL;
-
-    /// Returns true if a variable declaration of kind T v(a); can be rewritten as T v = a;
-    virtual bool can_rewite_constructor_init(IExpression const * init) MDL_FINAL;
-
-    /// Prints a resource value.
-    ///
-    /// \param res   the resource value
-    void print_resource(IValue_resource const *res) MDL_FINAL;
-
-    /// Given a definition, prints its scope.
-    ///
-    /// \param def  the imported definition
-    ///
-    /// \return false if the scope is empty, true otherwise
-    bool print_scope(IDefinition const *def);
-
-    /// Prints a definition name.
-    ///
-    /// \param def              the definition
-    /// \param enforce_simple   if true, only print the name itself, ignore scope
-    /// \param no_color_change  do not change color
-    /// \param only_package     print only the package, not the name
-    void print_def_name(
-        IDefinition const *def,
-        bool              enforce_simple,
-        bool              no_color_change,
-        bool              only_package);
-
-    /// Set colors from another color table.
-    ///
-    /// \param table   a color table
-    /// \param enable  true if color output is enabled, false otherwise
-    void set_colors(Color_table const &table, bool enable);
-
-private:
-    typedef stack<ISymbol const *>::Type Symbol_stack;
-
-    /// Temporary used symbol stack.
-    Symbol_stack m_sym_stack;
-
-    /// The resource callback.
-    IMDL_exporter_resource_callback *m_resource_cb;
-
-    /// The current module.
-    Module const *m_module;
-
-    /// The global scope of the current module.
-    Scope const *m_global;
-
-    /// If true, replace 'auto' by deduced type.
-    bool m_replace_auto;
-};
+    m_module      = impl_cast<Module>(mod);
+    m_global      = m_module->get_definition_table().get_global_scope();
+    m_version     = m_module->get_version();
+    m_module_name = mod->get_name();
+}
 
 // Prints a module.
 void Sema_printer::print(IModule const *mod)
@@ -3347,21 +3692,25 @@ void Sema_printer::print_resource(IValue_resource const *res)
             print_type(tex_type);
             Base::print("(\"");
             Base::print_utf8(res_name, /*escape=*/true);
-            Base::print("\", ::tex::");
-
-            char const *s = "gamma_default";
-            switch (tex->get_gamma_mode()) {
-            case IValue_texture::gamma_default:
-                s = "gamma_default";
-                break;
-            case IValue_texture::gamma_linear:
-                s = "gamma_linear";
-                break;
-            case IValue_texture::gamma_srgb:
-                s = "gamma_srgb";
-                break;
+            if (m_module->get_mdl_version() >= IMDL::MDL_VERSION_1_12) {
+                Base::print("\", ");
+                Base::print(tex->get_color_space());
+            } else {
+                Base::print("\", ::tex::");
+                char const *s = "gamma_default";
+                switch (get_texture_gamma_mode(tex)) {
+                case IValue_texture::gamma_default:
+                    s = "gamma_default";
+                    break;
+                case IValue_texture::gamma_linear:
+                    s = "gamma_linear";
+                    break;
+                case IValue_texture::gamma_srgb:
+                    s = "gamma_srgb";
+                    break;
+                }
+                Base::print(s);
             }
-            Base::print(s);
 
             if (m_module->get_mdl_version() >= IMDL::MDL_VERSION_1_7 &&
                 (is_tex_2d(tex_type) || is_tex_3d(tex_type))) {
@@ -3514,7 +3863,7 @@ void Sema_printer::set_colors(Color_table const &table, bool enable)
 }
 
 // Returns true if a variable declaration of kind T v(a); can be rewritten as T v = a;
-bool Sema_printer::can_rewite_constructor_init(IExpression const * init)
+bool Sema_printer::can_rewrite_constructor_init(IExpression const * init)
 {
     if (!is<IExpression_call>(init)) {
         return false;

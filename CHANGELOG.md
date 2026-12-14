@@ -1,11 +1,187 @@
 Change Log
 ==========
 
-MDL SDK 2026.0.2 (391700.2276): 24 Aug 2026
+MDL SDK 2026.1.0 (395300.811): 03 Dec 2026
+-----------------------------------------------
+
+ABI compatible with the MDL SDK 2026.1.0 (395300.811) binary release
+(see [https://developer.nvidia.com/mdl-sdk](https://developer.nvidia.com/mdl-sdk))
+
+**Added and Changed Features**
+
+- MDL 1.12 Language Specification
+  - Updated language version to 1.12.
+  - Added new `::color_space` standard module and replaced `gamma_mode` parameters in
+    texture constructors with color spaces.
+  - When loading pre-1.12 MDL modules, `gamma_mode` parameters are mapped to color spaces
+    as follows:
+    - `tex::gamma_default` -> `color_space::cs_legacy`
+    - `tex::gamma_linear` -> `color_space::cs_lin_rec709`
+    - `tex::gamma_srgb` -> `color_space::cs_srgb_rec709`
+
+- General
+  - Reduced the size of the MDL SDK library by reducing the number of embedded libbsdf
+    variants.
+  - Added MDL 1.12 color-space support through module `::color_space`, including
+    predefined/custom spaces and color-space arguments for texture constructors.
+  - Color spaces are represented in the SDK API by an instance of `IValue_struct` or
+    `IColor_space`. Interfaces with methods related to the gamma mode of a texture have
+    been extended with similar methods supporting a color space. Conversion between color
+    spaces and a gamma-only representation is possible via methods `create_color_space()`
+    and `project_to_gamma()` on `IValue_factory` and `IImage_api`. These interfaces also
+    offer various utility methods for color spaces. Note that the new export option
+    `force_default_color_space` uses `cs_srgb_rec709` for LDR pixel types compared to
+    `cs_g22_rec709` with the old option `force_default_gamma`. The old gamma-related
+    methods are still available if `MI_NEURAYLIB_DEPRECATED_17_1` is defined.
+  - Annotations on constants are now accessible on `IModule`.
+  - Changed the builtin native texture runtime to perform gamma correction before
+    filtering. This aligns the CPU baker with the GPU baker.
+  - Renamed the existing method `IMdl_configuration::get_entity_resolver()` to
+    `get_builtin_entity_resolver()`.
+  - Added a new method `IMdl_configuration::get_entity_resolver()` that returns the active
+    entity resolver.
+  - Increased buffer size of `ILogger::printf()` to avoid truncation with long MDL
+    signatures.
+  - Improved resource enumeration on `IModule` (resources from inlined functions) and
+    `ICompiled_material` (correct shape).
+  - The `Argument_editor` utility class now supports nested compounds.
+  - Enabled the OpenImageIO option to clean up the ustring pool at shutdown. This
+    simplifies suppression handling with valgrind.
+  - The DDS plugin has been hardened against input files with unsupported features and
+    malformed input.
+  - The preferred way to install the DirectX Shader Compiler is now via vcpkg instead of a
+    separately downloaded binary package.
+  - The CMake option `DXC_DIR` can be left unset to choose the DirectX Shader Compiler from
+    the Windows SDK.
+  - SSE support has been enabled on all platforms (previously only for linux-x86-64).
+  - `base.mdl`: Improved `base::file_bump_texture()` (shift of texel coordinates by -0.5,
+    wrap mode handling at lower/left boundaries).
+  - Python binding:
+    - The previously deprecated high-level Python binding has been removed.
+
+- MDL Compiler and Backends
+  - Improved compiler performance in debug builds, especially for modules with large
+    constant tables.
+  - Optimized `df::thin_film()` calls with a constant zero thickness to avoid instantiating
+    expensive libbsdf functions with thin-film support.
+  - Added native backend option `enable_full_debug` to generate full DWARF debug
+    information.
+  - Added initial support for floating-point exception trapping in the native backend.
+    The new backend option `trap_fp_exceptions` enables trapping of floating-point
+    exceptions during execution of generated MDL code on the CPU and reports a stack trace.
+    When `enable_full_debug` is enabled, exception stack traces include MDL source file names
+    and line numbers.
+  - Added support for retrieving disassembly as source code from native target code.
+    The disassembly is generated on demand from the generated machine code.
+  - Use numerically stable lerp form in generated code to reduce noise, especially for
+    spectral rendering.
+
+- MDL Distiller and Baker
+  - Added support for color spaces in the texture conversion of the baker.
+
+- MDL SDK examples
+  - The baking step in distilling examples has been restructured for better readability.
+  - Extended the examples to support textures in general color spaces.
+  - Added the example documentation "Handling of Textures in General Color Spaces".
+  - The baking and distilling examples now export color textures as sRGB and non-color
+    textures as `cs_data`.
+  - Example df_native:
+    - Added command-line option `--trap_fp_exception` to enable floating-point exception
+      tracing and report exceptions on the console.
+    - Added command-line option `--disasm` to print the generated native code disassembly
+      to the console.
+  - Example code_gen:
+    - Added support for `native` as a target language to generate native machine code.
+    - Added command-line option `-g` to enable DWARF debug information, allowing MDL
+      source code to be interleaved with the disassembly.
+  - Example DXR:
+    - Added support for the `KHR_materials_retroreflection` glTF extension.
+    - Added screen-space derivative estimation from Raytracing Gems when running with
+      `--enable_derivs`.
+
+- MDL SDK and Core examples
+  - Fixed command-line parsing of many examples, validation of numeric arguments, and
+    usage texts.
+  - Harmonized support for `-h|--help` and `-p|--mdl_path`.
+  - GLSL examples:
+    - Added headless rendering using EGL on Linux without X11 or Wayland.
+  - Example df_vulkan:
+    - Added support for automatic derivatives via the `-d` option, including mipmapped
+      texture sampling and optional anisotropic filtering.
+
+**Fixed Bugs**
+
+- General
+  - Fixed non-deterministic MDLE exports caused by a global counter used to generate
+    internal names.
+  - Fixed validation of material default arguments during MDLE creation, which incorrectly
+    prevented some materials from being exported.
+  - Fixed resources with identical base names overwriting each other during material
+    export.
+  - Fixed several MDLE resource handling bugs that caused differences between Windows
+    and Linux, including missing resources on Linux.
+  - Fixed types of array parameters that have a frequency modifier.
+  - Fixed a thread-safety problem when an external entity resolver is used.
+  - `base.mdl`: Use a scale-independent angle threshold for projector sidedness test to
+    prevent normal flipping in rare edge cases.
+  - Python binding:
+    - Added missing enumerators to the `Mdl_version` enum.
+
+- MDL Compiler and Backends
+  - Fixed inaccurate source locations in several compiler error messages.
+  - Fixed a crash during code generation for materials in `material_category` that lack
+    the `ior`, `thin_walled`, or `geometry.normal` fields.
+  - Fixed unaligned read access crash for materials with colored mixing distribution
+    functions in spectral mode for the PTX backend.
+  - Fixed spectral rendering of materials with negative components in the
+    `absorption_coefficient` parameter of `df::coat_absorption_factor()` and
+    `df::chiang_hair_bsdf()`.
+  - Fixed a mismatch between RGB and spectral mode in colored mixing distribution
+    functions.
+  - Fixed microfacet masking for glossy transmission of thin-walled materials.
+
+- MDL Distiller and Baker
+  - Fixed very slow CPU baking with Windows Debug builds.
+
+- MDL SDK examples
+  - Example DXR:
+    - Fixed back-face fallback for class-compiled thin-walled materials when the back-face
+      BSDF and EDF are both invalid.
+    - Fixed handling of the `--no_firefly_clamp` option (was previously ignored).
+    - Fixed crash with LDR 3D textures.
+  - Example df_native:
+    - Non-finite path contributions are now discarded.
+  - Example df_vulkan:
+    - Fixed descriptor pool sizing.
+  - Example distilling_unity:
+    - Fixed uninitialized mask map channels and the sample count when baking on the GPU.
+    - Fixed an out-of-bounds read when baking with 16 samples.
+  - Example mdl_browser:
+    - Fixed uic/rcc detection.
+    - Use standard example search paths by default.
+  - Example Python Bindings:
+    - Fixed baking of varying bool parameters in the target baker examples.
+
+- MDL Core examples
+  - Example code_gen:
+    - Fixed reference-ownership memory leaks in distilling.
+  - Example dependency_inspector:
+    - Fixed reference-ownership memory leaks.
+
+- MDL SDK and Core examples
+  - Fixed use of the deprecated OpenGL wrap mode `GL_CLAMP`, which is not available in core
+    profiles of newer OpenGL versions. `GL_CLAMP_TO_EDGE` is used instead.
+  - Example df_vulkan:
+    - Fixed stutter and potential deadlocks during swapchain recreation.
+    - Fixed compute dispatch dimensions and shader bounds checks.
+
+
+MDL SDK 2026.0.2 (391700.2276): 23 Aug 2026
 -----------------------------------------------
 
 ABI compatible with the MDL SDK 2026.0.2 (391700.2276) binary release
 (see [https://developer.nvidia.com/mdl-sdk](https://developer.nvidia.com/mdl-sdk))
+
 
 **Added and Changed Features**
 
@@ -24,6 +200,14 @@ ABI compatible with the MDL SDK 2026.0.2 (391700.2276) binary release
   - The MDL archiver now refuses to extract files that are stored above the root of an MDL
     archive. This guards against manipulated MDL archives that could otherwise be used to
     overwrite arbitrary files with the permissions of the user extracting the archive.
+
+- MDL Compiler and Backends
+  - If a module is loaded with the compiler option `syntax_only`, the MDL exporter now
+    prints the comments of the module again at their position. Comments inside expressions,
+    parameter lists, annotations and statement headers are not printed. In this mode the
+    compiler also no longer adds the default initializer of variables without one.
+  - The tool `mdlc` has a new option `--syntax-only` to load modules in this mode. Together
+    with the target `mdl` it prints a module with its comments.
 
 - MDL Distiller and Baker
   - Added new MDL Distiller target `ovrtx`, supporting the RTX renderer in NVIDIA Omniverse.
@@ -162,8 +346,10 @@ ABI compatible with the MDL SDK 2026.0.0 (391700.996) binary release
     for the currently active wavelengths. Other backends may use alternative mechanisms to
     make the wavelengths available to the spectral support functions in the texture runtime.
   - Improved HLSL/GLSL code generation.
-  - Added `MDL_JIT_DISASM_FILE` environment variable to dump native JIT disassembly to a
-    file for debugging.
+  - ~~Added `MDL_JIT_DISASM_FILE` environment variable to dump native JIT disassembly to a
+    file for debugging.~~ (removed before release; superseded by the
+    `IPrinter_interface` returned from `IGenerated_code_executable::get_interface()`
+    on native targets.)
   - Changed alignment of texture results and matrices to 16-byte alignment.
   - Added `glsl_include_for_api_types` GLSL backend option to emit an include directive of
     the provided file name instead of the API types. This allows the use of custom API

@@ -7,9 +7,20 @@
     "boost-intrusive",
     "boost-tokenizer",
     "boost-unordered",
+    {
+      "name": "directx-dxc",
+      "platform": "windows"
+    },
     "glew",
     "glfw3",
     "glslang",
+    {
+      "name": "minizip-ng",
+      "default-features": false,
+      "features": [
+        "zlib"
+      ]
+    },
     {
       "name": "openimageio",
       "features": [
@@ -22,5 +33,5 @@
     "volk",
     "vulkan-validationlayers"
   ],
-  "builtin-baseline": "9d7f79f56ae1a9b4704d6a7fb8237e347a974133"
+  "builtin-baseline": "245d37306671ea67d8f313081a81aae8079f8916"
 }

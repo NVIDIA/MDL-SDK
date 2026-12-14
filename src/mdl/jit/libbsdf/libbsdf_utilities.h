@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef MDL_LIBBSDF_UTILITIES_H
@@ -1196,16 +1172,19 @@ BSDF_INLINE float microfacet_mask_smith_beckmann(
 {
     const float ax = roughness_u * k.x;
     const float ay = roughness_v * k.z;
+    const float a_inv2 = ax * ax + ay * ay;
 
-    const float a = k.y / math::sqrt(ax * ax + ay * ay);
+    // avoid nan with a_inv2 ~= 0, so test a > 1.6 without division
+    if (k.y * k.y > 2.56f * a_inv2)
+        return 1.0f;
+
+    const float a = k.y / math::sqrt(a_inv2);
 
 #if 0
     // exact formula
     return 2.0f / (1.0f + erff(a) + 1.0f / (a * (float)(math::sqrt(M_PI))) * math::exp(-(a * a)));
 #else
-    // Walter's rational approximation
-    if (a > 1.6f)
-        return 1.0f;
+    // Walter's rational approximation (a > 1.6 handled above)
     const float a2 = a * a;
     return (3.535f * a + 2.181f * a2) / (1.0f + 2.276f * a + 2.577f * a2);
 #endif
@@ -1749,7 +1728,8 @@ BSDF_INLINE Complex_ior schlick_to_conductor_fresnel(
 
     for (int i = 0; i < MDL_DF_SPECTRAL_SAMPLES; ++i)
     {
-        r.values[i] = (1.0f - r.values[i]) * eps + r.values[i] * (1.0f - eps);
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+        r.values[i] = r.values[i] + eps * (1.0f - 2.0f * r.values[i]);
         const float r_sqrt = math::sqrt(r.values[i]);
         const float tmp = 1.0f - r.values[i];
 
@@ -1762,9 +1742,10 @@ BSDF_INLINE Complex_ior schlick_to_conductor_fresnel(
 
 #else
 
-    r.x = (1.0f - r.x) * eps + r.x * (1.0f - eps);
-    r.y = (1.0f - r.y) * eps + r.y * (1.0f - eps);
-    r.z = (1.0f - r.z) * eps + r.z * (1.0f - eps);
+    // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+    r.x = r.x + eps * (1.0f - 2.0f * r.x);
+    r.y = r.y + eps * (1.0f - 2.0f * r.y);
+    r.z = r.z + eps * (1.0f - 2.0f * r.z);
 
     const color_sample r_sqrt = math::sqrt(r);
     const color_sample tmp = make_float3(1.0f - r.x, 1.0f - r.y, 1.0f - r.z);
@@ -1862,6 +1843,10 @@ BSDF_INLINE color_sample coat_absorption(
     const float3 &normal,
     const float3 &k2)
 {
+    // note: in spectral mode absorption_coefficient has already been clamped in RGB space before
+    // the spectral upsampling (see get_spectral_conversion_type() in the DAG code generator).
+    // Clamping here alone would not be equivalent, because the upsampling used for absorption
+    // coefficients blends the RGB channels per wavelength.
     const color_sample optical_depth = max(absorption_coefficient, make<color_sample>(0.0f)) * math::max(thickness, 0.0f);
     if (optical_depth <= 0.0f)
         return make<color_sample>(1.0f);

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2022-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/axf_to_mdl/axf_to_mdl.cpp
@@ -96,6 +72,7 @@ Axf_importer_options importer_options;
     if (argc == 1)
         usage(argv[0]);
 
+    int filename_count = 0;
     for (int i = 1; i < argc; ++i)
     {
         char const* opt = argv[i];
@@ -108,6 +85,10 @@ Axf_importer_options importer_options;
             else if (strcmp(opt, "-v") == 0 || strcmp(opt, "--version") == 0)
             {
                 print_version_and_exit = true;
+            }
+            else if (strcmp(opt, "-n") == 0 || strcmp(opt, "--nostdpath") == 0)
+            {
+                importer_options.nostdpath = true;
             }
             else if ((strcmp(opt, "-ap") == 0 || strcmp(opt, "--axf_prefix") == 0) && i < argc - 1)
             {
@@ -164,33 +145,44 @@ Axf_importer_options importer_options;
             }
             else
             {
+                std::cerr << "Unknown or incomplete option: \"" << opt << "\"." << std::endl;
                 usage(argv[0]);
             }
         }
         else
         {
-            axf_filename = std::string(argv[i]);
-            if(i+1 < argc)
-            {
-                importer_options.mdl_output_filename = std::string(argv[i + 1]);
-            }
+            if (filename_count == 0)
+                axf_filename = opt;
+            else if (filename_count == 1)
+                importer_options.mdl_output_filename = opt;
             else
             {
-                size_t dot_pos = axf_filename.rfind('.');
-                if (dot_pos == std::string::npos)
-                    importer_options.mdl_output_filename = axf_filename + ".mdl";
-                else
-                {
-                    importer_options.mdl_output_filename =
-                        axf_filename.substr(0, dot_pos) + ".mdl";
-                }
+                std::cerr << "Unexpected argument: \"" << opt << "\"." << std::endl;
+                usage(argv[0]);
             }
-
-            printf("AxF Filename: %s\n", axf_filename.c_str());
-            printf("MDL Filename: %s\n", importer_options.mdl_output_filename.c_str());
-
-            break;
+            ++filename_count;
         }
+    }
+
+    if (filename_count == 0 && !print_version_and_exit)
+    {
+        std::cerr << "Input AxF filename missing." << std::endl;
+        usage(argv[0]);
+    }
+
+    if (filename_count == 1)
+    {
+        size_t dot_pos = axf_filename.rfind('.');
+        if (dot_pos == std::string::npos)
+            importer_options.mdl_output_filename = axf_filename + ".mdl";
+        else
+            importer_options.mdl_output_filename = axf_filename.substr(0, dot_pos) + ".mdl";
+    }
+
+    if (filename_count > 0)
+    {
+        printf("AxF Filename: %s\n", axf_filename.c_str());
+        printf("MDL Filename: %s\n", importer_options.mdl_output_filename.c_str());
     }
 
     // Access the MDL SDK

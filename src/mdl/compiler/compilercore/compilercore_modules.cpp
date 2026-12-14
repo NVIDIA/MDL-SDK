@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -56,6 +32,9 @@
 #include "compilercore_file_resolution.h"
 #include "compilercore_array_ref.h"
 #include "compilercore_func_hash.h"
+#include "compilercore_doc_comment_checker.h"
+#include "compilercore_doc_comment_table.h"
+#include "compilercore_doxygen_parser.h"
 
 #ifndef M_PIf
 #   define M_PIf        3.14159265358979323846f
@@ -193,6 +172,13 @@ static char const *friedly_file_name(
     return module_name;
 }
 
+/// The chunk size of the memory arena of a module.
+///
+/// Much bigger than the Memory_arena default to keep contains() cheap when the
+/// module checker walks large value tables; see the implementation comment on
+/// Memory_arena::contains().
+static size_t const MODULE_ARENA_CHUNK_SIZE = 64 * 1024;
+
 // Constructor.
 Module::Module(
     IAllocator        *alloc,
@@ -203,7 +189,7 @@ Module::Module(
     IMDL::MDL_version version,
     unsigned          flags)
 : Base(alloc)
-, m_arena(alloc)
+, m_arena(alloc, MODULE_ARENA_CHUNK_SIZE)
 , m_compiler(compiler)
 , m_unique_id(unique_id)
 , m_absname(NULL)
@@ -218,6 +204,7 @@ Module::Module(
 , m_is_compiler_owned((flags & (MF_IS_STDLIB|MF_IS_OWNED)) != 0)
 , m_is_debug((flags & MF_IS_DEBUG) != 0)
 , m_is_hashed((flags & MF_IS_HASHED) != 0)
+, m_has_comments((flags & MF_HAS_COMMENTS) != 0)
 , m_is_deprecated(false)
 , m_sema_version(NULL)
 , m_mdl_version(version)
@@ -235,6 +222,10 @@ Module::Module(
 , m_imported_modules(alloc)
 , m_exported_definitions(alloc)
 , m_builtin_definitions(alloc)
+, m_comments(alloc)
+, m_version_statement_position(0, 0, 0, 0)
+, m_doc_comments(0, Doc_comment_map::hasher(), Doc_comment_map::key_equal(), alloc)
+, m_module_doc_comment(NULL)
 , m_deprecated_msg_map(Deprecated_msg_map::key_compare(), alloc)
 , m_arc_mdl_version(IMDL::MDL_LATEST_VERSION)
 , m_archive_versions(&m_arena)
@@ -315,6 +306,7 @@ void Module::get_version(IMDL::MDL_version version, int &major, int &minor)
     case IMDL::MDL_VERSION_1_9:     major = 1; minor = 9; return;
     case IMDL::MDL_VERSION_1_10:    major = 1; minor = 10; return;
     case IMDL::MDL_VERSION_1_11:    major = 1; minor = 11; return;
+    case IMDL::MDL_VERSION_1_12:    major = 1; minor = 12; return;
     case IMDL::MDL_VERSION_EXP:     major = 99; minor = 99; return;
     }
     MDL_ASSERT(!"MDL version not known");
@@ -339,6 +331,12 @@ bool Module::set_version(
         major, minor, m_mdl_version, enable_mdl_next, enable_experimental);
 }
 
+// Set the position of the version statement.
+void Module::set_version_statement_position(Position const &position)
+{
+    m_version_statement_position = Position_impl(&position);
+}
+
 // Analyze the module.
 bool Module::analyze(
     IModule_cache   *cache,
@@ -360,12 +358,15 @@ bool Module::analyze(
     Sema_analysis sema_analysis(m_compiler, *this, *ctx);
     sema_analysis.run();
 
-    Optimizer::run(
-        m_compiler,
-        *this,
-        *ctx,
-        nt_analysis,
-        sema_analysis.get_statement_info_data());
+    if (!nt_analysis.is_syntax_only_mode()) {
+        // dont' run the optimizer if we are in syntax-only mode
+        Optimizer::run(
+            m_compiler,
+            *this,
+            *ctx,
+            nt_analysis,
+            sema_analysis.get_statement_info_data());
+    }
 
     // run the checker
     MDL_ASSERT(
@@ -415,6 +416,285 @@ bool Module::is_valid() const
 size_t Module::get_import_count() const
 {
     return m_imported_modules.size();
+}
+
+// Get the number of comments.
+size_t Module::get_comment_count() const
+{
+    return m_comments.size();
+}
+
+// Get the comment at index.
+Comment const *Module::get_comment(size_t index) const
+{
+    if (index < m_comments.size()) {
+        return &m_comments[index];
+    }
+    return NULL;
+}
+
+// Get the documentation comment of a definition.
+doc::Full_comment const *Module::get_doc_comment(Definition const *definition) const
+{
+    Doc_comment_map::const_iterator it = m_doc_comments.find(definition);
+    if (it != m_doc_comments.end()) {
+        return it->second;
+    }
+    return NULL;
+}
+
+// Get the documentation comment of the module declaration.
+doc::Full_comment const *Module::get_module_doc_comment() const
+{
+    return m_module_doc_comment;
+}
+
+namespace {
+
+typedef vector<Definition const *>::Type Definition_vector;
+
+/// Add a definition to a list of definitions that can have a documentation comment.
+///
+/// \param definitions  the list
+/// \param definition   the definition to add, ignored if it is NULL or the error definition (the
+///                     analysis uses it for everything that has an error, it is shared)
+void add_documentable_definition(
+    Definition_vector  &definitions,
+    IDefinition const  *definition)
+{
+    if (definition != NULL && definition->get_kind() != IDefinition::DK_ERROR) {
+        definitions.push_back(impl_cast<Definition>(definition));
+    }
+}
+
+/// Collect the definitions that a top-level declaration introduces.
+///
+/// \param declaration  the declaration
+/// \param definitions  receives the definitions: one for most declarations, one for each name of
+///                     a constant declaration, none for an import, a module declaration, or a
+///                     declaration with an error
+void collect_definitions(
+    IDeclaration const &declaration,
+    Definition_vector  &definitions)
+{
+    switch (declaration.get_kind()) {
+    case IDeclaration::DK_ANNOTATION:
+        add_documentable_definition(
+            definitions, cast<IDeclaration_annotation>(&declaration)->get_definition());
+        break;
+    case IDeclaration::DK_STRUCT_CATEGORY:
+        add_documentable_definition(
+            definitions, cast<IDeclaration_struct_category>(&declaration)->get_definition());
+        break;
+    case IDeclaration::DK_CONSTANT:
+        {
+            IDeclaration_constant const *constant = cast<IDeclaration_constant>(&declaration);
+            for (int i = 0, n = constant->get_constant_count(); i < n; ++i) {
+                add_documentable_definition(
+                    definitions, constant->get_constant_name(i)->get_definition());
+            }
+        }
+        break;
+    case IDeclaration::DK_TYPE_ALIAS:
+        // the analysis sets the definition of an alias at its name
+        add_documentable_definition(
+            definitions,
+            cast<IDeclaration_type_alias>(&declaration)->get_alias_name()->get_definition());
+        break;
+    case IDeclaration::DK_TYPE_STRUCT:
+        add_documentable_definition(
+            definitions, cast<IDeclaration_type_struct>(&declaration)->get_definition());
+        break;
+    case IDeclaration::DK_TYPE_ENUM:
+        add_documentable_definition(
+            definitions, cast<IDeclaration_type_enum>(&declaration)->get_definition());
+        break;
+    case IDeclaration::DK_FUNCTION:
+        add_documentable_definition(
+            definitions, cast<IDeclaration_function>(&declaration)->get_definition());
+        break;
+    case IDeclaration::DK_INVALID:
+    case IDeclaration::DK_IMPORT:
+    case IDeclaration::DK_VARIABLE:
+    case IDeclaration::DK_MODULE:
+    case IDeclaration::DK_NAMESPACE_ALIAS:
+        break;
+    }
+}
+
+}  // anonymous
+
+// Parse and check the documentation comments of all top-level declarations.
+void Module::parse_doc_comments()
+{
+    build_doc_comments(m_msg_list);
+}
+
+// Parse and check the documentation comments, report the warnings to the given messages.
+void Module::build_doc_comments(Messages_impl &messages)
+{
+    if (!m_has_comments) {
+        return;
+    }
+    MDL_ASSERT(m_doc_comments.empty() && "documentation comments were already parsed");
+
+    // the table is only needed while the comments are parsed
+    Doc_comment_table const table(get_allocator(), this);
+    Doc_comment_checker     checker(get_allocator(), messages);
+
+    // The comments by declaration, needed to find the comment of the prototype of a function when
+    // its definition is handled. A prototype always comes before its definition.
+    typedef ptr_hash_map<IDeclaration const, doc::Full_comment const *>::Type Declaration_map;
+    Declaration_map comment_of_declaration(
+        0, Declaration_map::hasher(), Declaration_map::key_equal(), get_allocator());
+
+    for (size_t i = 0, n = m_declarations.size(); i < n; ++i) {
+        IDeclaration const *declaration = m_declarations[i];
+
+        doc::Full_comment const *comment = NULL;
+
+        Comment_run const *run = table.find_run(declaration);
+        if (run != NULL) {
+            comment = parse_doc_comment_run(*run, messages);
+        }
+        if (comment != NULL) {
+            checker.check(declaration, comment);
+            comment_of_declaration.insert(std::make_pair(declaration, comment));
+        }
+
+        if (declaration->get_kind() == IDeclaration::DK_MODULE) {
+            // there is no definition for it
+            m_module_doc_comment = comment;
+            continue;
+        }
+
+        Definition_vector definitions(get_allocator());
+        collect_definitions(*declaration, definitions);
+
+        // A function or a material can have a prototype, which is a declaration of its own with
+        // its own definition. The comment of the definition counts, the definition gets the
+        // comment of the prototype only if it has none itself.
+        IDeclaration const *prototype = NULL;
+        if (declaration->get_kind() == IDeclaration::DK_FUNCTION && !definitions.empty()) {
+            prototype = definitions[0]->get_prototype_declaration();
+        }
+        if (prototype != NULL) {
+            Declaration_map::const_iterator it = comment_of_declaration.find(prototype);
+            if (it != comment_of_declaration.end()) {
+                doc::Full_comment const *prototype_comment = it->second;
+
+                if (comment != NULL) {
+                    checker.report_ignored_prototype_comment(prototype, prototype_comment);
+
+                    Definition_vector prototype_definitions(get_allocator());
+                    collect_definitions(*prototype, prototype_definitions);
+                    for (size_t d = 0; d < prototype_definitions.size(); ++d) {
+                        m_doc_comments.erase(prototype_definitions[d]);
+                    }
+                } else {
+                    comment = prototype_comment;
+                }
+            }
+        }
+
+        if (comment != NULL) {
+            for (size_t d = 0; d < definitions.size(); ++d) {
+                m_doc_comments.insert(std::make_pair(definitions[d], comment));
+            }
+        }
+
+        build_member_doc_comments(*declaration, table, checker, messages);
+    }
+}
+
+// Parse the comments of a run.
+doc::Full_comment const *Module::parse_doc_comment_run(
+    Comment_run const &run,
+    Messages_impl     &messages)
+{
+    Array_ref<Comment> const comments(&m_comments[run.get_first_index()], run.get_count());
+
+    // the result is NULL if it is not a Doxygen comment
+    doc::Doxygen_comment_parser parser(get_allocator());
+    return parser.parse(m_arena, comments, messages);
+}
+
+// Parse and check the documentation comments of the members of a struct or an enum.
+void Module::build_member_doc_comments(
+    IDeclaration const        &declaration,
+    Doc_comment_table const   &table,
+    Doc_comment_checker const &checker,
+    Messages_impl             &messages)
+{
+    // the names of the members, and their annotations (NULL if a member has none)
+    vector<ISimple_name const *>::Type      names(get_allocator());
+    vector<IAnnotation_block const *>::Type annotations(get_allocator());
+
+    switch (declaration.get_kind()) {
+    case IDeclaration::DK_TYPE_STRUCT:
+        {
+            IDeclaration_type_struct const *struct_decl =
+                cast<IDeclaration_type_struct>(&declaration);
+
+            for (int i = 0, n = struct_decl->get_field_count(); i < n; ++i) {
+                names.push_back(struct_decl->get_field_name(i));
+                annotations.push_back(struct_decl->get_annotations(i));
+            }
+        }
+        break;
+    case IDeclaration::DK_TYPE_ENUM:
+        {
+            IDeclaration_type_enum const *enum_decl =
+                cast<IDeclaration_type_enum>(&declaration);
+
+            for (int i = 0, n = int(enum_decl->get_value_count()); i < n; ++i) {
+                names.push_back(enum_decl->get_value_name(i));
+                annotations.push_back(enum_decl->get_annotations(i));
+            }
+        }
+        break;
+    default:
+        return;
+    }
+
+    for (size_t i = 0; i < names.size(); ++i) {
+        Comment_run const *run = table.find_member_run(names[i]);
+        if (run == NULL) {
+            continue;
+        }
+
+        // the result is NULL if it is not a Doxygen comment
+        doc::Full_comment const *comment = parse_doc_comment_run(*run, messages);
+        if (comment == NULL) {
+            continue;
+        }
+        checker.check_member(annotations[i], comment);
+
+        // there is no definition if the member has an error
+        Definition_vector definitions(get_allocator());
+        add_documentable_definition(definitions, names[i]->get_definition());
+        for (size_t d = 0, n = definitions.size(); d < n;++d) {
+            m_doc_comments.insert(std::make_pair(definitions[d], comment));
+        }
+    }
+}
+
+// Add a comment.
+void Module::add_comment(Comment const &comment)
+{
+    MDL_ASSERT(m_has_comments && "module does not collect comments");
+    MDL_ASSERT(
+        (m_comments.empty() || m_comments.back().get_end_offset() <= comment.get_begin_offset()) &&
+        "comments must be added in source order");
+
+    // The text of the comment is in the buffer of the scanner and gone after the call, so keep a
+    // zero terminated copy in the arena of the module.
+    size_t const length = comment.get_text_length();
+    char *text = reinterpret_cast<char *>(m_arena.allocate(length + 1, 1));
+    memcpy(text, comment.get_text(), length);
+    text[length] = '\0';
+
+    m_comments.push_back(comment.with_text(text));
 }
 
 // Get the import at index.
@@ -1004,8 +1284,10 @@ static bool parse_parameter_signature(
 
         // short-cut: if we see here the "module name", skip it:
         // this is because user defined types uses always the full name in DAG signatures ...
+        bool prefixed_by_owner = false;
         if (strncmp(owner_name, start, l) == 0 && start[l] == ':' && start[l + 1] == ':') {
-            start += l + 2;
+            start += l;
+            prefixed_by_owner = true;
         }
 
         string absname(alloc);
@@ -1062,7 +1344,9 @@ static bool parse_parameter_signature(
         }
 
         if (scoped) {
-            absname = "::" + absname;
+            // restore the owner prefix if this is a scoped name
+            absname =
+                prefixed_by_owner ? string(owner_name, alloc) + "::" + absname : "::" + absname;
         }
 
         ISymbol const *sym = st.lookup_symbol(absname.c_str());
@@ -3372,6 +3656,17 @@ void Module::serialize(Module_serializer &serializer) const
     serializer.write_encoded_tag(size_t(m_mdl_version));
     DOUT(("version: %u\n", m_mdl_version));
 
+    serializer.write_int(m_version_statement_position.get_start_line());
+    serializer.write_int(m_version_statement_position.get_start_column());
+    serializer.write_int(m_version_statement_position.get_end_line());
+    serializer.write_int(m_version_statement_position.get_end_column());
+    DOUT((
+        "version statement position: %d:%d - %d:%d\n",
+        m_version_statement_position.get_start_line(),
+        m_version_statement_position.get_start_column(),
+        m_version_statement_position.get_end_line(),
+        m_version_statement_position.get_end_column()));
+
     // serialize the message list
     m_msg_list.serialize(serializer);
 
@@ -3525,6 +3820,9 @@ void Module::serialize(Module_serializer &serializer) const
         }
         DEC_SCOPE();
     }
+
+    // serialize the comments, before the AST
+    serialize_comments(serializer);
 
     // last the AST
     serialize_ast(serializer);
@@ -4026,10 +4324,23 @@ Module const *Module::deserialize(Module_deserializer &deserializer)
     IMDL::MDL_version mdl_version = IMDL::MDL_version(deserializer.read_encoded_tag());
     DOUT(("version: %u\n", mdl_version));
 
+    int version_start_line   = deserializer.read_int();
+    int version_start_column = deserializer.read_int();
+    int version_end_line     = deserializer.read_int();
+    int version_end_column   = deserializer.read_int();
+    DOUT((
+        "version statement position: %d:%d - %d:%d\n",
+        version_start_line,
+        version_start_column,
+        version_end_line,
+        version_end_column));
+
     Module *mod = deserializer.create_module(mdl_version, is_analyzed);
     deserializer.register_module(t, mod);
 
     mod->set_filename(filename.c_str());
+    mod->m_version_statement_position = Position_impl(
+        version_start_line, version_start_column, version_end_line, version_end_column);
 
     mod->m_is_analyzed       = is_analyzed;
     mod->m_is_valid          = is_valid;
@@ -4188,11 +4499,20 @@ Module const *Module::deserialize(Module_deserializer &deserializer)
         DEC_SCOPE();
     }
 
+    // the comments
+    mod->deserialize_comments(deserializer);
+
     // last the AST
     mod->deserialize_ast(deserializer);
 
     // now it is safe to set the name
     mod->set_name(abs_name.c_str());
+
+    // The trees of the documentation comments are derived from the comments and the declarations,
+    // they were not serialized and are built again. The warnings about the comments were
+    // deserialized with the messages of the module, so the new ones are dropped.
+    Messages_impl dropped_messages(deserializer.get_allocator(), filename.c_str());
+    mod->build_doc_comments(dropped_messages);
 
     t = deserializer.read_section_tag();
     MDL_ASSERT(t == Serializer::ST_MODULE_END);
@@ -4204,6 +4524,81 @@ Module const *Module::deserialize(Module_deserializer &deserializer)
     mod->check_owned_imports();
 
     return mod;
+}
+
+// Serialize the comments of this module.
+void Module::serialize_comments(Module_serializer &serializer) const
+{
+    serializer.write_bool(m_has_comments);
+    DOUT(("has comments: %s\n", m_has_comments ? "true" : "false"));
+
+    if (!m_has_comments) {
+        return;
+    }
+
+    size_t n_comments = m_comments.size();
+    serializer.write_encoded_tag(n_comments);
+    DOUT(("#comments: %u\n", unsigned(n_comments)));
+    INC_SCOPE();
+
+    for (size_t i = 0; i < n_comments; ++i) {
+        Comment const &comment = m_comments[i];
+
+        serializer.write_byte(static_cast<unsigned char>(comment.get_kind()));
+        serializer.write_int(comment.get_begin_offset());
+        serializer.write_int(comment.get_end_offset());
+        serializer.write_int(comment.get_begin_line());
+        serializer.write_int(comment.get_begin_column());
+        serializer.write_int(comment.get_end_line());
+        serializer.write_int(comment.get_end_column());
+
+        // the text is zero terminated, see add_comment()
+        serializer.write_cstring(comment.get_text());
+    }
+    DEC_SCOPE();
+}
+
+// Deserialize the comments of this module.
+void Module::deserialize_comments(Module_deserializer &deserializer)
+{
+    bool has_comments = deserializer.read_bool();
+    DOUT(("has comments: %s\n", has_comments ? "true" : "false"));
+
+    if (!has_comments) {
+        return;
+    }
+    m_has_comments = true;
+
+    size_t n_comments = deserializer.read_encoded_tag();
+    DOUT(("#comments: %u\n", unsigned(n_comments)));
+    INC_SCOPE();
+
+    m_comments.reserve(n_comments);
+    for (size_t i = 0; i < n_comments; ++i) {
+        Comment::Kind kind = Comment::Kind(deserializer.read_byte());
+        int begin_offset   = deserializer.read_int();
+        int end_offset     = deserializer.read_int();
+        int begin_line     = deserializer.read_int();
+        int begin_column   = deserializer.read_int();
+        int end_line       = deserializer.read_int();
+        int end_column     = deserializer.read_int();
+
+        // add_comment() copies the text
+        char const *text = deserializer.read_cstring();
+
+        add_comment(
+            Comment(
+                kind,
+                begin_offset,
+                end_offset,
+                begin_line,
+                begin_column,
+                end_line,
+                end_column,
+                text,
+                strlen(text)));
+    }
+    DEC_SCOPE();
 }
 
 // Serialize the AST of this module.
@@ -4882,6 +5277,416 @@ static IArgument const *create_name_or_pos_argument(
             nf.create_simple_name(nf.create_symbol(param_name)), expr);
     }
     return ef.create_positional_argument(expr);
+}
+
+// Compute the parameter transforms needed when a call (represented by a definition)
+// will be promoted from one MDL version to a target version.
+Promotion_semantic get_promotion_rules(
+    IMDL::MDL_version   dst_version,
+    IMDL::MDL_version   src_version,
+    IDefinition const   *def,
+    Param_transform_vec &xforms)
+{
+    IDefinition::Semantics sema = def != NULL ? def->get_semantics() : IDefinition::DS_UNKNOWN;
+    Promotion_semantic semantic = PS_NONE;
+
+    if (src_version < dst_version) {
+        // the symbol was removed BEFORE the module version, we need promotion
+        // which might change the name
+        if (src_version == IMDL::MDL_VERSION_1_0) {
+            switch (sema) {
+            case Definition::DS_INTRINSIC_DF_SPOT_EDF:
+                // insert float spread = math::PI
+                xforms.push_back(Param_transform(1, PA_INS_SPREAD));
+                break;
+            case Definition::DS_INTRINSIC_DF_MEASURED_EDF:
+                if (dst_version >= IMDL::MDL_VERSION_1_1) {
+                    // insert float multiplier = 1.0
+                    xforms.push_back(Param_transform(1, PA_INS_MULTIPLIER));
+                }
+                if (dst_version >= IMDL::MDL_VERSION_1_2) {
+                    // insert float3 tangent_u = state::texture_tangent_u(0)
+                    xforms.push_back(Param_transform(4, PA_INS_TANGENT_U));
+                }
+                break;
+            case Definition::DS_ELEM_CONSTRUCTOR:
+                {
+                    IType_function const *f_tp   = cast<IType_function>(def->get_type());
+                    IType const          *ret_tp = f_tp->get_return_type();
+
+                    if (is_material_emission_type(ret_tp)) {
+                        // insert intensity_mode mode = intensity_radiant_exitance
+                        xforms.push_back(Param_transform(2, PA_INS_INTENSITY_MODE));
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+        } else if (src_version == IMDL::MDL_VERSION_1_1) {
+            switch (sema) {
+            case Definition::DS_INTRINSIC_DF_MEASURED_EDF:
+                // insert float3 tangent_u = state::texture_tangent_u(0)
+                xforms.push_back(Param_transform(4, PA_INS_TANGENT_U));
+                break;
+            default:
+                break;
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_3 && src_version < IMDL::MDL_VERSION_1_3) {
+            switch (sema) {
+            case Definition::DS_INTRINSIC_STATE_ROUNDED_CORNER_NORMAL:
+                // insert float roundness = 1.0
+                xforms.push_back(Param_transform(2, PS_INS_ROUNDNESS));
+                break;
+            default:
+                break;
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_4 && src_version < IMDL::MDL_VERSION_1_4) {
+            switch (sema) {
+            case Definition::DS_INTRINSIC_DF_FRESNEL_LAYER:
+                // wrap argument a by color(a)
+                xforms.push_back(Param_transform(1, PA_WRP_COLOR_CONSTR));
+                // call color_fresnel_layer() instead of fresnel_layer()
+                semantic = PS_UPD_TO_COLOR_FRESNEL_LAYER;
+                break;
+            case Definition::DS_INTRINSIC_TEX_WIDTH:
+            case Definition::DS_INTRINSIC_TEX_HEIGHT:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+
+                    ISymbol const *dummy;
+                    IType   const *p_type;
+                    func_type->get_parameter(0, p_type, dummy);
+
+                    if (is_tex_2d(p_type)) {
+                        // insert int2 uv_tile = int2(0,0)
+                        xforms.push_back(Param_transform(1, PA_INS_UV_TILE));
+                    }
+                }
+                break;
+            case Definition::DS_INTRINSIC_TEX_TEXEL_COLOR:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT2:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT3:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT4:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+
+                    ISymbol const *dummy;
+                    IType   const *p_type;
+                    func_type->get_parameter(0, p_type, dummy);
+
+                    if (is_tex_2d(p_type)) {
+                        // insert int2 uv_tile = int2(0,0)
+                        xforms.push_back(Param_transform(2, PA_INS_UV_TILE));
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_5 && src_version < IMDL::MDL_VERSION_1_5) {
+            if (sema == IDefinition::DS_ELEM_CONSTRUCTOR) {
+                IType_function const *func_type = cast<IType_function>(def->get_type());
+                IType const          *t         = func_type->get_return_type();
+                if (is_material_type(t)) {
+                    // insert hair_bsdf hair = hair_bsdf()
+                    xforms.push_back(Param_transform(6, PA_INS_HAIR));
+                }
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_6 && src_version < IMDL::MDL_VERSION_1_6) {
+            if (sema == IDefinition::DS_INTRINSIC_DF_SIMPLE_GLOSSY_BSDF ||
+                sema == IDefinition::DS_INTRINSIC_DF_BACKSCATTERING_GLOSSY_REFLECTION_BSDF ||
+                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_SMITH_BSDF ||
+                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_GGX_SMITH_BSDF ||
+                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_VCAVITIES_BSDF ||
+                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_GGX_VCAVITIES_BSDF ||
+                sema == IDefinition::DS_INTRINSIC_DF_WARD_GEISLER_MORODER_BSDF)
+            {
+                // insert color multiscatter_tint = color(0.0)
+                xforms.push_back(Param_transform(3, PA_INS_MULTISCATTER_TINT));
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_7 && src_version < IMDL::MDL_VERSION_1_7) {
+            switch (sema) {
+            case IDefinition::DS_ELEM_CONSTRUCTOR:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+                    IType const          *t         = func_type->get_return_type();
+                    if (is_material_volume_type(t)) {
+                        // insert color emission_intensity = color(0.0)
+                        xforms.push_back(Param_transform(3, PA_INS_EMISSION_INTENSITY));
+                    }
+                }
+                break;
+            case IDefinition::DS_TEXTURE_CONSTRUCTOR:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+
+                    ISymbol const *dummy;
+                    IType   const *p_type;
+                    func_type->get_parameter(0, p_type, dummy);
+
+                    if (is_tex_2d(p_type) || is_tex_3d(p_type)) {
+                        // insert string selector = ""
+                        xforms.push_back(Param_transform(2, PA_INS_SELECTOR));
+                    }
+                }
+                break;
+            case IDefinition::DS_INTRINSIC_DF_SHEEN_BSDF:
+                // insert bsdf multiscatter = diffuse_reflection_bsdf()
+                xforms.push_back(Param_transform(3, PA_INS_MULTISCATTER));
+                break;
+            case Definition::DS_INTRINSIC_TEX_WIDTH:
+            case Definition::DS_INTRINSIC_TEX_HEIGHT:
+            case Definition::DS_INTRINSIC_TEX_DEPTH:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+
+                    ISymbol const *dummy;
+                    IType   const *p_type;
+                    func_type->get_parameter(0, p_type, dummy);
+
+                    if (is_tex_2d(p_type)) {
+                        // insert float frame = 0.0
+                        xforms.push_back(Param_transform(2, PA_INS_FRAME));
+                    } else if (is_tex_3d(p_type)) {
+                        // insert float frame = 0.0
+                        xforms.push_back(Param_transform(1, PA_INS_FRAME));
+                    }
+                }
+                break;
+            case Definition::DS_INTRINSIC_TEX_LOOKUP_COLOR:
+            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT:
+            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT2:
+            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT3:
+            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT4:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+
+                    ISymbol const *dummy;
+                    IType   const *p_type;
+                    func_type->get_parameter(0, p_type, dummy);
+
+                    if (is_tex_2d(p_type)) {
+                        // insert float frame = 0.0
+                        xforms.push_back(Param_transform(6, PA_INS_FRAME));
+                    } else if (is_tex_3d(p_type)) {
+                        // insert float frame = 0.0
+                        xforms.push_back(Param_transform(8, PA_INS_FRAME));
+                    }
+                }
+                break;
+            case Definition::DS_INTRINSIC_TEX_TEXEL_COLOR:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT2:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT3:
+            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT4:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+
+                    ISymbol const *dummy;
+                    IType   const *p_type;
+                    func_type->get_parameter(0, p_type, dummy);
+
+                    if (is_tex_2d(p_type)) {
+                        // insert float frame = 0.0
+                        xforms.push_back(Param_transform(3, PA_INS_FRAME));
+                    } else if (is_tex_3d(p_type)) {
+                        // insert float frame = 0.0
+                        xforms.push_back(Param_transform(2, PA_INS_FRAME));
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_8 && src_version < IMDL::MDL_VERSION_1_8) {
+            switch (sema) {
+            case Definition::DS_IN_GROUP_ANNOTATION:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+                    size_t n_params = func_type->get_parameter_count();
+                    // insert bool collapsed = false
+                    xforms.push_back(Param_transform(n_params, PA_INS_COLLAPSED));
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_10 && src_version < IMDL::MDL_VERSION_1_10) {
+            switch (sema) {
+            case Definition::DS_INTRINSIC_DF_DIFFUSE_REFLECTION_BSDF:
+                // insert color multiscatter_tint = color(0.0)
+                xforms.push_back(Param_transform(2, PA_INS_MULTISCATTER_TINT));
+                break;
+            case Definition::DS_INTRINSIC_DF_DIRECTIONAL_FACTOR:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+                    if (is<IType_bsdf>(func_type->get_return_type())) {
+                        // insert color f82_factor = color(1.0)
+                        xforms.push_back(Param_transform(2, PA_INS_F82_FACTOR));
+                    }
+                }
+                break;
+            case Definition::DS_INTRINSIC_DF_COLOR_CUSTOM_CURVE_LAYER:
+                // insert color f82_factor = color(1.0)
+                xforms.push_back(Param_transform(2, PA_INS_F82_FACTOR));
+                break;
+            default:
+                break;
+            }
+        }
+        if (dst_version >= IMDL::MDL_VERSION_1_11 && src_version < IMDL::MDL_VERSION_1_11) {
+            switch (sema) {
+            case Definition::DS_INTRINSIC_DF_SPECULAR_BSDF:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(2, PA_INS_BACKSCATTER));
+                break;
+            case Definition::DS_INTRINSIC_DF_FRESNEL_FACTOR:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(3, PA_INS_BACKSCATTER));
+                break;
+            case Definition::DS_INTRINSIC_DF_DIRECTIONAL_FACTOR:
+                {
+                    IType_function const *func_type = cast<IType_function>(def->get_type());
+                    if (is<IType_bsdf>(func_type->get_return_type())) {
+                        // insert backscatter_modifier backscatter = ..._NONE
+                        xforms.push_back(Param_transform(5, PA_INS_BACKSCATTER));
+                    }
+                }
+                break;
+            case Definition::DS_INTRINSIC_DF_MEASURED_CURVE_FACTOR:
+            case Definition::DS_INTRINSIC_DF_MEASURED_FACTOR:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(2, PA_INS_BACKSCATTER));
+                break;
+            case Definition::DS_INTRINSIC_DF_FRESNEL_LAYER:
+            case Definition::DS_INTRINSIC_DF_COLOR_FRESNEL_LAYER:
+            case Definition::DS_INTRINSIC_DF_MEASURED_CURVE_LAYER:
+            case Definition::DS_INTRINSIC_DF_COLOR_MEASURED_CURVE_LAYER:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(5, PA_INS_BACKSCATTER));
+                break;
+            case Definition::DS_INTRINSIC_DF_CUSTOM_CURVE_LAYER:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(7, PA_INS_BACKSCATTER));
+                break;
+            case Definition::DS_INTRINSIC_DF_COLOR_CUSTOM_CURVE_LAYER:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(8, PA_INS_BACKSCATTER));
+                break;
+            case Definition::DS_INTRINSIC_DF_SIMPLE_GLOSSY_BSDF:
+            case Definition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_SMITH_BSDF:
+            case Definition::DS_INTRINSIC_DF_MICROFACET_GGX_SMITH_BSDF:
+            case Definition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_VCAVITIES_BSDF:
+            case Definition::DS_INTRINSIC_DF_MICROFACET_GGX_VCAVITIES_BSDF:
+                // insert backscatter_modifier backscatter = ..._NONE
+                xforms.push_back(Param_transform(6, PA_INS_BACKSCATTER));
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+#ifdef ENABLE_ASSERT
+    // Note: Param_transforms must be sorted by ascending index as this property is assumed
+    // in all transformations. Hence, the following assertion must hold.
+    for (size_t i = 1, n = xforms.size(); i < n; ++i) {
+        MDL_ASSERT(xforms[i - 1].get_index() < xforms[i].get_index() &&
+            "xforms must be sorted by ascending index");
+    }
+#endif
+
+    return semantic;
+}
+
+// Promote a call from a MDL version to the target MDL version.
+IExpression_reference const *promote_call_reference(
+    Module                      &dst_mod,
+    IMDL::MDL_version           src_version,
+    IExpression_reference const *ref,
+    IClone_modifier             *modifier,
+    Param_transform_vec         &xforms,
+    Promotion_semantic          &semantic)
+{
+    IType_name const *tn = ref->get_name();
+    xforms.clear();
+    semantic = PS_NONE;
+    if (tn->is_array() || ref->is_array_constructor()) {
+        return ref;
+    }
+
+    IDefinition const *def = ref->get_definition();
+    if (def == NULL) {
+        // The call reference expression does not have a definition, for instance, if the
+        // expression was created by the AST builder of the MDL SDK, which only creates names
+        // and does not resolve them. Without a definition the semantics are unknown, hence
+        // no promotion rule can apply (this is what get_promotion_rules() would return for a
+        // NULL definition anyway).
+        return ref;
+    }
+
+    IMDL::MDL_version dst_version = dst_mod.get_mdl_version();
+
+    semantic = get_promotion_rules(dst_version, src_version, def, xforms);
+
+    if (xforms.empty() && semantic == PS_NONE) {
+        return ref;
+    }
+
+    IQualified_name const *qn          = tn->get_qualified_name();
+    int                   n_components = qn->get_component_count();
+    ISimple_name const    *sn          = qn->get_component(n_components - 1);
+    ISymbol const         *sym         = sn->get_symbol();
+    char const            *name        = sym->get_name();
+
+    if (semantic == PS_UPD_TO_COLOR_FRESNEL_LAYER) {
+        name = "color_fresnel_layer";
+    }
+
+    Name_factory *name_fact = dst_mod.get_name_factory();
+
+    sym = name_fact->create_symbol(name);
+
+    IQualified_name *n_qn = name_fact->create_qualified_name();
+
+    for (int i = 0; i < n_components - 1; ++i) {
+        n_qn->add_component(dst_mod.clone_name(qn->get_component(i)));
+    }
+
+    sn = name_fact->create_simple_name(sym);
+    n_qn->add_component(sn);
+
+    if (qn->is_absolute()) {
+        n_qn->set_absolute();
+    }
+    n_qn->set_definition(qn->get_definition());
+
+    IType_name *n_tn = name_fact->create_type_name(n_qn);
+
+    if (tn->is_absolute()) {
+        n_tn->set_absolute();
+    }
+    if (IExpression const *array_size = tn->get_array_size()) {
+        n_tn->set_array_size(dst_mod.clone_expr(array_size, modifier));
+    }
+    if (tn->is_incomplete_array()) {
+        n_tn->set_incomplete_array();
+    }
+    n_tn->set_qualifier(tn->get_qualifier());
+    if (ISimple_name const *size_name = tn->get_size_name()) {
+        n_tn->set_size_name(size_name);
+    }
+    n_tn->set_type(tn->get_type());
+    return dst_mod.get_expression_factory()->create_reference(n_tn);
 }
 
 // Apply parameter transforms to build the arguments of a promoted call.

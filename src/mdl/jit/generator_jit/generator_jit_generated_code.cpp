@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -37,6 +13,7 @@
 
 #include "generator_jit.h"
 #include "generator_jit_code_printer.h"
+#include "generator_jit_code_printer_native.h"
 #include "generator_jit_generated_code.h"
 #include "generator_jit_llvm.h"
 
@@ -812,12 +789,15 @@ Generated_code_source::State_usage Generated_code_source::get_state_usage() cons
 
 // Constructor.
 Generated_code_lambda_function::Generated_code_lambda_function(
-    Jitted_code *jitted_code)
+    Jitted_code *jitted_code,
+    IMDL        *mdl)
 : Base(jitted_code->get_allocator())
 , m_jitted_code(mi::base::make_handle_dup(jitted_code))
+, m_mdl(mi::base::make_handle_dup(mdl))
 , m_context()
 , m_module_key(0)
 , m_jitted_funcs(get_allocator())
+, m_resource_arena(get_allocator())
 , m_res_entries(get_allocator())
 , m_string_entries(get_allocator())
 , m_messages(get_allocator(), "<lambda expression>")
@@ -844,6 +824,38 @@ Generated_code_lambda_function::~Generated_code_lambda_function()
     if (m_module_key != NULL) {
         m_jitted_code->delete_llvm_module(m_module_key);
     }
+}
+
+// Acquires a const interface.
+mi::base::IInterface const *Generated_code_lambda_function::get_interface(
+    mi::base::Uuid const &interface_id) const
+{
+    if (interface_id == IPrinter_interface::IID()) {
+        Allocator_builder builder(get_allocator());
+
+        return builder.create<JIT_code_printer_native>(
+            builder.get_allocator(),
+            m_jitted_code.get(),
+            m_mdl.get(),
+            /*emit_bytes=*/false);
+    }
+    return Base::get_interface(interface_id);
+}
+
+// Acquires a mutable interface.
+mi::base::IInterface *Generated_code_lambda_function::get_interface(
+    mi::base::Uuid const &interface_id)
+{
+    if (interface_id == IPrinter_interface::IID()) {
+        Allocator_builder builder(get_allocator());
+
+        return builder.create<JIT_code_printer_native>(
+            builder.get_allocator(),
+            m_jitted_code.get(),
+            m_mdl.get(),
+            /*emit_bytes=*/false);
+    }
+    return Base::get_interface(interface_id);
 }
 
 // Get the kind of code generated.
@@ -873,7 +885,7 @@ Messages const &Generated_code_lambda_function::access_messages() const
 // Returns the assembler code of the executable code module if available.
 char const *Generated_code_lambda_function::get_source_code(size_t &size) const
 {
-    // disassembling native code is not yet supported
+    // disassembling native is done through the IPrinter_interface
     size = 0;
     return NULL;
 }
@@ -922,14 +934,12 @@ void Generated_code_lambda_function::init(
         Resource_tag_tuple::Kind kind   = entry.get_kind();
 
         switch (kind) {
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+        case Resource_tag_tuple::RK_TEXTURE:
             res_handler->tex_init(
                 (void *)p,
                 entry.get_shape(),
                 entry.get_tag(),
-                entry.get_gamma_mode(),
+                entry.get_color_space(),
                 ctx);
             break;
         case Resource_tag_tuple::RK_LIGHT_PROFILE:
@@ -948,14 +958,17 @@ void Generated_code_lambda_function::init(
         case Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
         case Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
         case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
-        case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
+        case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER: {
+            Resource_texture_color_space cs_data = {};
+            cs_data.gamma = 0.0f;
             res_handler->tex_init(
                 (void *)p,
                 IType_texture::TS_BSDF_DATA,
                 entry.get_tag(),
-                IValue_texture::gamma_linear,
+                cs_data,
                 ctx);
             break;
+        }
 
         default:
             MDL_ASSERT(!"unexpected resource kind");
@@ -979,9 +992,7 @@ void Generated_code_lambda_function::term()
             Resource_tag_tuple::Kind kind   = entry.get_kind();
 
             switch (kind) {
-            case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-            case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-            case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+            case Resource_tag_tuple::RK_TEXTURE:
                 // real texture
                 m_res_data.m_resource_handler->tex_term((void *)p, entry.get_shape());
                 break;
@@ -1338,30 +1349,19 @@ size_t Generated_code_lambda_function::register_resource_tag(
     unsigned                 tag,
     Resource_tag_tuple::Kind kind)
 {
-    m_res_entries.push_back(Resource_entry(tag, kind));
+    m_res_entries.push_back(Resource_entry(m_resource_arena, tag, kind));
     return m_res_entries.size();
 }
 
 // Register a new texture resource tag.
 size_t Generated_code_lambda_function::register_texture_tag(
-    unsigned                   tag,
-    IType_texture::Shape       tex_shape,
-    IValue_texture::gamma_mode gamma_mode)
+    unsigned                             tag,
+    IType_texture::Shape                 tex_shape,
+    Resource_texture_color_space const   &color_space)
 {
-    Resource_tag_tuple::Kind kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
-    switch (gamma_mode) {
-    case IValue_texture::gamma_default:
-        kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
-        break;
-    case IValue_texture::gamma_linear:
-        kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR;
-        break;
-    case IValue_texture::gamma_srgb:
-        kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
-        break;
-    }
     m_res_entries.push_back(
-        Resource_entry(tag, kind, tex_shape));
+        Resource_entry(
+            m_resource_arena, tag, Resource_tag_tuple::RK_TEXTURE, tex_shape, color_space));
     return m_res_entries.size();
 }
 
@@ -1383,7 +1383,8 @@ void Generated_code_lambda_function::register_resource_for_index(
         return;
 
     if (m_res_entries.size() <= index - 1) {
-        m_res_entries.resize(index, Resource_entry(0, Resource_tag_tuple::RK_BAD));
+        m_res_entries.resize(
+            index, Resource_entry(m_resource_arena, 0, Resource_tag_tuple::RK_BAD));
     }
     m_res_entries[index - 1] = entry;
 }
@@ -1395,7 +1396,7 @@ Generated_code_lambda_function::Lambda_res_manag::Lambda_res_manag(
 : m_lambda(lambda)
 , m_resource_map(resource_map)
 , m_res_indexes(
-    0, Tag_index_map::hasher(), Tag_index_map::key_equal(), lambda.get_allocator())
+    0, Resource_index_map::hasher(), Resource_index_map::key_equal(), lambda.get_allocator())
 , m_string_indexes(
     0, String_index_map::hasher(), String_index_map::key_equal(), lambda.get_allocator())
 {
@@ -1422,9 +1423,7 @@ void Generated_code_lambda_function::Lambda_res_manag::register_resources(
         IType_texture::Shape shape = IType_texture::TS_2D;
 
         switch (val.m_kind) {
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
+        case Resource_tag_tuple::RK_TEXTURE:
         case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
         case Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
@@ -1447,7 +1446,8 @@ void Generated_code_lambda_function::Lambda_res_manag::register_resources(
 
         m_lambda.register_resource_for_index(
             it->second.index,
-            Resource_entry(val.m_tag, val.m_kind, shape));
+            Resource_entry(
+                m_lambda.m_resource_arena, val.m_tag, val.m_kind, shape, val.m_color_space));
     }
 }
 
@@ -1459,12 +1459,12 @@ size_t Generated_code_lambda_function::Lambda_res_manag::get_resource_index(
     char const                 *url,
     int                        tag,
     IType_texture::Shape       shape,
-    IValue_texture::gamma_mode gamma_mode,
+    IValue_struct const        *color_space,
     char const                 *selector)
 {
+    Resource_tag_tuple resource_key(kind, url, selector, tag, color_space, shape);
     if (m_resource_map != NULL) {
-        Resource_tag_tuple key(kind, url, selector, tag);
-        Resource_attr_map::const_iterator it(m_resource_map->find(key));
+        Resource_attr_map::const_iterator it(m_resource_map->find(resource_key));
         if (it != m_resource_map->end()) {
             mi::mdl::Resource_attr_entry const &e = it->second;
             return e.index;
@@ -1472,9 +1472,7 @@ size_t Generated_code_lambda_function::Lambda_res_manag::get_resource_index(
     }
 
     switch (kind) {
-    case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-    case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-    case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+    case Resource_tag_tuple::RK_TEXTURE:
     case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
     case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
     case Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
@@ -1487,24 +1485,25 @@ size_t Generated_code_lambda_function::Lambda_res_manag::get_resource_index(
     case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
         // we support textures, ...
         {
-            Tag_index_map::const_iterator it = m_res_indexes.find(tag);
+            Resource_index_map::const_iterator it = m_res_indexes.find(resource_key);
             if (it != m_res_indexes.end())
                 return it->second;
 
-            size_t idx = m_lambda.register_texture_tag(tag, shape, gamma_mode);
-            m_res_indexes[tag] = idx;
+            size_t idx = m_lambda.register_texture_tag(
+                tag, shape, resource_key.m_color_space);
+            m_res_indexes[resource_key] = idx;
             return idx;
         }
     case Resource_tag_tuple::RK_LIGHT_PROFILE:
     case Resource_tag_tuple::RK_BSDF_MEASUREMENT:
         // ... light profiles, and bsdf_measurements
         {
-            Tag_index_map::const_iterator it = m_res_indexes.find(tag);
+            Resource_index_map::const_iterator it = m_res_indexes.find(resource_key);
             if (it != m_res_indexes.end())
                 return it->second;
 
             size_t idx = m_lambda.register_resource_tag(tag, kind);
-            m_res_indexes[tag] = idx;
+            m_res_indexes[resource_key] = idx;
             return idx;
         }
 
@@ -1543,15 +1542,13 @@ struct Resource_index_pair
 {
     Resource_index_pair(
         Resource_tag_tuple const           &val,
-        size_t index, IType_texture::Shape shape,
-        IValue_texture::gamma_mode         gamma_mode)
-    : val(val), index(index), shape(shape), gamma_mode(gamma_mode)
+        size_t index, IType_texture::Shape shape)
+    : val(val), index(index), shape(shape)
     {}
 
     Resource_tag_tuple         val;
     size_t                     index;
     IType_texture::Shape       shape;
-    IValue_texture::gamma_mode gamma_mode;
 };
 
 /// Helper struct for comparing Resource_index_pair objects.
@@ -1591,18 +1588,11 @@ void Generated_code_lambda_function::Lambda_res_manag::import_from_resource_attr
             continue;
         }
         IType_texture::Shape shape = IType_texture::TS_2D;
-        IValue_texture::gamma_mode gamma_mode = IValue_texture::gamma_default;
 
         switch (val.m_kind) {
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-            gamma_mode = IValue_texture::gamma_default;
+        case Resource_tag_tuple::RK_TEXTURE:
             shape = e.u.tex.shape;
             break;
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
-            gamma_mode = IValue_texture::gamma_srgb;
-            shape = e.u.tex.shape;
-            break;
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
         case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
         case Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
@@ -1613,7 +1603,6 @@ void Generated_code_lambda_function::Lambda_res_manag::import_from_resource_attr
         case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
         case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
-            gamma_mode = IValue_texture::gamma_linear;
             shape = e.u.tex.shape;
             break;
         case Resource_tag_tuple::RK_LIGHT_PROFILE:
@@ -1625,19 +1614,21 @@ void Generated_code_lambda_function::Lambda_res_manag::import_from_resource_attr
             break;
         }
 
-        sorted_resources.push_back(Resource_index_pair(val, it->second.index, shape, gamma_mode));
+        sorted_resources.push_back(Resource_index_pair(val, it->second.index, shape));
     }
     std::sort(sorted_resources.begin(), sorted_resources.end(), Resource_index_pair_compare());
 
     for (size_t i = 0, n = sorted_resources.size(); i < n; ++i) {
         Resource_tag_tuple const& val = sorted_resources[i].val;
-        get_resource_index(
-            val.m_kind,
-            val.m_url,
-            val.m_tag,
-            sorted_resources[i].shape,
-            sorted_resources[i].gamma_mode,
-            val.m_selector);
+        m_lambda.register_resource_for_index(
+            sorted_resources[i].index,
+            Resource_entry(
+                m_lambda.m_resource_arena,
+                val.m_tag,
+                val.m_kind,
+                sorted_resources[i].shape,
+                val.m_color_space));
+        m_res_indexes[val] = sorted_resources[i].index;
     }
 }
 

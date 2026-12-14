@@ -1,0 +1,8 @@
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+rules Attributes topdown {
+    import df;
+    node(x) [[ weight = w ]] --> other(x) [[ weight = w ]]
+        debug_name "copy" debug_print(w);
+    postcond nonode(node);
+}
+rules Empty bottomup {}

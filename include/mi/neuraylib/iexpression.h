@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Expressions of the MDL type system
@@ -62,8 +38,9 @@ enum Mdl_version : Uint32 {
     MDL_VERSION_1_9,                       ///< MDL version 1.9
     MDL_VERSION_1_10,                      ///< MDL version 1.10
     MDL_VERSION_1_11,                      ///< MDL version 1.11
+    MDL_VERSION_1_12,                      ///< MDL version 1.12
     MDL_VERSION_EXP,                       ///< MDL experimental features.
-    MDL_VERSION_LATEST = MDL_VERSION_1_11, ///< Latest MDL version
+    MDL_VERSION_LATEST = MDL_VERSION_1_12, ///< Latest MDL version
     MDL_VERSION_INVALID = 0xffffffffU      ///< Invalid MDL version
     MI_NEURAYLIB_DEPRECATED_ENUM_VALUE(MDL_VERSION_FORCE_32_BIT, 0xffffffffU)
 };
@@ -490,12 +467,18 @@ public:
     /// Returns the DB name of the module containing this annotation definition.
     ///
     /// The type of the module is #mi::neuraylib::IModule.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_module() const = 0;
 
     /// Returns the MDL name of the annotation definition.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_name() const = 0;
 
     /// Returns the MDL name of the module containing this annotation definition.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_mdl_module_name() const = 0;
 
     /// Returns the simple MDL name of the annotation definition.
@@ -503,7 +486,7 @@ public:
     /// The simple name is the last component of the MDL name, i.e., without any packages and
     /// scope qualifiers, and without the parameter type names.
     ///
-    /// \return         The simple MDL name of the annotation definition.
+    /// \return         The simple MDL name of the annotation definition. Never returns \c nullptr.
     virtual const char* get_mdl_simple_name() const = 0;
 
     /// Returns the type name of the parameter at \p index.

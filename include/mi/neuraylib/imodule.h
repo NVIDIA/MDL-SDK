@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Scene element Module
@@ -42,6 +18,7 @@ namespace neuraylib {
 
 class IAnnotation_block;
 class IAnnotation_definition;
+class IAnnotation_list;
 class IExpression_list;
 class IMdl_execution_context;
 class IType_list;
@@ -372,11 +349,11 @@ For display purposes you might want to decode the simple MDL name using
 \subsection mi_mdl_serialized_names Serialized names
 
 Serialized names are identical to encoded DB names with the exception of \ref
-mi_neuray_mdl_template_like_function_definitions. For these functions, the serialized names have a
-suffix in angle brackets that contains additional information about the template parameters. This
-extra information is useful to reconstruct the correct template instance upon deserialization.
-See \ref mi_neuray_mdl_template_like_function_definitions for an example of serialized names for
-each template-like function.
+mi_neuray_mdl_template_like_function_definitions and callbacks for MDLEs. For these functions, the
+serialized names have a suffix in angle brackets that contains additional information about the
+template parameters. This extra information is useful to reconstruct the correct template instance
+upon deserialization. See \ref mi_neuray_mdl_template_like_function_definitions for an example of
+serialized names for each template-like function.
 
 The methods #mi::neuraylib::IMdl_impexp_api::serialize_function_name(),
 #mi::neuraylib::IMdl_impexp_api::deserialize_function_name(), and
@@ -525,8 +502,8 @@ for example, after creating a ternary operator on floats, you cannot set its arg
 expressions of a different type than float (this would require creation of another function call
 with the desired parameter types).
 
-Template-like functions are those functions for which serialized name and DB name differ (see
-\ref mi_mdl_names).
+For template-like functions, the serialized name extends the DB name with a suffix describing the
+template parameters.
 
 More details about the six different template-like function definitions follow.
 
@@ -556,7 +533,7 @@ without requiring the use of the array constructor.
 Semantic: #mi::neuraylib::IFunction_definition::DS_INTRINSIC_DAG_ARRAY_LENGTH \n
 DB name: \c "mdl::operator_len(%3C0%3E[])" \n
 MDL name): \c "operator_len(%3C0%3E[])" \n
-Serialized name (example): \c "operator_len(%3C0%3E[])<float[42]>"
+Serialized name (example): \c "mdl::operator_len(%3C0%3E[])<float[42]>"
 
 The following requirements apply when creating function calls of the array length operator:
 - the expression list for the arguments contains a single expression named \c "a" of type
@@ -570,7 +547,7 @@ The suffix for the serialized name has one argument, the type name of the array.
 Semantic: #mi::neuraylib::IFunction_definition::DS_ARRAY_INDEX \n
 DB name: \c "mdl::operator[](%3C0%3E[],int)" \n
 MDL name: \c "operator[](%3C0%3E[],int)" \n
-Serialized name (example): \c "operator[](%3C0%3E[],int)<float[42]>"
+Serialized name (example): \c "mdl::operator[](%3C0%3E[],int)<float[42]>"
 
 Despite its name, the array index operator can also be used on vectors and matrices.
 
@@ -589,7 +566,7 @@ The suffix for the serialized name has one argument, the type name of the array,
 Semantic: #mi::neuraylib::IFunction_definition::DS_TERNARY \n
 DB name: \c "mdl::operator%3F(bool,%3C0%3E,%3C0%3E)" \n
 MDL name: \c "operator%3F(bool,%3C0%3E,%3C0%3E)" \n
-Serialized name (example): \c "operator%3F(bool,%3C0%3E,%3C0%3E)<float>"
+Serialized name (example): \c "mdl::operator%3F(bool,%3C0%3E,%3C0%3E)<float>"
 
 The following requirements apply when creating function calls of the ternary operator:
 - the expression list for the arguments contains three expressions named \c "cond", \c "true_exp",
@@ -607,7 +584,7 @@ Semantic: #mi::neuraylib::IFunction_definition::DS_CAST \n
 DB name: \c "mdl::operator_cast(%3C0%3E)" \n
 MDL name: \c "operator_cast(%3C0%3E)" \n
 Serialized name (example):
-  \c "operator_cast(%3C0%3E)<::foo::my_enum,::bar::my_enum>"
+  \c "mdl::operator_cast(%3C0%3E)<::foo::my_enum,::bar::my_enum>"
 
 The following requirements apply when creating function calls of the cast operator:
 - the expression list for the arguments contains \em two expressions named \c "cast" and
@@ -633,7 +610,7 @@ Semantic: #mi::neuraylib::IFunction_definition::DS_INTRINSIC_DAG_DECL_CAST \n
 DB name: \c "mdl::operator_decl_cast(%3C0%3E)" \n
 MDL name: \c "operator_decl_cast(%3C0%3E)" \n
 Serialized name (example):
-  \c "operator_decl_cast(%3C0%3E)<::foo::some_material_type,::foo::another_material_type>"
+  \c "mdl::operator_decl_cast(%3C0%3E)<::foo::some_material_type,::foo::another_material_type>"
 
 The following requirements apply when creating function calls of the decl_cast operator:
 - the expression list for the arguments contains \em two expressions named \c "cast" and
@@ -673,7 +650,7 @@ public:
     /// \note The MDL name of the module is different from the name of the DB element.
     ///       Use #mi::neuraylib::ITransaction::name_of() to obtain the name of the DB element.
     ///
-    /// \return         The MDL name of the module.
+    /// \return         The MDL name of the module. Never returns \c nullptr.
     virtual const char* get_mdl_name() const = 0;
 
     /// Returns the number of package components in the MDL name.
@@ -690,7 +667,7 @@ public:
     /// The simple name is the last component of the MDL name, i.e., without any packages and scope
     /// qualifiers.
     ///
-    /// \return         The simple MDL name of the module.
+    /// \return         The simple MDL name of the module. Never returns \c nullptr.
     virtual const char* get_mdl_simple_name() const = 0;
 
     /// Returns the MDL version of this module.
@@ -713,6 +690,14 @@ public:
 
     /// Returns the constants exported by this module.
     virtual const IValue_list* get_constants() const = 0;
+
+    /// Returns the annotations of exported constants.
+    ///
+    /// \note Not all constants have annotations. Hence, the indices in the returned annotation
+    ///       list do not necessarily coincide with the constant indices of this module. Therefore,
+    ///       annotation blocks should be retrieved via the name of the constant instead of its
+    ///       index.
+    virtual const IAnnotation_list* get_constant_annotations() const = 0;
 
     /// Returns the number of function definitions exported by the module.
     virtual Size get_function_count() const = 0;

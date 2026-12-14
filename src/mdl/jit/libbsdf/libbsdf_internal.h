@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef MDL_LIBBSDF_INTERNAL_H
@@ -1318,7 +1294,7 @@ BSDF_INLINE pdf_sample divide_if_greater_than_zero(const pdf_sample &p, const pd
 #ifdef MDL_DF_SPECTRAL_ENABLE
     pdf_sample s;
     for (unsigned int i = 0; i < MDL_DF_SPECTRAL_SAMPLES; ++i)
-        s.values[i] = (q.values[i] > 0.0f) ? (p.values[i] / q.values[i]) : q.values[i];
+        s.values[i] = (q.values[i] > 0.0f) ? (p.values[i] / q.values[i]) : p.values[i];
     return s;
 #else
     return (q > 0.0f) ? (p / q) : p;
@@ -1456,9 +1432,15 @@ BSDF_INLINE pdf_sample make_pdf_sample(float value)
     return result;
 }
 
-BSDF_INLINE color_sample make_spectral_sample_reflectance(State *state, const float3& rgb)
+// Converts an RGB factor to a spectral sample. The factor may exceed 1 (e.g. measured BSDF values),
+// but the renderer's reflectance conversion may assume [0, 1], so the value is normalized by its
+// maximum component before conversion and scaled back afterwards.
+BSDF_INLINE color_sample make_spectral_sample_factor(State *state, const float3& rgb)
 {
-    return state->rgb_to_spectral_reflectance(rgb);
+    const float m = math::max(rgb.x, math::max(rgb.y, rgb.z));
+    const float f = math::max(m, 1.0f);
+
+    return state->rgb_to_spectral_reflectance(rgb / f) * f;
 }
 
 #else
@@ -1469,7 +1451,7 @@ BSDF_INLINE pdf_sample make_pdf_sample(float value)
     return value;
 }
 
-BSDF_INLINE color_sample make_spectral_sample_reflectance(State *state, const float3& rgb)
+BSDF_INLINE color_sample make_spectral_sample_factor(State *state, const float3& rgb)
 {
     return rgb;
 }

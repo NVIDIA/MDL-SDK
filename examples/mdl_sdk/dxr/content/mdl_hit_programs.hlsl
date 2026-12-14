@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #if !defined(TARGET_CODE_ID)
@@ -218,9 +194,51 @@ bool is_back_face()
     return dot(geom_normal, ObjectRayDirection()) > 0.0f;
 }
 
+#if defined(USE_DERIVS)
+// Differentiate the camera ray / triangle-plane intersection at the actual (jittered)
+// sample. The CPU supplies pixel steps at camera depth one. Projecting these steps
+// along the incident ray accounts for the variation of intersection distance.
+// Use the geometric plane, not the interpolated or bump-mapped shading normal.
+void compute_primary_hit_derivatives(
+    float3 edge_u, float3 edge_v, float3 normal,
+    out float3 position_dx, out float3 position_dy,
+    out float3 barycentric_dx, out float3 barycentric_dy)
+{
+    position_dx = position_dy = float3(0, 0, 0);
+    barycentric_dx = barycentric_dy = float3(0, 0, 0);
+
+    const float3 direction = WorldRayDirection();
+    const float normal_dot_ray = dot(normal, direction);
+    const float area = dot(cross(edge_u, edge_v), normal);
+    const float depth = RayTCurrent() * dot(direction, camera.camera_depth_axis.xyz);
+    // At grazing incidence or on a degenerate triangle there is no stable footprint.
+    if (abs(normal_dot_ray) < 1.e-6f || !(abs(area) > 0.0f) || !(depth > 0.0f))
+        return;
+
+    const float3 dx = depth * (camera.pixel_step_x.xyz - direction *
+        (dot(normal, camera.pixel_step_x.xyz) / normal_dot_ray));
+    const float3 dy = depth * (camera.pixel_step_y.xyz - direction *
+        (dot(normal, camera.pixel_step_y.xyz) / normal_dot_ray));
+
+    const float3 grad_u = cross(edge_v, normal) / area;
+    const float3 grad_v = cross(normal, edge_u) / area;
+    const float2 db_dx = float2(dot(grad_u, dx), dot(grad_v, dx));
+    const float2 db_dy = float2(dot(grad_u, dy), dot(grad_v, dy));
+    if (!all(isfinite(dx)) || !all(isfinite(dy)) ||
+        !all(isfinite(db_dx)) || !all(isfinite(db_dy)))
+        return;
+
+    position_dx = dx;
+    position_dy = dy;
+    barycentric_dx = float3(-db_dx.x - db_dx.y, db_dx);
+    barycentric_dy = float3(-db_dy.x - db_dy.y, db_dy);
+}
+#endif
+
 void setup_mdl_shading_state(
     out Shading_state_material mdl_state,
-    Attributes attrib)
+    Attributes attrib,
+    bool is_primary_hit)
 {
     // get vertex and index buffer
     ByteAddressBuffer vb = get_vertex_buffer();
@@ -287,7 +305,6 @@ void setup_mdl_shading_state(
     mdl_state.normal = world_normal;
     mdl_state.geom_normal = world_geom_normal;
     #if defined(USE_DERIVS)
-        // currently not supported
         mdl_state.position.val = hit_position;
         mdl_state.position.dx = float3(0, 0, 0);
         mdl_state.position.dy = float3(0, 0, 0);
@@ -315,11 +332,33 @@ void setup_mdl_shading_state(
     mdl_state.renderer_state.barycentric = barycentric;
     mdl_state.renderer_state.hit_backface = backfacing_primitive;
 
+    #if defined(USE_DERIVS)
+        mdl_state.renderer_state.barycentric_dx = float3(0, 0, 0);
+        mdl_state.renderer_state.barycentric_dy = float3(0, 0, 0);
+        if (is_primary_hit)
+        {
+            compute_primary_hit_derivatives(
+                mul(object_to_world, float4(pos1 - pos0, 0)).xyz,
+                mul(object_to_world, float4(pos2 - pos0, 0)).xyz,
+                world_geom_normal, mdl_state.position.dx, mdl_state.position.dy,
+                mdl_state.renderer_state.barycentric_dx,
+                mdl_state.renderer_state.barycentric_dy);
+        }
+    #endif
+
     // get texture coordinates using a manually added scene data element with the scene data id
     // defined as `SCENE_DATA_ID_TEXCOORD_0`
     // (see end of target code generation on application side)
-    float2 texcoord0 = scene_data_lookup_float2(
-        mdl_state, SCENE_DATA_ID_TEXCOORD_0, float2(0.0f, 0.0f), false);
+    #if defined(USE_DERIVS)
+        Derived_float2 texcoord = scene_data_lookup_deriv_float2(
+            mdl_state, SCENE_DATA_ID_TEXCOORD_0, (Derived_float2) 0, false);
+        float2 texcoord0 = texcoord.val;
+        float2 texcoord_dx = texcoord.dx * scene_constants.uv_scale;
+        float2 texcoord_dy = texcoord.dy * scene_constants.uv_scale;
+    #else
+        float2 texcoord0 = scene_data_lookup_float2(
+            mdl_state, SCENE_DATA_ID_TEXCOORD_0, float2(0.0f, 0.0f), false);
+    #endif
 
     // apply uv transformations
     texcoord0 = texcoord0 * scene_constants.uv_scale + scene_constants.uv_offset;
@@ -329,14 +368,20 @@ void setup_mdl_shading_state(
     }
     if (scene_constants.uv_clamp != 0)
     {
+        #if defined(USE_DERIVS)
+            const float2 unclamped = float2(
+                texcoord0.x >= 0.0f && texcoord0.x <= 1.0f ? 1.0f : 0.0f,
+                texcoord0.y >= 0.0f && texcoord0.y <= 1.0f ? 1.0f : 0.0f);
+            texcoord_dx *= unclamped;
+            texcoord_dy *= unclamped;
+        #endif
         texcoord0 = saturate(texcoord0);
     }
 
     #if defined(USE_DERIVS)
-        // would make sense in a rasterizer. for a ray tracers this is not straight forward
         mdl_state.text_coords[0].val = float3(texcoord0, 0);
-        mdl_state.text_coords[0].dx = float3(0, 0, 0); // float3(ddx(texcoord0), 0);
-        mdl_state.text_coords[0].dy = float3(0, 0, 0); // float3(ddy(texcoord0), 0);
+        mdl_state.text_coords[0].dx = float3(texcoord_dx, 0);
+        mdl_state.text_coords[0].dy = float3(texcoord_dy, 0);
     #else
         mdl_state.text_coords[0] = float3(texcoord0, 0);
     #endif
@@ -365,7 +410,7 @@ void MDL_RADIANCE_ANY_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes attr
 
     // setup MDL state
     Shading_state_material mdl_state;
-    setup_mdl_shading_state(mdl_state, attrib);
+    setup_mdl_shading_state(mdl_state, attrib, has_flag(payload.flags, FLAG_FIRST_PATH_SEGMENT));
 
     // evaluate the cutout opacity
     const float opacity = mdl_standalone_geometry_cutout_opacity(mdl_state);
@@ -384,7 +429,7 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
 
     // setup MDL state
     Shading_state_material mdl_state;
-    setup_mdl_shading_state(mdl_state, attrib);
+    setup_mdl_shading_state(mdl_state, attrib, has_flag(payload.flags, FLAG_FIRST_PATH_SEGMENT));
 
 #if defined(MDL_SPECTRAL_RENDERING)
     // Copy the active wavelengths from the ray payload into the shading state.
@@ -415,6 +460,11 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
 
     // for thin-walled materials there is no 'inside'
     const bool inside = has_flag(payload.flags, FLAG_INSIDE);
+
+    // The default (invalid BSDF and EDF) back face inherits the front surface.
+    // In class compilation, whether it is default can depend on material parameters.
+    const bool use_backface = thin_walled && mdl_state.renderer_state.hit_backface
+        && !mdl_backface_is_default(mdl_state);
 
 #if defined(MDL_SPECTRAL_RENDERING)
     Color_sample ior1, ior2;
@@ -642,14 +692,14 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
 
         // evaluate intensity expression
         Color_sample intensity = (Color_sample)0;
-        if (has_backface_emission && thin_walled && mdl_state.renderer_state.hit_backface)
+        if (has_backface_emission && use_backface)
             intensity = mdl_backface_emission_intensity(mdl_state);
         else if (has_surface_emission)
             intensity = mdl_surface_emission_intensity(mdl_state);
 
         #if (MDL_DF_HANDLE_SLOT_MODE == -1)
             // evaluate the distribution function
-            if (has_backface_emission && thin_walled && mdl_state.renderer_state.hit_backface)
+            if (has_backface_emission && use_backface)
             {
                 mdl_backface_emission_evaluate(eval_data, mdl_state);
             }
@@ -672,7 +722,7 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
             {
                 // evaluate the distribution function
                 eval_data.handle_offset = offset;
-                if (has_backface_emission && thin_walled && mdl_state.renderer_state.hit_backface)
+                if (has_backface_emission && use_backface)
                 {
                     mdl_backface_emission_evaluate(eval_data, mdl_state);
                 }
@@ -724,7 +774,7 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
         #endif
 
         #if (MDL_DF_HANDLE_SLOT_MODE == -1)
-            if (has_backface_scattering && thin_walled && mdl_state.renderer_state.hit_backface)
+            if (has_backface_scattering && use_backface)
             {
                 mdl_backface_scattering_auxiliary(aux_data, mdl_state);
             }
@@ -755,7 +805,7 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
             for (uint offset = 0; offset < MDL_DF_HANDLE_SLOT_COUNT; offset += MDL_DF_HANDLE_SLOT_MODE)
             {
                 aux_data.handle_offset = offset;
-                if (has_backface_scattering && thin_walled && mdl_state.renderer_state.hit_backface)
+                if (has_backface_scattering && use_backface)
                 {
                     mdl_backface_scattering_auxiliary(aux_data, mdl_state);
                 }
@@ -818,7 +868,7 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
         #endif
 
             // use backface instead of surface scattering?
-            if (has_backface_scattering && thin_walled && mdl_state.renderer_state.hit_backface)
+            if (has_backface_scattering && use_backface)
             {
                 mdl_backface_scattering_evaluate(eval_data, mdl_state);
             }
@@ -889,7 +939,7 @@ void MDL_RADIANCE_CLOSEST_HIT_PROGRAM(inout RadianceHitInfo payload, Attributes 
     sample_data.flags = scene_constants.bsdf_data_flags;
 
     // use backface instead of surface scattering?
-    if (has_backface_scattering && thin_walled && mdl_state.renderer_state.hit_backface)
+    if (has_backface_scattering && use_backface)
     {
         mdl_backface_scattering_sample(sample_data, mdl_state);
     }
@@ -1032,7 +1082,7 @@ void MDL_SHADOW_ANY_HIT_PROGRAM(inout ShadowHitInfo payload, Attributes attrib)
 
     // setup MDL state
     Shading_state_material mdl_state;
-    setup_mdl_shading_state(mdl_state, attrib);
+    setup_mdl_shading_state(mdl_state, attrib, false);
 
     // evaluate the cutout opacity
     const float opacity = mdl_standalone_geometry_cutout_opacity(mdl_state);

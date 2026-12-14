@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -49,7 +25,6 @@
 #include "compilercore_malloc_allocator.h"
 #include "compilercore_analysis.h"
 #include "compilercore_modules.h"
-#include "compilercore_module_transformer.h"
 #include "compilercore_printers.h"
 #include "compilercore_streams.h"
 #include "compilercore_def_table.h"
@@ -63,6 +38,7 @@
 #include "compilercore_positions.h"
 #include "compilercore_file_resolution.h"
 #include "compilercore_file_utils.h"
+#include "compilercore_levenshtein_matcher.h"
 #include "compilercore_wchar_support.h"
 
 namespace mi {
@@ -118,7 +94,8 @@ namespace {
 bool is_user_type(IType const *type)
 {
     if (IType_struct const *s_type = as<IType_struct>(type)) {
-        if (s_type->get_predefined_id() == IType_struct::SID_USER) {
+        IType_struct::Predefined_id id = s_type->get_predefined_id();
+        if (id == IType_struct::SID_USER || id == IType_struct::SID_COLOR_SPACE) {
             return true;
         }
     } else if (IType_enum const *e_type = as<IType_enum>(type)) {
@@ -411,7 +388,7 @@ IValue_resource const *retarget_resource_url(
                 return vf.create_texture(
                     t,
                     abs_url.c_str(),
-                    tex->get_gamma_mode(),
+                    cast<IValue_struct>(vf.import(tex->get_color_space())),
                     tex->get_selector(),
                     tex->get_tag_value(),
                     tex->get_tag_version());
@@ -767,6 +744,9 @@ static void replace_since_version(
         case 11:
             flags |= unsigned(IMDL::MDL_VERSION_1_11);
             break;
+        case 12:
+            flags |= unsigned(IMDL::MDL_VERSION_1_12);
+            break;
         default:
             MDL_ASSERT(!"Unsupported version");
             break;
@@ -825,6 +805,9 @@ static void replace_removed_version(
             break;
         case 11:
             flags |= (unsigned(IMDL::MDL_VERSION_1_11) << 8);
+            break;
+        case 12:
+            flags |= (unsigned(IMDL::MDL_VERSION_1_12) << 8);
             break;
         default:
             MDL_ASSERT(!"Unsupported version");
@@ -1018,6 +1001,7 @@ public:
     , m_auto_imports(ana.m_auto_imports)
     , m_file2id_map(0, File2id_map::hasher(), File2id_map::key_equal(), ana.get_allocator())
     , m_need_tex_gamma(ana.m_need_tex_gamma)
+    , m_need_color_space(ana.m_need_color_space)
     , m_maybe_promotions(true)
     {
         if (m_src != NULL) {
@@ -1217,7 +1201,7 @@ public:
             case IDefinition::DK_CONSTRUCTOR:
             case IDefinition::DK_OPERATOR:
                 // update the call graph here
-                m_ana.update_call_graph(def);
+                m_ana.update_call_graph(def, /*position=*/NULL);
                 break;
             default:
                 break;
@@ -1243,8 +1227,12 @@ public:
 
         if (is<IValue_texture>(value)) {
             // this is an ugly case: texture constructors are always folded into constants
-            // by design, BUT includes "inside" a reference to tex::gamma_mode
-            m_need_tex_gamma = true;
+            // by design, BUT include "inside" a reference to the constructor's stdlib type.
+            if (m_dst_version >= IMDL::MDL_VERSION_1_12) {
+                m_need_color_space = true;
+            } else {
+                m_need_tex_gamma = true;
+            }
         }
 
         if (IValue_enum const *v = as<IValue_enum>(value)) {
@@ -1586,7 +1574,7 @@ public:
             callee->set_definition(def);
             call->set_type(ret_type);
 
-            m_ana.update_call_graph(def);
+            m_ana.update_call_graph(def, /*position=*/NULL);
 
             if (def->get_owner_module_id() != m_dst.get_unique_id()) {
                 // an entity from another module
@@ -1662,7 +1650,7 @@ public:
             m_auto_imports.insert(def);
         }
 
-        m_ana.update_call_graph(def);
+        m_ana.update_call_graph(def, /*position=*/NULL);
 
         Expression_factory &ef = *m_dst.get_expression_factory();
 
@@ -1951,7 +1939,7 @@ public:
                     Definition const *def = impl_cast<Definition>(callee->get_definition());
 
                     Param_transform_vec xforms(m_dst.get_allocator());
-                    Promotion_semantic semantic = Module_inliner::get_promotion_rules(
+                    Promotion_semantic semantic = get_promotion_rules(
                         m_dst_version, m_src_version, def, xforms);
 
                     if (!xforms.empty()) {
@@ -2005,6 +1993,9 @@ private:
 
     /// True, if tex::gamma_moe mus be imported
     bool &m_need_tex_gamma;
+
+    /// True, if color_space::color_space must be imported.
+    bool &m_need_color_space;
 
     /// True, if promotions might be necessary.
     bool m_maybe_promotions;
@@ -2352,6 +2343,27 @@ IExpression const *Analysis::get_default_param_initializer(
 {
     Definition const *orig = m_module.get_original_definition(def);
     return orig->get_default_param_initializer(param_idx);
+}
+
+// Get the value of an expression.
+IValue const *Analysis::get_value(IExpression const *expr) const {
+    if (IExpression_literal const *lit = as<IExpression_literal>(expr)) {
+        return lit->get_value();
+    }
+    if (!m_syntax_only_mode) {
+        return nullptr;
+    }
+    if (IExpression_reference const *ref = as<IExpression_reference>(expr)) {
+        if (IDefinition const *def = ref->get_definition()) {
+            return def->get_constant_value();
+        }
+    }
+
+    IValue const *value = expr->fold(&m_module, m_module.get_value_factory(), /*handler=*/nullptr);
+    if (is<IValue_bad>(value)) {
+        return nullptr;
+    }
+    return value;
 }
 
 // Format a message.
@@ -2793,38 +2805,28 @@ bool Analysis::is_base_material(IType const *type) const
 
 namespace {
 
-/// Helper class to evaluate a set of candidates for finding one with the minimum Levenshtein
-/// distance to the searched one.
-class Levenshtein_matcher {
+/// Helper class to find the symbol with the minimum Levenshtein distance to a searched one among
+/// a set of candidates.
+class Symbol_matcher {
 public:
     /// Constructor.
-    Levenshtein_matcher(
+    ///
+    /// \param alloc  the allocator
+    /// \param src    the searched symbol
+    Symbol_matcher(
         IAllocator    *alloc,
         ISymbol const *src)
     : m_src(src)
-    , m_best(NULL)
-    , m_dist(size_t(-1))
-    , m_s_len(strlen(src->get_name()))
-    , m_buffer(alloc)
+    , m_best(nullptr)
+    , m_matcher(
+        alloc, src->get_name(), strlen(src->get_name()), Levenshtein_matcher::AM_ACCEPT_FIRST)
     {
     }
 
     /// Get the best found match so far if any.
     ISymbol const *get_best_match() const
     {
-        if (m_best != NULL) {
-            char const *t    = m_best->get_name();
-            size_t     t_len = strlen(t);
-
-            // limit the possible best match: we do not what that "abc" is a substitute for "def".
-            // If more than half of the letters were misspelled, ignore the suggestion.
-            size_t threshold = t_len > m_s_len ? t_len >> 1 : m_s_len >> 1;
-            if (m_dist > threshold) {
-                return NULL;
-            }
-        }
-
-        return m_best;
+        return m_matcher.has_match() ? m_best : nullptr;
     }
 
     /// Evaluate a candidate.
@@ -2836,112 +2838,16 @@ public:
             return;
         }
 
-        char const *t    = dst->get_name();
-        size_t     t_len = strlen(t);
-
-        // at best we must add/remove this number of characters
-        size_t min_dist = t_len > m_s_len ? t_len - m_s_len : m_s_len - t_len;
-
-        if (min_dist >= m_dist) {
-            return;
-        }
-
-        // limit the possible best match: we do not want that "abc" is a substitute for "def".
-        // If more than half of the letters were misspelled, ignore the suggestion.
-        size_t threshold = t_len > m_s_len ? t_len >> 1 : m_s_len >> 1;
-
-        if (min_dist > threshold) {
-            return;
-        }
-
-        size_t dist = edit_distance(t, t_len);
-        if (dist > threshold) {
-            return;
-        }
-
-        if (dist < m_dist) {
+        if (m_matcher.eval_candidate(dst->get_name())) {
             // found a better match
-            m_dist  = dist;
-            m_best  = dst;
+            m_best = dst;
         }
     }
 
 private:
-    /// Implementation of the Wagner-Fischer algorithm.
-    size_t edit_distance(
-        char const *t, size_t t_len)
-    {
-        size_t s_len = m_s_len;
-
-        // should not happen ...
-        if (s_len == 0) {
-            return t_len;
-        }
-        if (t_len == 0) {
-            return s_len;
-        }
-
-        char const *s = m_src->get_name();
-
-        m_buffer.resize(2 * (s_len + 1));
-
-        // The original alrorithm computes a matrix (t_len + 1) * (s_len + 1)
-        // where every (i, j) contains the Levenshtein distance between the
-        // prefixes s[0:j] and t[0:i].
-        // However, for the computation itself only the previous row and the current
-        // row are needed.
-        size_t *prev_row = &m_buffer[0];
-        size_t *curr_row = &m_buffer[s_len + 1];
-
-        // the distance of any first string (s) to an empty second string (t)
-        // (transforming the string of the first i characters of s into
-        // the empty string requires i deletions)
-        for (size_t i = 0; i < s_len + 1; ++i) {
-            prev_row[i] = i;
-        }
-
-        // compute other rows
-        for (size_t j = 1; j < t_len + 1; ++j) {
-            // the distance of any second string to an empty first string
-            curr_row[0] = j;
-
-            for (size_t i = 1; i < s_len + 1; ++i) {
-                if (s[i - 1] == t[j - 1]) {
-                    curr_row[i] = prev_row[i - 1]; // no operation required
-                } else {
-                    curr_row[i] = min3(
-                        curr_row[i - 1], // a deletion
-                        prev_row[i    ], // an insertion
-                        prev_row[i - 1]  // a substitution
-                    ) + 1;
-                }
-            }
-
-            // switch rows
-            size_t *tmp = curr_row; curr_row = prev_row; prev_row = tmp;
-        }
-
-        // the result is in M(t_len, s_len) now, but we have already switched the rows
-        return prev_row[s_len];
-    }
-
-    /// Return the minimum of three values.
-    static size_t min3(size_t a, size_t b, size_t c) {
-        if (a < b) {
-            return a < c ? a : c;
-        } else {
-            return b < c ? b : c;
-        }
-    }
-
-private:
-    ISymbol const *m_src;
-    ISymbol const *m_best;
-    size_t        m_dist;
-    size_t        m_s_len;
-
-    vector<size_t>::Type m_buffer;
-
+    ISymbol const       *m_src;
+    ISymbol const       *m_best;
+    Levenshtein_matcher m_matcher;
 };
 
 }  // anonymous
@@ -3003,7 +2909,7 @@ ISymbol const *Analysis::find_best_match(
         }
     }
 
-    Levenshtein_matcher matcher(get_allocator(), sym);
+    Symbol_matcher matcher(get_allocator(), sym);
 
     for (Candidate_list::const_iterator it(candidates.begin()), end(candidates.end());
         it != end;
@@ -3023,7 +2929,7 @@ ISymbol const *Analysis::find_best_named_subscope_match(
     ISymbol const *sym,
     Scope         *scope) const
 {
-    Levenshtein_matcher matcher(get_allocator(), sym);
+    Symbol_matcher matcher(get_allocator(), sym);
 
     for (Scope *s = scope->get_first_named_subscope();
         s != NULL;
@@ -3460,6 +3366,9 @@ Analysis::Analysis(
     compiler->get_compiler_bool_option(&ctx, MDL::option_experimental_features, false))
 , m_resolve_resources(
     compiler->get_compiler_bool_option(&ctx, MDL::option_resolve_resources, true))
+, m_syntax_only_mode(
+    compiler->get_compiler_bool_option(&ctx, MDL::option_syntax_only, false))
+, m_collect_comments(module.has_comments())
 , m_modid_2_fileid(Module_2_file_id_map::key_compare(), module.get_allocator())
 , m_import_locations(
     0, Import_locations::hasher(), Import_locations::key_equal(), module.get_allocator())
@@ -3595,6 +3504,7 @@ NT_analysis::NT_analysis(
 , m_exported_decls_only(module.get_allocator())
 , m_auto_imports(module.get_allocator())
 , m_need_tex_gamma(false)
+, m_need_color_space(false)
 , m_initializers_must_be_fixed(module.get_allocator())
 , m_sema_version_pos(NULL)
 , m_resource_entries(Resource_table::key_compare(), module.get_allocator())
@@ -5053,6 +4963,28 @@ static bool some_available(unsigned mdl_version, Definition const *def)
     return false;
 }
 
+/// Sets the definition of the name of an imported entity to the definition that the import created
+/// in a scope, so tools that look at the syntax tree can see what the name in the import is.
+///
+/// \param entity_name  the name of the imported entity, as written in the import
+/// \param scope        the scope that now contains the imported definition
+/// \param sym          the symbol of the entity (in the symbol table of the importing module)
+static void set_imported_definition(
+    IQualified_name const *entity_name,
+    Scope const           *scope,
+    ISymbol const         *sym)
+{
+    Definition *def = scope->find_definition_in_scope(sym);
+    if (def == NULL) {
+        return;
+    }
+    const_cast<IQualified_name *>(entity_name)->set_definition(def);
+
+    size_t n = entity_name->get_component_count();
+    ISimple_name const *last = entity_name->get_component(n - 1);
+    const_cast<ISimple_name *>(last)->set_definition(def);
+}
+
 // Import an entity from a module.
 bool NT_analysis::import_entity(
     IQualified_name const *rel_name,
@@ -5188,6 +5120,10 @@ bool NT_analysis::import_entity(
                     .add(clash_name));
             return false;
         }
+        set_imported_definition(
+            entity_name,
+            m_def_tab->get_curr_scope(),
+            m_module.import_symbol(identifier->get_symbol()));
 
         bool ev_error = false;
         for (Scope::Definition_list::const_iterator it(values.begin()), end(values.end());
@@ -5400,6 +5336,10 @@ bool NT_analysis::import_qualified_entity(
                 .add(clash_name));
             return false;
         }
+        set_imported_definition(
+            entity_name,
+            m_def_tab->get_curr_scope(),
+            m_module.import_symbol(identifier->get_symbol()));
 
         // if it is a enum type, its enum values are at the same scope ... must check for them
         if (def->get_kind() == IDefinition::DK_TYPE) {
@@ -5658,7 +5598,11 @@ restart:
     case IType::TK_STRUCT:
         {
             IType_struct const *s_type = cast<IType_struct>(type);
-            if (!allow_declarative && s_type->get_predefined_id() != IType_struct::SID_USER) {
+            IType_struct::Predefined_id id = s_type->get_predefined_id();
+            if (!allow_declarative &&
+                id != IType_struct::SID_USER &&
+                id != IType_struct::SID_COLOR_SPACE)
+            {
                 // materials and its parts are forbidden
                 return s_type;
             }
@@ -5824,7 +5768,10 @@ bool Analysis::is_allowed_array_type(
             {
                 IType_struct const          *s_type = cast<IType_struct>(type);
                 IType_struct::Predefined_id sid     = s_type->get_predefined_id();
-                if (sid != IType_struct::SID_USER && sid != IType_struct::SID_MATERIAL) {
+                if (sid != IType_struct::SID_USER &&
+                    sid != IType_struct::SID_MATERIAL &&
+                    sid != IType_struct::SID_COLOR_SPACE)
+                {
                     // material parts are forbidden, material itself is allowed
                     return false;
                 }
@@ -7647,14 +7594,16 @@ void NT_analysis::handle_enable_ifs(IParameter const *param)
                     IMessage const *msg = msgs.get_message(i);
                     add_imported_message(/*filename_id=*/0, msg);
                 }
-                // KILL the annotation
-                IQualified_name const *qn = enable_if->get_name();
-                const_cast<IQualified_name *>(qn)->set_definition(get_error_definition());
 
-                // delete erroneous annotation
-                const_cast<IAnnotation_block *>(anno_block)->delete_annotation(j);
-                --j;
-                --n;
+                if (!m_syntax_only_mode) {
+                    // delete the annotation in non-syntax-only mode
+                    IQualified_name const *qn = enable_if->get_name();
+                    const_cast<IQualified_name *>(qn)->set_definition(get_error_definition());
+
+                    const_cast<IAnnotation_block *>(anno_block)->delete_annotation(j);
+                    --j;
+                    --n;
+                }
             } else if (n_msgs > 0) {
                 // found warnings
                 warning(
@@ -9711,15 +9660,15 @@ bool NT_analysis::can_assign_param(
     }
 
     // Handle structs with categories.
-    IType_struct const* param_struct_ty = as<IType_struct>(param_type);
-    IType_struct const* arg_struct_ty   = as<IType_struct>(arg_type);
-    if (param_struct_ty && arg_struct_ty) {
+    IType_struct const *param_struct_ty = as<IType_struct>(param_type);
+    IType_struct const *arg_struct_ty   = as<IType_struct>(arg_type);
+    if (param_struct_ty != NULL && arg_struct_ty != NULL) {
         // If the struct types are different, they must have the same category. The case of
         // identical types was tested at the start of this functions, so we only check that
         // there is a category and that both categories are the same.
         IStruct_category const *param_cat = param_struct_ty->get_category();
         IStruct_category const *arg_cat   = arg_struct_ty->get_category();
-        return  param_cat != NULL && param_cat == arg_cat;
+        return param_cat != NULL && param_cat == arg_cat;
     }
 
     if (IType_array const *a_param_type = as<IType_array>(param_type)) {
@@ -11062,7 +11011,7 @@ bool NT_analysis::handle_array_copy_constructor(
             if (IValue_int const *iv = as<IValue_int>(val)) {
                 int size = iv->get_value();
 
-                if (!is<IExpression_literal>(arr_size)) {
+                if (!m_syntax_only_mode && !is<IExpression_literal>(arr_size)) {
                     Position const *pos = &arr_size->access_position();
                     arr_size = m_module.create_literal(val, pos);
                     const_cast<IType_name *>(type_name)->set_array_size(arr_size);
@@ -11278,7 +11227,7 @@ bool NT_analysis::handle_array_constructor(
                     }
                 }
 
-                update_call_graph(def);
+                update_call_graph(def, /*position=*/NULL);
             }
             break;
         }
@@ -12524,8 +12473,26 @@ bool NT_analysis::pre_visit(IDeclaration_constant *con_decl)
                         if (!is<IType_error>(init->get_type())) {
                             // we have a valid init constructor
                             m_exc_handler.clear_error_state();
+
+                            string origin(get_allocator());
+                            if (m_def_tab->get_curr_scope() == m_def_tab->get_global_scope()) {
+                                IType_struct const *struct_type =
+                                    as<IType_struct>(type->skip_type_alias());
+                                if (struct_type != NULL &&
+                                    struct_type->get_predefined_id() ==
+                                        IType_struct::SID_COLOR_SPACE)
+                                {
+                                    origin = get_current_scope_name();
+                                    origin += "::";
+                                    origin += sym->get_name();
+                                }
+                            }
+
+                            Value_factory *value_factory = m_module.get_value_factory();
+                            Value_factory::Color_space_origin_scope origin_scope(
+                                *value_factory, origin.empty() ? NULL : origin.c_str());
                             IValue const *val = init->fold(
-                                &m_module, m_module.get_value_factory(), &m_exc_handler);
+                                &m_module, value_factory, &m_exc_handler);
                             if (!m_exc_handler.has_error()) {
                                 MDL_ASSERT(
                                     !is<IValue_bad>(val) &&
@@ -12533,7 +12500,7 @@ bool NT_analysis::pre_visit(IDeclaration_constant *con_decl)
 
                                 def->set_constant_value(val);
 
-                                if (!is<IExpression_literal>(init)) {
+                                if (!m_syntax_only_mode && !is<IExpression_literal>(init)) {
                                     Position const *pos = &init->access_position();
                                     init = m_module.create_literal(val, pos);
                                 }
@@ -12953,7 +12920,7 @@ bool NT_analysis::pre_visit(IDeclaration_type_enum *enum_decl)
                         (m_exc_handler.has_error() || !is<IValue_bad>(val)) &&
                         "const folding failed for constant expression");
 
-                    if (!is<IExpression_literal>(init)) {
+                    if (!m_syntax_only_mode && !is<IExpression_literal>(init)) {
                         Position const *pos = &init->access_position();
                         init = m_module.create_literal(val, pos);
                         enum_decl->set_value_init(idx, init);
@@ -13079,6 +13046,14 @@ bool NT_analysis::pre_visit(
     struct_name += sym->get_name();
 
     ISymbol const *fq_sym = m_module.get_symbol_table().get_user_type_symbol(struct_name.c_str());
+
+    // UGLY: because ::color_space::color_space must be usable by builtin texture constructors,
+    // detect its MDL declaration and bind it to the compiler-owned predefined type.
+    bool is_color_space_type =
+        fq_sym->get_id() == ISymbol::SYM_TYPE_COLOR_SPACE &&
+        m_module.is_stdlib() &&
+        strcmp("::color_space", m_module.get_name()) == 0;
+
     IStruct_category const *cat = NULL;
     bool is_declarative = struct_decl->is_declarative();
 
@@ -13331,8 +13306,10 @@ bool NT_analysis::pre_visit(
 
         if (!has_error) {
             // all went fine, create the struct type
-            s_type = m_tc.create_struct(
-                is_declarative, fq_sym, cat, struct_fields.data(), struct_fields.size());
+            s_type = is_color_space_type ?
+                m_tc.color_space_type :
+                m_tc.create_struct(
+                    is_declarative, fq_sym, cat, struct_fields.data(), struct_fields.size());
         }
 
         if (type_def->get_kind() == IDefinition::DK_TYPE) {
@@ -13825,7 +13802,13 @@ bool NT_analysis::pre_visit(IDeclaration_variable *var_decl)
                         init = find_init_constructor(
                             var_type, m_module.clone_name(t_name, /*modifier=*/NULL), init, pos);
                     }
-                    var_decl->set_variable_init(i, init);
+
+                    // In syntax-only mode the AST stays as written: the default initializer of a
+                    // variable without one is not added (the call above was done for its
+                    // diagnostics only).
+                    if (!m_syntax_only_mode) {
+                        var_decl->set_variable_init(i, init);
+                    }
                 }
             }
         }
@@ -14037,7 +14020,8 @@ bool NT_analysis::pre_visit(IStatement_switch *switch_stmt)
                                 Error_params(*this));
                         }
 
-                        if (!is<IExpression_literal>(label_expr)) {
+                        // in syntax-only mode, leave the case expression as is
+                        if (!m_syntax_only_mode && !is<IExpression_literal>(label_expr)) {
                             Position const *pos = &label_expr->access_position();
                             label_expr = m_module.create_literal(val, pos);
                         }
@@ -14361,6 +14345,8 @@ IExpression *NT_analysis::post_visit(IExpression_invalid *inv_expr)
 // end of literal expression
 IExpression *NT_analysis::post_visit(IExpression_literal *lit)
 {
+    register_color_space_origin_import(lit->get_value());
+
     // No need to set the type for literal ...
     if (IValue_resource const *r_val = as<IValue_resource>(lit->get_value())) {
         // ensure resource are processed if we analyse "hand-written" ASTs which
@@ -14950,7 +14936,7 @@ IExpression *NT_analysis::post_visit(IExpression_call *call_expr)
                         if (IValue_int const *iv = as<IValue_int>(val)) {
                             int size = iv->get_value();
 
-                            if (!is<IExpression_literal>(arr_size)) {
+                            if (!m_syntax_only_mode && !is<IExpression_literal>(arr_size)) {
                                 Position const *pos = &arr_size->access_position();
                                 arr_size = m_module.create_literal(val, pos);
                                 const_cast<IType_name *>(type_name)->set_array_size(arr_size);
@@ -15064,7 +15050,8 @@ IExpression *NT_analysis::post_visit(IExpression_call *call_expr)
         call_expr->set_type(
             check_performance_restriction(res_type, call_expr->access_position()));
 
-        update_call_graph(def);
+        // the name of the called function is the position of the call in a recursion error
+        update_call_graph(def, &callee_ref->access_position());
 
         if (m_inside_param_initializer && !is_error(def)) {
             const_cast<Definition *>(def)->set_flag(Definition::DEF_REF_BY_DEFAULT_INIT);
@@ -16325,8 +16312,10 @@ Definition const *NT_analysis::handle_known_annotation(
                     Error_params(*this)
                     .add_signature(m_annotated_def)
                     .add(def->get_sym()));
-                // ensure the usage annotation is deleted from the source for later ...
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    // ensure the usage annotation is deleted from the source for later ...
+                    def = get_error_definition();
+                }
             }
         }
         break;
@@ -16339,8 +16328,10 @@ Definition const *NT_analysis::handle_known_annotation(
                 Error_params(*this)
                 .add_signature(m_annotated_def)
                 .add(def->get_sym()));
-            // ensure the thumbnail annotation is deleted from the source for later ...
-            def = get_error_definition();
+            if (!m_syntax_only_mode) {
+                // ensure the thumbnail annotation is deleted from the source for later ...
+                def = get_error_definition();
+            }
         } else {
             // check file path
             IValue_string const *sval =
@@ -16364,8 +16355,10 @@ Definition const *NT_analysis::handle_known_annotation(
                             INVALID_THUMBNAIL_EXTENSION,
                             anno->get_argument(0)->get_argument_expr()->access_position(),
                             Error_params(*this));
-                        // ensure the thumbnail annotation is deleted from the source for later
-                        def = get_error_definition();
+                        if (!m_syntax_only_mode) {
+                            // ensure the thumbnail annotation is deleted from the source for later
+                            def = get_error_definition();
+                        }
                     }
                 }
             } else {
@@ -16373,8 +16366,10 @@ Definition const *NT_analysis::handle_known_annotation(
                     RESOURCE_NAME_NOT_LITERAL,
                     anno->get_argument(0)->get_argument_expr()->access_position(),
                     Error_params(*this));
-                // ensure the thumbnail annotation is deleted from the source for later ...
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    // ensure the thumbnail annotation is deleted from the source for later ...
+                    def = get_error_definition();
+                }
             }
         }
         break;
@@ -16397,8 +16392,10 @@ Definition const *NT_analysis::handle_known_annotation(
                     anno->access_position(),
                     Error_params(*this)
                     .add(def->get_sym()));
-                // ensure the ui_order annotation is deleted from the source for later ...
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    // ensure the ui_order annotation is deleted from the source for later ...
+                    def = get_error_definition();
+                }
             }
         }
         break;
@@ -16411,8 +16408,10 @@ Definition const *NT_analysis::handle_known_annotation(
                 Error_params(*this)
                     .add(def->get_sym())
                     .add_signature(m_annotated_def));
-            // ensure the enable_if annotation is deleted from the source for later ...
-            def = get_error_definition();
+            if (!m_syntax_only_mode) {
+                // ensure the enable_if annotation is deleted from the source for later ...
+                def = get_error_definition();
+            }
         } else {
             // parse the condition argument
             IArgument const *arg0 = anno->get_argument(0);
@@ -16421,8 +16420,10 @@ Definition const *NT_analysis::handle_known_annotation(
                     CONDITION_NOT_LITERAL,
                     arg0->access_position(),
                     Error_params(*this));
-                // ensure the enable_if annotation is deleted from the source for later ...
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    // ensure the enable_if annotation is deleted from the source for later ...
+                    def = get_error_definition();
+                }
             }
         }
         break;
@@ -16444,8 +16445,10 @@ Definition const *NT_analysis::handle_known_annotation(
                 anno->access_position(),
                 Error_params(*this)
                     .add(def->get_sym()));
-            // ensure the ui_order annotation is deleted from the source for later ...
-            def = get_error_definition();
+            if (!m_syntax_only_mode) {
+                // ensure the node_output_port_default annotation is deleted from the source for later ...
+                def = get_error_definition();
+            }
         } else if (! is<IType_error>(m_annotated_def->get_type())) {
             IType_struct const *s_type = as<IType_struct>(m_annotated_def->get_type());
             if (s_type == NULL) {
@@ -16455,7 +16458,9 @@ Definition const *NT_analysis::handle_known_annotation(
                     anno->access_position(),
                     Error_params(*this)
                         .add(def->get_sym()));
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    def = get_error_definition();
+                }
             }
         }
         break;
@@ -17187,7 +17192,10 @@ void NT_analysis::post_visit(IAnnotation_block *anno_blk)
                     PREVIOUSLY_ANNOTATED,
                     hard_range->access_position(),
                     Error_params(*this).add(def->get_symbol()));
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    // delete the annotation in non-syntax-only mode
+                    def = get_error_definition();
+                }
             }
             break;
         case IDefinition::DS_SOFT_RANGE_ANNOTATION:
@@ -17203,7 +17211,10 @@ void NT_analysis::post_visit(IAnnotation_block *anno_blk)
                     PREVIOUSLY_ANNOTATED,
                     soft_range->access_position(),
                     Error_params(*this).add(def->get_symbol()));
-                def = get_error_definition();
+                if (!m_syntax_only_mode) {
+                    // delete the annotation in non-syntax-only mode
+                    def = get_error_definition();
+                }
             }
             break;
         case IDefinition::DS_ENABLE_IF_ANNOTATION:
@@ -17223,8 +17234,8 @@ void NT_analysis::post_visit(IAnnotation_block *anno_blk)
             break;
         }
 
-        if (is_error(def)) {
-            // delete erroneous annotations
+        if (!m_syntax_only_mode  && is_error(def)) {
+            // delete erroneous annotations in non-syntax-only mode
             anno_blk->delete_annotation(i);
             --i;
             --n;
@@ -17257,7 +17268,10 @@ void NT_analysis::post_visit(IAnnotation_block *anno_blk)
                     .add(s_max)
                     .add(h_min)
                     .add(h_max));
-            anno_blk->delete_annotation(sr_index);
+            if (!m_syntax_only_mode) {
+                // delete the annotation in non-syntax-only mode
+                anno_blk->delete_annotation(sr_index);
+            }
         }
     }
 }
@@ -17309,13 +17323,15 @@ void NT_analysis::visit_material_default(Module_visitor &visitor)
 }
 
 // Update the call graph by a call to a function.
-void NT_analysis::update_call_graph(Definition const *callee)
+void NT_analysis::update_call_graph(
+    Definition const *callee,
+    Position const   *position)
 {
     if (is_error(callee)) {
         return;
     }
     if (Function_entry *caller = tos_function()) {
-        m_cg.add_call(caller->get_def(), const_cast<Definition *>(callee));
+        m_cg.add_call(caller->get_def(), const_cast<Definition *>(callee), position);
     }
 }
 
@@ -17389,40 +17405,177 @@ void NT_analysis::check_used_function(Definition const *def)
     }
 }
 
+namespace {
+
+/// Find the index of a call node inside a strongly coupled component.
+///
+/// \param scc   the strongly coupled component
+/// \param node  the call node to search
+///
+/// \return the index of the node, the size of the component if it is not part of it
+size_t index_in_scc(Call_node_vec const &scc, Call_node const *node)
+{
+    for (size_t i = 0, n = scc.size(); i < n; ++i) {
+        if (scc[i] == node) {
+            return i;
+        }
+    }
+    return scc.size();
+}
+
+/// Get the definite definition of a function.
+///
+/// \param def  the definition of the function, may be a forward declaration
+///
+/// \return the definition that represents the function, the definition itself if it has no
+///         other definite definition
+Definition const *definite_definition_of(Definition const *def)
+{
+    Definition const *definite_def = def->get_definite_definition();
+    if (definite_def == NULL) {
+        return def;
+    }
+    return definite_def;
+}
+
+/// Find the index of the first top level declaration of a function in a module.
+///
+/// Functions (and materials) exist only at the top level, so the order of the declarations of the
+/// module is the order of the functions. This does not depend on positions, the AST of a module
+/// that was generated by the SDK has none.
+///
+/// \param module  the module
+/// \param def     the definition of the function
+///
+/// \return the index of the declaration, the number of declarations if the module has no
+///         declaration of the function. A forward declaration and the definition of a function
+///         have different definitions, but the same definite definition: the forward declaration
+///         is the first declaration of the function then.
+size_t top_level_index_of(
+    IModule const    &module,
+    Definition const *def)
+{
+    size_t n = module.get_declaration_count();
+
+    Definition const *definite_def = definite_definition_of(def);
+
+    for (size_t i = 0; i < n; ++i) {
+        if (IDeclaration_function const *func_decl = as<IDeclaration_function>(module.get_declaration(i))) {
+            IDefinition const *decl_def = func_decl->get_definition();
+            if (decl_def != NULL &&
+                definite_definition_of(impl_cast<Definition>(decl_def)) == definite_def)
+            {
+                return i;
+            }
+        }
+    }
+    return n;
+}
+
+}  // anonymous namespace
+
 // Report a recursion.
 void NT_analysis::process_scc(Call_node_vec const &scc)
 {
-    Definition *def = scc[0]->get_definition();
+    size_t const n = scc.size();
+    MDL_ASSERT(n > 0);
+    if (n == 0) {
+        return;
+    }
 
-    error(
-        RECURSION_CALL_NOT_ALLOWED,
-        def,
-        Error_params(*this)
-            .add_signature(def));
-
-    size_t n = scc.size();
-
-    if (n > 1) {
-        // dump the chain
-        for (size_t i = 0; i < n; ++i) {
-            Definition *caller = scc[i]->get_definition();
-
-            int j = (i + 1) % n;
-            Definition *callee = scc[j]->get_definition();
-
-            add_note(
-                RECURSION_CHAIN,
-                callee,
-                Error_params(*this)
-                    .add_signature(callee)
-                    .add_signature(caller));
+    // The order of the nodes in a strongly coupled component is not the order of the calls and
+    // depends on the traversal. Report one cycle that starts at the function that is declared
+    // first in the module, found by a breadth first search inside the component, so that the
+    // result is stable. Functions that are not declared in this module come last, their order is
+    // the order of the creation of their definitions.
+    size_t start = 0;
+    size_t start_index = top_level_index_of(m_module, scc[0]->get_definition());
+    for (size_t i = 1; i < n; ++i) {
+        Definition const *def = scc[i]->get_definition();
+        size_t index = top_level_index_of(m_module, def);
+        if (index < start_index ||
+            (index == start_index &&
+             def->get_unique_id() < scc[start]->get_definition()->get_unique_id()))
+        {
+            start = i;
+            start_index = index;
         }
+    }
+
+    size_t const unseen = n;
+    vector<size_t>::Type parent(get_allocator());
+    parent.resize(n, unseen);
+    vector<size_t>::Type queue(get_allocator());
+
+    parent[start] = start;
+    queue.push_back(start);
+
+    // the node that calls the start node and closes the cycle
+    size_t closing = unseen;
+    for (size_t head = 0; head < queue.size() && closing == unseen; ++head) {
+        size_t caller = queue[head];
+
+        for (Callee_iterator it = scc[caller]->callee_begin(), end = scc[caller]->callee_end();
+             it != end;
+             ++it)
+        {
+            size_t callee = index_in_scc(scc, *it);
+            if (callee == n) {
+                // not part of the recursion
+                continue;
+            }
+            if (callee == start) {
+                closing = caller;
+                break;
+            }
+            if (parent[callee] == unseen) {
+                parent[callee] = caller;
+                queue.push_back(callee);
+            }
+        }
+    }
+    MDL_ASSERT(closing != unseen && "strongly coupled component without a cycle");
+    if (closing == unseen) {
+        return;
+    }
+
+    // The error is at the call that closes the cycle: this call of the function is the recursion.
+    Definition *start_def = scc[start]->get_definition();
+    Error_params start_params(*this);
+    start_params.add_signature(start_def);
+
+    Position const *closing_position = scc[closing]->get_call_position(scc[start]);
+    if (closing_position != NULL) {
+        error(RECURSION_CALL_NOT_ALLOWED, *closing_position, start_params);
     } else {
-        add_note(
-            SELF_RECURSION,
-            def,
-            Error_params(*this)
-                .add_signature(def));
+        // the position of the call is not known
+        error(RECURSION_CALL_NOT_ALLOWED, start_def, start_params);
+    }
+
+    // The notes are the calls that lead from the start to the closing call, in the order of the
+    // calls. For a function that calls itself there are none.
+    vector<size_t>::Type path(get_allocator());
+    for (size_t node = closing; node != start; node = parent[node]) {
+        path.push_back(node);
+    }
+    path.push_back(start);
+
+    // the path is from the closing node back to the start
+    for (size_t i = path.size(); i > 1; --i) {
+        Call_node *caller_node = scc[path[i - 1]];
+        Call_node *callee_node = scc[path[i - 2]];
+        Definition *caller     = caller_node->get_definition();
+        Definition *callee     = callee_node->get_definition();
+
+        Error_params params(*this);
+        params.add_signature(callee).add_signature(caller);
+
+        Position const *position = caller_node->get_call_position(callee_node);
+        if (position != NULL) {
+            add_note(RECURSION_CHAIN, *position, params);
+        } else {
+            add_note(RECURSION_CHAIN, callee, params);
+        }
     }
 }
 
@@ -17718,10 +17871,74 @@ IExpression *NT_analysis::handle_resource_constructor(IExpression_call *call_exp
     // always fold resource constructors
     IValue const *v = call_expr->fold(&m_module, m_module.get_value_factory(), /*handler=*/NULL);
     if (!is<IValue_bad>(v)) {
+        register_color_space_origin_import(v);
         return m_module.get_expression_factory()->create_literal(
             v, POS(call_expr->access_position()));
     }
     return call_expr;
+}
+
+// Adds the defining constant of a named color space value to the auto-import set.
+void NT_analysis::register_color_space_origin_import(IValue const *value)
+{
+    IValue_struct const *color_space = NULL;
+    if (IValue_texture const *texture = as<IValue_texture>(value)) {
+        color_space = texture->get_color_space();
+    } else if (IValue_struct const *struct_value = as<IValue_struct>(value)) {
+        if (struct_value->get_type()->get_predefined_id() == IType_struct::SID_COLOR_SPACE) {
+            color_space = struct_value;
+        }
+    }
+
+    if (color_space != NULL) {
+        // Color-space constants do not exist before MDL 1.12. The origin identifier is still
+        // useful metadata for legacy texture values, but must not add a language-level import to
+        // an older module. A later upgrade/inlining pass registers the import for its 1.12 target.
+        if (m_module.get_mdl_version() < IMDL::MDL_VERSION_1_12) {
+            return;
+        }
+
+        m_need_color_space = true;
+
+        char const *origin = color_space->get_origin_identifier();
+        char const prefix[] = "::color_space::";
+        size_t const prefix_length = sizeof(prefix) - 1;
+        if (origin == NULL ||
+            strncmp(origin, prefix, prefix_length) != 0 ||
+            origin[prefix_length] == '\0' ||
+            strcmp(m_module.get_name(), "::color_space") == 0)
+        {
+            return;
+        }
+
+        Module const *color_space_module =
+            m_compiler->find_builtin_module(string("::color_space", get_allocator()));
+        if (color_space_module == NULL) {
+            return;
+        }
+
+        ISymbol const *symbol =
+            color_space_module->get_symbol_table().lookup_symbol(origin + prefix_length);
+        if (symbol == NULL) {
+            return;
+        }
+        Definition const *definition =
+            color_space_module->get_definition_table().get_global_scope()
+                ->find_definition_in_scope(symbol);
+        if (definition != NULL &&
+            definition->get_kind() == IDefinition::DK_CONSTANT &&
+            definition->has_flag(Definition::DEF_IS_EXPORTED))
+        {
+            m_auto_imports.insert(definition);
+        }
+        return;
+    }
+
+    if (IValue_compound const *compound = as<IValue_compound>(value)) {
+        for (size_t i = 0, n = compound->get_component_count(); i < n; ++i) {
+            register_color_space_origin_import(compound->get_value(i));
+        }
+    }
 }
 
 // Add a new resource entry.
@@ -18044,6 +18261,37 @@ void NT_analysis::fix_auto_imports()
         }
     }
 
+    if (m_need_color_space) {
+        IType_struct const *color_space = m_tc.color_space_type;
+
+        if (m_module.get_definition_table().get_type_scope(color_space) == NULL) {
+            // color_space::color_space is not yet imported
+            Definition const *def = NULL;
+
+            if (Module const *color_space_mod =
+                m_compiler->find_builtin_module(string("::color_space", get_allocator())))
+            {
+                MDL_ASSERT(color_space_mod->is_stdlib());
+
+                Scope const *scope =
+                    color_space_mod->get_definition_table().get_type_scope(color_space);
+                if (scope != NULL) {
+                    def = scope->get_owner_definition();
+                    m_auto_imports.insert(def);
+                }
+            }
+
+            if (def == NULL) {
+                Position_impl zero(0, 0, 0, 0);
+                error(
+                    INTERNAL_COMPILER_ERROR,
+                    zero,
+                    Error_params(*this)
+                        .add("auto import of '::color_space::color_space' failed"));
+            }
+        }
+    }
+
     if (m_auto_imports.empty()) {
         return;
     }
@@ -18301,7 +18549,7 @@ void NT_analysis::collect_builtin_entities()
             break;
         }
     }
-    for (size_t i = 0; i <= IType_struct::SID_LAST; ++i) {
+    for (size_t i = 0; i <= IType_struct::SID_MATERIAL; ++i) {
         Definition const *def = mat_definitions[i];
 
         MDL_ASSERT(def != NULL);
@@ -18782,7 +19030,7 @@ void NT_analysis::handle_resource_url(
                 val = m_module.get_value_factory()->create_texture(
                     t,
                     abs_url.c_str(),
-                    tval->get_gamma_mode(),
+                    tval->get_color_space(),
                     tval->get_selector(),
                     tval->get_tag_value(),
                     tval->get_tag_version());

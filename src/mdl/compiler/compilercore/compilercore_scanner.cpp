@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -37,6 +13,58 @@ namespace mdl {
 void Scanner::ReportBufferDecoderError()
 {
     errors->Error(line, col + 1, UTF8_DECODER_ERROR, Error_params(arena.get_allocator()));
+}
+
+void Scanner::set_comment_handler(IComment_handler *handler)
+{
+    comment_handler = handler;
+}
+
+void Scanner::CommentFound(
+    int  pos0,
+    int  line0,
+    int  col0,
+    int  charPos0,
+    bool terminatorInComment)
+{
+    if (comment_handler == NULL) {
+        return;
+    }
+
+    // MDL has exactly two kinds of comments: a block comment ("/* ... */") contains its
+    // terminator, a line comment ("// ...") does not contain its newline.
+    Comment::Kind kind = terminatorInComment ? Comment::CK_BLOCK : Comment::CK_LINE;
+
+    int end_offset;
+    int end_line;
+    int end_column;
+
+    if (terminatorInComment) {
+        // 'ch' is the last character of the terminator, it belongs to the comment
+        end_offset = pos + 1;
+        end_line   = line;
+        end_column = col;
+    } else {
+        // 'ch' is the terminator behind the comment (a newline or the end of the file).
+        // Reading a newline already moved line/col to the next line. But such a comment starts
+        // and ends in the same line, so its end can be computed from the characters it consists of.
+        end_offset = pos;
+        end_line   = line0;
+        end_column = col0 + (charPos - charPos0) - 1;
+    }
+
+    // The comment is part of the text that was read, so it is in the buffer. The text is only
+    // valid during the call, see IComment_handler.
+    char const *text = buffer->GetText(pos0, end_offset);
+    size_t      text_length = size_t(end_offset - pos0);
+    if (text == NULL) {
+        // cannot happen, but do not hand out a wrong text
+        text        = "";
+        text_length = 0;
+    }
+
+    comment_handler->handle_comment(Comment(
+        kind, pos0, end_offset, line0, col0, end_line, end_column, text, text_length));
 }
 
 int UTF8Buffer::Read() {

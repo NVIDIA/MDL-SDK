@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_DAG_UNIT_H
@@ -178,8 +154,16 @@ public:
     ///
     /// \param other  another DAG_unit
     ///
-    /// \return true if no file name from other exist so far, false if at least
-    ///         one file name already exists
+    /// \return true if the file IDs of other are identical to the file IDs of this unit after the
+    ///         copy, i.e., DAG_DbgInfo of other can be used in this unit without translation.
+    ///         This is always the case if the file name table of this unit was empty before.
+    ///         Otherwise false, if at least one file name of other has a different file ID in
+    ///         this unit (including if debug info is disabled for this unit). The file names of
+    ///         other that did not exist so far are appended to the file name table of this unit
+    ///         in all cases, but DAG_DbgInfo of other must be translated if false is returned.
+    ///
+    /// \note If this unit already has file names, a file name of other that is already known has
+    ///       the ID that it already has in this unit, no duplicates are added.
     bool copy_fname_table(DAG_unit const &other);
 
     /// Check if this unit owns the given DAG node.
@@ -300,6 +284,63 @@ private:
 
     /// True if debug info is enabled.
     bool m_has_dbg_info;
+};
+
+/// Imports the DAG debug infos of a source DAG_unit into a destination DAG_unit.
+///
+/// The file ID of a DAG_DbgInfo is only meaningful in the file name table of the DAG_unit that
+/// owns it. If DAG nodes are copied from one unit to another, their debug infos must be
+/// translated. This class is the single place that merges the file name tables of two units and
+/// translates the debug infos accordingly.
+class DAG_dbg_info_importer {
+public:
+    /// Constructor.
+    ///
+    /// Registers all file names of the source unit that are unknown to the destination unit in
+    /// the latter.
+    ///
+    /// \param destination  the unit into which debug infos are imported
+    /// \param source       the unit from which debug infos are imported
+    ///
+    /// \note No translation is possible (and needed) if either unit has debug info disabled, or
+    ///       if both file name tables are empty. In that case import() returns the empty debug
+    ///       info.
+    DAG_dbg_info_importer(
+        DAG_unit       &destination,
+        DAG_unit const &source);
+
+    DAG_dbg_info_importer(DAG_dbg_info_importer const &) MDL_DELETED_FUNCTION;
+    DAG_dbg_info_importer &operator=(DAG_dbg_info_importer const &) MDL_DELETED_FUNCTION;
+
+    /// Returns true if every file ID of the source unit is identical to the file ID of the
+    /// same file in the destination unit, i.e., debug infos of the source unit could be used in
+    /// the destination unit without translation.
+    ///
+    /// \note This is always the case if the file name table of the destination unit was empty
+    ///       before the import.
+    bool is_identity() const { return m_is_identity; }
+
+    /// Translates a debug info of the source unit into a debug info of the destination unit.
+    ///
+    /// Line and column are unchanged. The special debug infos (empty, generated, builtin), which
+    /// do not refer to the file name table, are returned unchanged.
+    ///
+    /// \param source_dbg_info  a debug info of the source unit
+    ///
+    /// \return the translated debug info, or the empty debug info if no translation is possible
+    ///         (see the constructor), or if the file ID of \p source_dbg_info is invalid
+    DAG_DbgInfo import(DAG_DbgInfo source_dbg_info) const;
+
+private:
+    /// True if debug infos are translated, false if import() always returns the empty debug info.
+    bool m_translate;
+
+    /// True if all file IDs of the source unit are identical in the destination unit.
+    bool m_is_identity;
+
+    /// Maps file IDs of the source unit to file IDs of the destination unit. The file ID i of the
+    /// source unit is mapped to m_file_id_translation[i - 1] (file IDs start at 1).
+    vector<unsigned>::Type m_file_id_translation;
 };
 
 } // mdl

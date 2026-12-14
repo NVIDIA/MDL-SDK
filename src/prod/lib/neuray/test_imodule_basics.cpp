@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -39,14 +15,13 @@
 #include <base/system/test/i_test_auto_driver.h>
 #include <base/system/test/i_test_auto_case.h>
 
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/idebug_configuration.h>
 #include <mi/neuraylib/iimage.h>
+#include <mi/neuraylib/iimage_api.h>
 #include <mi/neuraylib/imdl_configuration.h>
 #include <mi/neuraylib/iplugin_configuration.h>
 
-#include <cctype>
-#include <filesystem>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -402,6 +377,7 @@ void check_imodule_part1( mi::neuraylib::ITransaction* transaction, mi::neurayli
             "mdl::tex",
             "mdl::base",
             "mdl::math",
+            "mdl::color_space",
         };
 
         mi::Size count = sizeof( imports) / sizeof( const char*);
@@ -637,6 +613,279 @@ void check_imodule_part1( mi::neuraylib::ITransaction* transaction, mi::neurayli
         constants->get_value<mi::neuraylib::IValue_int>( zero_size));
     MI_CHECK_EQUAL( 42, constant0->get_value());
     MI_CHECK_EQUAL_CSTR( "::" TEST_MDL "::some_constant", constants->get_name( 0));
+
+    mi::base::Handle<const mi::neuraylib::IModule> color_space_module(
+        transaction->access<mi::neuraylib::IModule>( "mdl::color_space"));
+    MI_CHECK( color_space_module);
+    mi::base::Handle<const mi::neuraylib::IValue_list> color_space_constants(
+        color_space_module->get_constants());
+    mi::base::Handle<const mi::neuraylib::IValue_struct> color_space_constant(
+        color_space_constants->get_value<mi::neuraylib::IValue_struct>(
+            "::color_space::cs_lin_rec709"));
+    MI_CHECK( color_space_constant);
+    MI_CHECK_EQUAL_CSTR(
+        color_space_constant->get_origin_identifier(), "::color_space::cs_lin_rec709");
+
+    mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+        neuray->get_api_component<mi::neuraylib::IImage_api>());
+    MI_CHECK( !vf->convert_color_space(
+        static_cast<const mi::neuraylib::IColor_space*>( nullptr)));
+    MI_CHECK( !vf->convert_color_space(
+        static_cast<const mi::neuraylib::IValue_struct*>( nullptr)));
+
+    mi::base::Handle<mi::neuraylib::IColor_space> color_space_interface(
+        vf->convert_color_space( color_space_constant.get()));
+    MI_CHECK( color_space_interface);
+    mi::base::Handle<mi::neuraylib::IColor_space> expected_color_space_interface(
+        image_api->create_color_space( "::color_space::cs_lin_rec709"));
+    MI_CHECK_EQUAL(
+        image_api->compare_color_spaces(
+            color_space_interface.get(), expected_color_space_interface.get()), 0);
+    MI_CHECK_EQUAL_CSTR(
+        color_space_interface->get_origin_identifier(),
+        expected_color_space_interface->get_origin_identifier());
+    mi::base::Handle<mi::neuraylib::IValue_struct> converted_color_space(
+        vf->convert_color_space( color_space_interface.get()));
+    MI_CHECK( converted_color_space);
+    MI_CHECK_EQUAL( vf->compare( color_space_constant.get(), converted_color_space.get()), 0);
+    color_space_interface->set_gamma( 1.1f);
+    MI_CHECK( !vf->convert_color_space( color_space_interface.get()));
+
+    mi::base::Handle<mi::neuraylib::IColor_space> anonymous_color_space_interface(
+        image_api->create_color_space(
+            { 0.11f, 0.12f },
+            { 0.21f, 0.22f },
+            { 0.31f, 0.32f },
+            { 0.41f, 0.42f },
+            1.9f,
+            0.01f,
+            { 0.51f, 0.52f }));
+    MI_CHECK( anonymous_color_space_interface);
+    converted_color_space = vf->convert_color_space( anonymous_color_space_interface.get());
+    MI_CHECK( converted_color_space);
+    mi::base::Handle<mi::neuraylib::IColor_space> anonymous_roundtrip(
+        vf->convert_color_space( converted_color_space.get()));
+    MI_CHECK_EQUAL(
+        image_api->compare_color_spaces(
+            anonymous_color_space_interface.get(), anonymous_roundtrip.get()), 0);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> non_color_space(
+        vf->create_struct( type1.get()));
+    MI_CHECK( !vf->convert_color_space( non_color_space.get()));
+
+    MI_CHECK( !vf->create_color_space( nullptr));
+    MI_CHECK( !vf->create_color_space( ""));
+    MI_CHECK( !vf->create_color_space( ":"));
+    MI_CHECK( !vf->create_color_space( "::"));
+    MI_CHECK( !vf->create_color_space( "color_space::cs_lin_rec709"));
+    MI_CHECK( !vf->create_color_space( "::not_loaded::cs_test"));
+    MI_CHECK( !vf->create_color_space( "::color_space::not_a_constant"));
+    MI_CHECK( !vf->create_color_space( "::" TEST_MDL "::some_constant"));
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> named_color_space(
+        vf->create_color_space( "::color_space::cs_lin_rec709"));
+    MI_CHECK( named_color_space);
+    MI_CHECK_EQUAL_CSTR(
+        named_color_space->get_origin_identifier(), "::color_space::cs_lin_rec709");
+    MI_CHECK_EQUAL( vf->compare( named_color_space.get(), color_space_constant.get()), 0);
+
+    MI_CHECK_EQUAL( vf->project_to_gamma( nullptr), 0.0f);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> legacy_color_space(
+        vf->create_color_space( 0.0f));
+    MI_CHECK( legacy_color_space);
+    MI_CHECK_EQUAL_CSTR(
+        legacy_color_space->get_origin_identifier(), "::color_space::cs_legacy");
+    MI_CHECK_EQUAL( vf->project_to_gamma( legacy_color_space.get()), 0.0f);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> linear_color_space(
+        vf->create_color_space( 1.0f));
+    MI_CHECK( linear_color_space);
+    MI_CHECK_EQUAL_CSTR(
+        linear_color_space->get_origin_identifier(), "::color_space::cs_lin_rec709");
+    MI_CHECK_EQUAL( vf->project_to_gamma( linear_color_space.get()), 1.0f);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> gamma22_color_space(
+        vf->create_color_space( 2.2f));
+    MI_CHECK( gamma22_color_space);
+    MI_CHECK_EQUAL_CSTR(
+        gamma22_color_space->get_origin_identifier(), "::color_space::cs_g22_rec709");
+    MI_CHECK_EQUAL( vf->project_to_gamma( gamma22_color_space.get()), 2.2f);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> gamma18_color_space(
+        vf->create_color_space( 1.8f));
+    MI_CHECK( gamma18_color_space);
+    MI_CHECK( !gamma18_color_space->get_origin_identifier());
+    MI_CHECK_EQUAL( vf->project_to_gamma( gamma18_color_space.get()), 1.8f);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> metadata_color_space(
+        vf->create_color_space( "::color_space::cs_metadata"));
+    MI_CHECK( metadata_color_space);
+    MI_CHECK_EQUAL( vf->project_to_gamma( metadata_color_space.get()), 0.0f);
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> anonymous_color_space(
+        vf->create_color_space(
+            { 0.11f, 0.12f },
+            { 0.21f, 0.22f },
+            { 0.31f, 0.32f },
+            { 0.41f, 0.42f },
+            1.9f,
+            0.01f,
+            { 0.41f, 0.42f }));
+    MI_CHECK( anonymous_color_space);
+    MI_CHECK( !anonymous_color_space->get_origin_identifier());
+    MI_CHECK_EQUAL( vf->project_to_gamma( anonymous_color_space.get()), 2.2f);
+    MI_CHECK( !vf->create_color_space(
+        { 0.11f, 0.12f },
+        { 0.21f, 0.22f },
+        { 0.31f, 0.32f },
+        { 0.41f, 0.42f },
+        1.9f,
+        0.01f,
+        { 0.41f, 0.42f },
+        ""));
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> matching_color_space(
+        vf->create_color_space(
+            expected_color_space_interface->get_red_primary(),
+            expected_color_space_interface->get_green_primary(),
+            expected_color_space_interface->get_blue_primary(),
+            expected_color_space_interface->get_white_point(),
+            expected_color_space_interface->get_gamma(),
+            expected_color_space_interface->get_linear_bias(),
+            expected_color_space_interface->get_adaptation_white_point(),
+            expected_color_space_interface->get_origin_identifier()));
+    MI_CHECK( matching_color_space);
+    MI_CHECK_EQUAL( vf->compare( matching_color_space.get(), color_space_constant.get()), 0);
+    MI_CHECK_EQUAL_CSTR(
+        matching_color_space->get_origin_identifier(), "::color_space::cs_lin_rec709");
+
+    MI_CHECK( !vf->create_color_space(
+        expected_color_space_interface->get_red_primary(),
+        expected_color_space_interface->get_green_primary(),
+        expected_color_space_interface->get_blue_primary(),
+        expected_color_space_interface->get_white_point(),
+        expected_color_space_interface->get_gamma() + 0.1f,
+        expected_color_space_interface->get_linear_bias(),
+        expected_color_space_interface->get_adaptation_white_point(),
+        expected_color_space_interface->get_origin_identifier()));
+
+    mi::base::Handle<mi::neuraylib::IValue_struct> mutable_color_space(
+        vf->clone( color_space_constant.get()));
+    MI_CHECK_EQUAL_CSTR(
+        mutable_color_space->get_origin_identifier(), "::color_space::cs_lin_rec709");
+    mi::base::Handle<mi::neuraylib::IValue> mutable_field(
+        mutable_color_space->get_field( "red_primary"));
+    MI_CHECK( mutable_field);
+    MI_CHECK( !mutable_color_space->get_origin_identifier());
+
+    mutable_color_space = vf->clone( color_space_constant.get());
+    mi::base::Handle<const mi::neuraylib::IValue> field(
+        color_space_constant->get_field( "red_primary"));
+    mi::base::Handle<mi::neuraylib::IValue> field_clone( vf->clone( field.get()));
+    MI_CHECK_EQUAL( mutable_color_space->set_field( "red_primary", field_clone.get()), 0);
+    MI_CHECK( !mutable_color_space->get_origin_identifier());
+
+    mutable_color_space = vf->clone( color_space_constant.get());
+    mi::base::Handle<mi::neuraylib::IValue> mutable_indexed_field(
+        mutable_color_space->get_value( zero_size));
+    MI_CHECK( mutable_indexed_field);
+    MI_CHECK( !mutable_color_space->get_origin_identifier());
+
+    mutable_color_space = vf->clone( color_space_constant.get());
+    MI_CHECK_EQUAL( mutable_color_space->set_value( zero_size, field_clone.get()), 0);
+    MI_CHECK( !mutable_color_space->get_origin_identifier());
+}
+
+void check_module_resource_color_spaces(
+    mi::neuraylib::ITransaction* transaction, mi::neuraylib::INeuray* neuray)
+{
+    struct Test_case
+    {
+        const char* module_name;
+        const char* module_source;
+        const char* selector;
+        const char* expected_value_origin_identifier;
+    };
+
+    const Test_case test_cases[] = {
+        { "::test_resource_color_spaces_1_11",
+          src_test_resource_color_spaces_1_11,
+          "G",
+          "::color_space::cs_srgb_rec709" },
+        { "::test_resource_color_spaces_1_12",
+          src_test_resource_color_spaces_1_12,
+          "B",
+          "::color_space::cs_srgb_rec709" }
+    };
+
+    mi::base::Handle<mi::neuraylib::IMdl_impexp_api> mdl_impexp_api(
+        neuray->get_api_component<mi::neuraylib::IMdl_impexp_api>());
+    mi::base::Handle<mi::neuraylib::IMdl_factory> mdl_factory(
+        neuray->get_api_component<mi::neuraylib::IMdl_factory>());
+    mi::base::Handle<mi::neuraylib::IValue_factory> vf(
+        mdl_factory->create_value_factory( transaction));
+    for( const Test_case& test_case: test_cases) {
+        mi::base::Handle<const mi::neuraylib::IValue_struct> expected_color_space(
+            vf->create_color_space( test_case.expected_value_origin_identifier));
+        mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+            mdl_factory->create_execution_context());
+        MI_CHECK_EQUAL(
+            mdl_impexp_api->load_module_from_string(
+                transaction,
+                test_case.module_name,
+                test_case.module_source,
+                context.get()),
+            0);
+        MI_CHECK_CTX( context);
+
+        const std::string module_db_name = "mdl" + std::string( test_case.module_name);
+        mi::base::Handle<const mi::neuraylib::IModule> module(
+            transaction->access<mi::neuraylib::IModule>( module_db_name.c_str()));
+        MI_CHECK( module);
+        MI_CHECK_EQUAL( module->get_resources_count(), 1);
+        MI_CHECK( !module->get_resource( 1));
+
+        mi::base::Handle<const mi::neuraylib::IValue_resource> resource_value(
+            module->get_resource( 0));
+        MI_CHECK( resource_value);
+        mi::base::Handle<const mi::neuraylib::IValue_texture> resource(
+            resource_value->get_interface<mi::neuraylib::IValue_texture>());
+        MI_CHECK( resource);
+        MI_CHECK_EQUAL_CSTR( resource->get_selector(), test_case.selector);
+        mi::base::Handle<const mi::neuraylib::IValue_struct> resource_color_space(
+            resource->get_color_space());
+        MI_CHECK_EQUAL( vf->compare( resource_color_space.get(), expected_color_space.get()), 0);
+        if( test_case.expected_value_origin_identifier)
+            MI_CHECK_EQUAL_CSTR(
+                resource_color_space->get_origin_identifier(),
+                test_case.expected_value_origin_identifier);
+        else
+            MI_CHECK( !resource_color_space->get_origin_identifier());
+
+        const std::string definition_db_name = module_db_name + "::m(texture_2d)";
+        mi::base::Handle<const mi::neuraylib::IFunction_definition> definition(
+            transaction->access<mi::neuraylib::IFunction_definition>( definition_db_name.c_str()));
+        MI_CHECK( definition);
+        mi::base::Handle<const mi::neuraylib::IExpression_list> defaults(
+            definition->get_defaults());
+        mi::base::Handle<const mi::neuraylib::IExpression_constant> default_expression(
+            defaults->get_expression<mi::neuraylib::IExpression_constant>( "t"));
+        MI_CHECK( default_expression);
+        mi::base::Handle<const mi::neuraylib::IValue_texture> default_texture(
+            default_expression->get_value<mi::neuraylib::IValue_texture>());
+        MI_CHECK( default_texture);
+        MI_CHECK_EQUAL_CSTR( default_texture->get_selector(), test_case.selector);
+        mi::base::Handle<const mi::neuraylib::IValue_struct> value_color_space(
+            default_texture->get_color_space());
+        MI_CHECK_EQUAL( vf->compare( value_color_space.get(), expected_color_space.get()), 0);
+        if( test_case.expected_value_origin_identifier)
+            MI_CHECK_EQUAL_CSTR(
+                value_color_space->get_origin_identifier(),
+                test_case.expected_value_origin_identifier);
+        else
+            MI_CHECK( !value_color_space->get_origin_identifier());
+    }
 }
 
 void check_enums(
@@ -3239,6 +3488,7 @@ void run_tests( mi::neuraylib::INeuray* neuray)
         load_primary_modules( transaction.get(), neuray);
         check_itransaction( transaction.get());
         check_imodule_part1( transaction.get(), neuray);
+        check_module_resource_color_spaces( transaction.get(), neuray);
         check_enums( transaction.get(), mdl_factory.get());
         check_structs( transaction.get());
         check_overload_resolution( transaction.get(), neuray);

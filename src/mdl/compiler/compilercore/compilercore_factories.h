@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_FACTORIES_H
@@ -1490,6 +1466,31 @@ class Value_factory : public IValue_factory
 
     typedef hash_set<IValue const *, IValue_hash, IValue_equal>::Type Value_table;
 public:
+    /// Temporarily supplies the origin for color-space structs created while folding a named
+    /// top-level constant.
+    class Color_space_origin_scope {
+    public:
+        Color_space_origin_scope(Value_factory &factory, char const *origin_identifier)
+        : m_factory(factory)
+        , m_previous_origin_identifier(factory.m_color_space_origin_identifier)
+        {
+            m_factory.m_color_space_origin_identifier = origin_identifier;
+        }
+
+        ~Color_space_origin_scope()
+        {
+            m_factory.m_color_space_origin_identifier = m_previous_origin_identifier;
+        }
+
+    private:
+        Color_space_origin_scope(Color_space_origin_scope const &) MDL_DELETED_FUNCTION;
+        Color_space_origin_scope &operator=(
+            Color_space_origin_scope const &) MDL_DELETED_FUNCTION;
+
+    private:
+        Value_factory &m_factory;
+        char const *m_previous_origin_identifier;
+    };
 
     /// Create the bad value.
     IValue_bad const *create_bad() MDL_FINAL;
@@ -1597,32 +1598,42 @@ public:
         size_t                     size) MDL_FINAL;
 
     /// Create a new value of type struct.
-    /// 
-    /// \param type    The type of the struct.
-    /// \param values  The values for the fields of the struct.
-    /// \param size    The number of values, must match the number of fields.
+    ///
+    /// \param type               The type of the struct.
+    /// \param values             The values for the fields of the struct.
+    /// \param size               The number of values, must match the number of fields.
+    /// \param origin_identifier  The fully-qualified name of the top-level constant this value is
+    ///                           bound to, or NULL if there is none. This is non-identifying
+    ///                           metadata and is ignored by value equality and hashing. If an equal
+    ///                           canonical value already exists, its origin is retained unchanged.
     IValue_struct const *create_struct(
         IType_struct const   *type,
         IValue const * const values[],
-        size_t               size) MDL_FINAL;
+        size_t               size,
+        char const           *origin_identifier = NULL) MDL_FINAL;
+
+    /// Get the cached canonical linear Rec. 709 color space owned by this factory.
+    IValue_struct const *get_cs_lin_rec709() const MDL_FINAL { return m_cs_lin_rec709; }
 
     /// Create a new texture value.
     ///
     /// \param type            The type of the texture.
     /// \param value           The string value of the texture, NULL is not allowed.
-    /// \param gamma           The gamma override value of the texture.
+    /// \param color_space     The color space of the texture, NULL is not allowed.
     /// \param selector        The channel selector of the texture, NULL is not allowed.
     /// \param tag_value       The tag value of the texture.
     /// \param tag_version     The version of the tag value.
     IValue_texture const *create_texture(
-        IType_texture const            *type,
-        char const                     *value,
-        IValue_texture::gamma_mode     gamma,
-        char const                     *selector,
-        int                            tag_value,
-        unsigned                       tag_version) MDL_FINAL;
+        IType_texture const *type,
+        char const          *value,
+        IValue_struct const *color_space,
+        char const          *selector,
+        int                 tag_value,
+        unsigned            tag_version) MDL_FINAL;
 
     /// Create a new bsdf_data texture value.
+    ///
+    /// The texture uses the cached linear Rec. 709 color space owned by this factory.
     ///
     /// \param bsdf_data_kind  The BSDF data kind.
     /// \param tag_value       The tag value of the texture.
@@ -1755,6 +1766,9 @@ private:
     /// The value table.
     Value_table m_vt;
 
+    /// The origin assigned to color-space structs created in the current folding scope.
+    char const *m_color_space_origin_identifier;
+
     /// The bad value.
     IValue_bad const *const m_bad_value;
 
@@ -1769,6 +1783,9 @@ private:
 
     /// The one spectral sample value.
     IValue_spectral_sample const *const m_one_spectral_sample_value;
+
+    /// The cached canonical linear Rec. 709 color space.
+    IValue_struct const *m_cs_lin_rec709;
 };
 
 }  // mdl

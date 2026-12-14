@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/distilling_glsl/example_distilling_glsl.cpp
@@ -43,6 +19,7 @@
 #include <vector>
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "example_glsl_shared.h"
 #include "example_distilling_shared.h"
 
@@ -51,6 +28,8 @@
 
 #define _USE_MATH_DEFINES
 #include <math.h>
+
+using mi::examples::io::parse_number;
 
 
 // This selects SSBO (Shader Storage Buffer Objects) mode for passing uniforms and MDL const data.
@@ -108,13 +87,16 @@ struct Mdl_sdk_state
     mi::base::Handle<mi::neuraylib::ITransaction>     transaction;
 };
 
-// Convert to floating point and transform to linear space if necessary
-mi::base::Handle<const mi::neuraylib::ICanvas> adjust_canvas(
+// Convert to floating point and into the operating color space if necessary.
+//
+// This example keeps the channel layout of the source image, so unlike the GPU
+// examples it picks a floating-point target type per pixel type instead of always
+// using "Color".
+mi::base::Handle<const mi::neuraylib::ICanvas> convert_canvas(
     mi::neuraylib::IImage_api* image_api,
     mi::base::Handle<const mi::neuraylib::ICanvas> canvas,
-    mi::Float32 gamma)
+    const mi::neuraylib::IColor_space* source_color_space)
 {
-    // For simplicity we convert all textures to floating point and pre-apply gamma.
     const char *pixel_type = canvas->get_type();
     const char *target_type;
     if (strcmp(pixel_type, "Rgba") == 0 ||
@@ -130,22 +112,9 @@ mi::base::Handle<const mi::neuraylib::ICanvas> adjust_canvas(
     else
         target_type = "Rgb_fp";
 
-    const bool type_conversion = strcmp(pixel_type, target_type) != 0;
-    // Nothing to do?
-    if (gamma == 1.0f && !type_conversion)
-        return canvas;
-
-    if (gamma != 1.0f) {
-        // Copy/convert, transform to linear space.
-        mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-            image_api->convert(canvas.get(), target_type));
-        gamma_canvas->set_gamma(gamma);
-        image_api->adjust_gamma(gamma_canvas.get(), 1.0f);
-        canvas = gamma_canvas;
-    } else if (type_conversion) {
-        // Convert to expected format.
-        canvas = image_api->convert(canvas.get(), target_type);
-    }
+    if (mi::examples::color_space::convert_to_operating_color_space(
+            image_api, source_color_space, target_type, canvas) != 0)
+        return {};
 
     return canvas;
 }
@@ -162,14 +131,12 @@ mi::base::Handle<const mi::neuraylib::ICanvas> load_image_from_file(
         transaction->create<mi::neuraylib::IImage>("Image"));
     if (image->reset_file(filename) == 0)
     {
-        // poor man's gamma guess
-        mi::Float32 gamma = 1.0f;
-        std::string t = image->get_type(0, 0);
-        if (t == "Rgb" || t == "Rgba")
-            gamma = 2.2f;
-
-        result = adjust_canvas(
-            image_api, mi::base::make_handle(image->get_canvas(0, 0, 0)), gamma);
+        // The image file reader tags the canvas with the color space it found in the
+        // file, so use that rather than guessing one from the pixel type.
+        mi::base::Handle<const mi::neuraylib::ICanvas> canvas(image->get_canvas(0, 0, 0));
+        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+            canvas->get_color_space());
+        result = convert_canvas(image_api, canvas, color_space.get());
     }
     return result;
 }
@@ -197,7 +164,9 @@ mi::base::Handle<const mi::neuraylib::ICanvas> load_image_from_db(
         return mi::base::Handle<const mi::neuraylib::ICanvas>();
     }
 
-    return adjust_canvas(image_api, canvas, texture->get_effective_gamma(0, 0));
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        texture->get_effective_color_space(0, 0));
+    return convert_canvas(image_api, canvas, color_space.get());
 }
 
 // Saves the given GL texture to disc
@@ -211,7 +180,13 @@ mi::Sint32 save_image(
     mi::base::Handle<mi::neuraylib::IImage_api> image_api(
         state.mdl_sdk->get_api_component<mi::neuraylib::IImage_api>());
 
-    mi::base::Handle <mi::neuraylib::ICanvas> canvas(image_api->create_canvas("Rgb_fp", w, h));
+    // The framebuffer holds display values: tonemapped and encoded with a gamma of 2.2 by the
+    // display() functions in the fragment shaders. Tag the canvas accordingly, rather than
+    // with the default cs_lin_rec709 of the float pixel type.
+    mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+        image_api->create_color_space("::color_space::cs_g22_rec709"));
+    mi::base::Handle <mi::neuraylib::ICanvas> canvas(
+        image_api->create_canvas("Rgb_fp", w, h, 1, false, color_space.get()));
     mi::base::Handle<mi::neuraylib::ITile> tile(canvas->get_tile());
     void* data = tile->get_data();
     glBindTexture(GL_TEXTURE_2D, texture);
@@ -604,8 +579,7 @@ public:
 
         if (!canvas)
             return nullptr;
-        canvas->retain();
-        return canvas.get();
+        return canvas.extract();
     }
 
     virtual mi::Size get_ro_data_segment_count() const
@@ -723,16 +697,8 @@ private:
 // Helper struct that describes a material parameter for the target shader
 struct Material_parameter
 {
-    mi::Size canvas_index;
     mi::base::Handle<mi::IData> value;
-    std::string pixel_type;
     std::string bake_path;
-
-    Material_parameter(const std::string& pixel_type)
-        : canvas_index(~0u), pixel_type(pixel_type) { }
-
-    Material_parameter()
-        : canvas_index(~0u) { }
 };
 
 // Specialization of Mdl_ue4 which bakes all relevant material
@@ -751,16 +717,16 @@ public:
         , m_baking_resolution_y(baking_resolution_y)
     {
         // initialize material parameters
-        m_material_parameters["base_color"]          = Material_parameter("Rgb_fp");
-        m_material_parameters["metallic"]            = Material_parameter("Float32");
-        m_material_parameters["specular"]            = Material_parameter("Float32");
-        m_material_parameters["roughness"]           = Material_parameter("Float32");
-        m_material_parameters["normal"]              = Material_parameter("Float32<3>");
+        m_material_parameters["base_color"]          = Material_parameter();
+        m_material_parameters["metallic"]            = Material_parameter();
+        m_material_parameters["specular"]            = Material_parameter();
+        m_material_parameters["roughness"]           = Material_parameter();
+        m_material_parameters["normal"]              = Material_parameter();
 
-        m_material_parameters["clearcoat_color"]     = Material_parameter("Rgb_fp");
-        m_material_parameters["clearcoat_weight"]    = Material_parameter("Float32");
-        m_material_parameters["clearcoat_roughness"] = Material_parameter("Float32");
-        m_material_parameters["clearcoat_normal"]    = Material_parameter("Float32<3>");
+        m_material_parameters["clearcoat_color"]     = Material_parameter();
+        m_material_parameters["clearcoat_weight"]    = Material_parameter();
+        m_material_parameters["clearcoat_roughness"] = Material_parameter();
+        m_material_parameters["clearcoat_normal"]    = Material_parameter();
 
         // collect parameters from cm
         add_ue4_material_expressions(m_sdk_state.transaction.get(), cm);
@@ -862,58 +828,83 @@ private:
             it != m_material_parameters.end(); ++it )
         {
             Material_parameter& param = it->second;
+            mi::Size canvas_index = ~0u;
+            std::string pixel_type;
+            mi::base::Handle<mi::IData> value(param.value);
 
-            // Do not attempt to bake empty paths
             if (param.bake_path.empty())
-                continue;
-
-            // Create baker for current path
-            mi::base::Handle<const mi::neuraylib::IBaker> baker(distiller_api->create_baker(
-                m_cm.get(), param.bake_path.c_str(), mi::neuraylib::BAKE_ON_GPU_WITH_CPU_FALLBACK));
-            check_success(baker.is_valid_interface());
-
-            if (baker->is_uniform())
             {
-                mi::base::Handle<mi::IData> value;
-                if (param.pixel_type == "Rgb_fp")
-                    param.value = create_value(
-                        m_sdk_state.transaction.get(), "Color", mi::Color(0.f));
-                else if (param.pixel_type == "Float32")
-                    param.value = create_value(m_sdk_state.transaction.get(), "Float32", 0.f);
-                else if (param.pixel_type == "Float32<3>")
-                    param.value = create_value(
-                        m_sdk_state.transaction.get(), "Float32<3>", mi::Float32_3(0.f));
-                else
-                {
-                    std::cout << "Ignoring unsupported value type '" << param.pixel_type
-                        << "'" << std::endl;
-                    continue;
-                }
-
-                // Bake constant value
-                mi::Sint32 result = baker->bake_constant(param.value.get());
-                check_success(result == 0);
+                check_success(value);
+                pixel_type = value->get_type_name();
             }
             else
             {
-                // Create a canvas
-                mi::base::Handle<mi::neuraylib::ICanvas> canvas(
-                    image_api->create_canvas(param.pixel_type.c_str(),
-                        m_baking_resolution_x, m_baking_resolution_y));
+                mi::base::Handle<const mi::neuraylib::IBaker> baker(distiller_api->create_baker(
+                    m_cm.get(), param.bake_path.c_str(), mi::neuraylib::BAKE_ON_GPU_WITH_CPU_FALLBACK));
+                check_success(baker.is_valid_interface());
+                pixel_type = baker->get_pixel_type();
 
-                // Bake texture
-                mi::Sint32 result = baker->bake_texture(canvas.get(), 1);
-                check_success(result == 0);
+                if (baker->is_uniform())
+                {
+                    value = mi::base::Handle<mi::IData>(
+                        m_sdk_state.transaction->create<mi::IData>(baker->get_type_name()));
+                    if (!value)
+                    {
+                        std::cout << "Ignoring unsupported value type '"
+                            << baker->get_type_name() << "'" << std::endl;
+                        continue;
+                    }
 
-                m_textures.push_back(canvas);
-                param.canvas_index = m_textures.size() - 1;
+                    mi::Sint32 result = baker->bake_constant(value.get());
+                    check_success(result == 0);
+                }
+                else
+                {
+                    mi::base::Handle<mi::neuraylib::ICanvas> canvas(
+                        image_api->create_canvas(baker->get_pixel_type(),
+                            m_baking_resolution_x, m_baking_resolution_y));
+                    mi::Sint32 result = baker->bake_texture(canvas.get(), 1);
+                    check_success(result == 0);
+
+                    m_textures.push_back(canvas);
+                    canvas_index = m_textures.size() - 1;
+                }
             }
+
+            std::string accessor = "get_" + it->first;
+            if (canvas_index == ~0u)
+            {
+                if (pixel_type == "Rgb_fp" || pixel_type == "Color")
+                {
+                    mi::Color v;
+                    mi::get_value(value.get(), v);
+                    m_code += get_color_default(accessor, v);
+                }
+                else if (pixel_type == "Float32")
+                {
+                    mi::Float32 v;
+                    mi::get_value(value.get(), v);
+                    m_code += get_float_default(accessor, v);
+                }
+                else if (pixel_type == "Float32<3>")
+                    m_code += get_normal_default(accessor);
+                else
+                    check_success(!"unsupported pixel type");
+            }
+            else if (pixel_type == "Rgb_fp")
+                m_code += get_vector_texture_access(accessor, canvas_index);
+            else if (pixel_type == "Float32")
+                m_code += get_float_texture_access(accessor, canvas_index);
+            else if (pixel_type == "Float32<3>")
+                m_code += get_normal_texture_access(accessor, canvas_index);
+            else
+                check_success(!"unsupported pixel type");
         }
     }
 
     void generate_glsl()
     {
-        m_code +=
+        std::string header =
             "#version 330 core\n"
             "struct State {\n"
             "    vec3 normal;\n"
@@ -933,55 +924,11 @@ private:
 
         if (m_textures.size())
         {
-            m_code += "#define MAX_TEXTURES " + to_string(
+            header += "#define MAX_TEXTURES " + to_string(
                 m_textures.size()) + "\n";
-            m_code += "uniform sampler2D mdl_textures_2d[MAX_TEXTURES];\n";
+            header += "uniform sampler2D mdl_textures_2d[MAX_TEXTURES];\n";
         }
-
-        for (Material_parameter_map::iterator it = m_material_parameters.begin();
-            it != m_material_parameters.end(); ++it)
-        {
-            Material_parameter& param = it->second;
-            if (param.canvas_index == ~0u)
-            {
-                if (param.pixel_type == "Rgb_fp")
-                {
-                    mi::Color v;
-                    mi::get_value(param.value.get(), v);
-                    m_code += get_color_default("get_" + it->first, v);
-                }
-                else if (param.pixel_type == "Float32")
-                {
-                    mi::Float32 v;
-                    mi::get_value(param.value.get(), v);
-                    m_code += get_float_default("get_" + it->first, v);
-                }
-                else if (param.pixel_type == "Float32<3>")
-                {
-                    m_code += get_normal_default("get_" + it->first);
-                }
-                else
-                    check_success(!"unsupported pixel type");
-            }
-            else
-            {
-                if (param.pixel_type == "Rgb_fp")
-                {
-                    m_code += get_vector_texture_access("get_" + it->first, param.canvas_index);
-                }
-                else if (param.pixel_type == "Float32")
-                {
-                    m_code += get_float_texture_access("get_" + it->first, param.canvas_index);
-                }
-                else if (param.pixel_type == "Float32<3>")
-                {
-                    m_code += get_normal_texture_access("get_" + it->first, param.canvas_index);
-                }
-                else
-                    check_success(!"unsupported pixel type");
-            }
-        }
-        m_code += "\n";
+        m_code = header + m_code + "\n";
     }
 };
 
@@ -1020,25 +967,29 @@ static GLFWwindow *init_opengl(unsigned int w, unsigned int h, bool show_window)
     fprintf(stderr, "Setting GLFW err callback ...\n");
     glfwSetErrorCallback(handle_glfw_error);
 
-    fprintf(stderr, "Initializing GLFW ...\n");
-    // Initialize GLFW
-    check_success(glfwInit());
-
 #ifdef USE_SSBO
-    fprintf(stderr, "Setting GLSL 4.3 version hint ...\n");
     // SSBO requires GLSL 4.30
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    const int gl_major = 4;
 #else
-    fprintf(stderr, "Setting GLSL 3.3 version hint ...\n");
     // else GLSL 3.30 is sufficient
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    const int gl_major = 3;
 #endif
+    const int gl_minor = 3;
+    const bool headless = !show_window && headless_gl_begin(gl_major, gl_minor);
+
+    fprintf(stderr, "Initializing GLFW ...\n");
+    if (!headless)
+        check_success(glfwInit());
+
+    fprintf(stderr, "Setting GLSL %d.%d version hint ...\n", gl_major, gl_minor);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, gl_major);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, gl_minor);
     fprintf(stderr, "Setting OpenGL profile hint ...\n");
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     fprintf(stderr, "Setting OpenGL forward compatibility hint ...\n");
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    if (headless)
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     fprintf(stderr, "Setting window visibility hint ...\n");
     glfwWindowHint(GLFW_VISIBLE, show_window);
     // Create an OpenGL window and a context
@@ -1049,17 +1000,14 @@ static GLFWwindow *init_opengl(unsigned int w, unsigned int h, bool show_window)
         std::cerr << "Error creating OpenGL window!" << std::endl;
         terminate();
     }
-    fprintf(stderr, "Attach context to window ...\n");
-    // Attach context to window
-    glfwMakeContextCurrent(window);
-
-  // Initialize GLEW to get OpenGL extensions
-    fprintf(stderr, "Initializing GLEW ...\n");
-    GLenum res = glewInit();
-    if (res != GLEW_OK) {
-        std::cerr << "GLEW error: " << glewGetErrorString(res) << std::endl;
-        terminate();
+    if (!headless) {
+        fprintf(stderr, "Attach context to window ...\n");
+        glfwMakeContextCurrent(window);
     }
+
+    // Initialize GLEW to get OpenGL extensions
+    fprintf(stderr, "Initializing GLEW ...\n");
+    init_glew(headless);
 
     fprintf(stderr, "Enabling depth test ...\n");
     glEnable(GL_DEPTH_TEST);
@@ -1067,8 +1015,10 @@ static GLFWwindow *init_opengl(unsigned int w, unsigned int h, bool show_window)
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
 
     // Enable VSync
-    fprintf(stderr, "Enable vsync ...\n");
-    glfwSwapInterval(1);
+    if (!headless) {
+        fprintf(stderr, "Enable vsync ...\n");
+        glfwSwapInterval(1);
+    }
 
     fprintf(stderr, "Checking for OpenGL errors ...\n");
     check_gl_success();
@@ -2395,6 +2345,7 @@ void render_scene(
     check_gl_success();
     glfwDestroyWindow(window);
     glfwTerminate();
+    headless_gl_end();
 }
 
 // Distill material to given target model
@@ -2453,7 +2404,7 @@ mi::neuraylib::ICompiled_material* compile_material(
     mi::base::Handle<const mi::neuraylib::IFunction_definition> material_definition(
         state.transaction->access<mi::neuraylib::IFunction_definition>(material_db_name.c_str()));
     if (!material_definition)
-        return nullptr;
+        exit_failure("Failed to access material definition '%s'.", material_db_name.c_str());
 
    // Create instance
    mi::base::Handle<mi::neuraylib::IFunction_call> mat_inst(
@@ -2472,26 +2423,25 @@ mi::neuraylib::ICompiled_material* compile_material(
 
    if (!cm)
        return nullptr;
-   cm->retain();
-   return cm.get();
+   return cm.extract();
 }
 
 // Prints program usage
-static void usage(const char *name)
+static void usage(const char *name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << name << " [options] [<material_name1> ...]\n"
-        << "-h                       print this text\n"
+        << "-h|--help                print this text and exit\n"
         << "--no_window              don't open interactive display\n"
         << "--hdr <filename>         HDR environment map (default: textures/environment.hdr)\n"
         << "-o <outputfile>          image file to write result to (default: output.exr)\n"
         << "-e <exposure>            exposure for interactive display (default: 0.0)\n"
         << "--no_baking              do not bake UE4 material parameters to textures but generate"
                                      " GLSL code\n"
-        << "-r <w> <h>               baking resolution (default: 2048x2048)\n"
-        << "--mdl_path <path>        mdl search path, can occur multiple times.\n";
+        << "-r <w> <h>               baking resolution in pixels (default: 2048x2048)\n"
+        << "-p|--mdl_path <path>     mdl search path, can occur multiple times.\n";
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 int MAIN_UTF8(int argc, char* argv[])
@@ -2503,21 +2453,23 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const char *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "--no_window") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "--no_window") == 0) {
                 options.show_window = false;
-            } else if (strcmp(opt, "--mdl_path") == 0 && i < argc - 1) {
+            } else if ((strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) && i < argc - 1) {
                 configure_options.additional_mdl_paths.push_back(argv[++i]);
             } else if (strcmp(opt, "--hdr") == 0 && i < argc - 1) {
                 options.hdrfile = argv[++i];
             } else if (strcmp(opt, "--no_baking") == 0) {
                 options.bake = false;
             } else if (strcmp(opt, "-e") == 0 && i < argc - 1) {
-                options.exposure = static_cast<float>(atof(argv[++i]));
+                options.exposure = parse_number<float>(argv[++i], "-e");
             } else if (strcmp(opt, "-o") == 0 && i < argc - 1) {
                 options.outputfile = argv[++i];
             } else if (strcmp(opt, "-r") == 0 && i < argc - 2) {
-                options.baking_resolution_x = atoi(argv[++i]);
-                options.baking_resolution_y = atoi(argv[++i]);
+                options.baking_resolution_x = parse_number<int>(argv[++i], "-r", 1);
+                options.baking_resolution_y = parse_number<int>(argv[++i], "-r", 1);
             } else {
                 std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
                 usage(argv[0]);

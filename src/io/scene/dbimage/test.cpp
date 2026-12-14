@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -57,6 +33,7 @@
 #include <io/image/image/test_shared.h>
 #include <io/scene/dbimage/i_dbimage.h>
 #include <io/scene/mdl_elements/mdl_elements_detail.h>
+#include <io/scene/mdl_elements/i_mdl_elements_value.h> // Resource_mode
 
 #include <prod/lib/neuray/test_shared.h> // for plugin_path_openimageio
 #include <io/scene/mdl_elements/test_shared.h>
@@ -126,7 +103,7 @@ public:
         if( i >= m_canvases.size())
             return nullptr;
 
-        return g_image_module->copy_canvas( m_canvases[i].get());
+        return g_image_module->clone_canvas( m_canvases[i].get());
     }
 
 private:
@@ -172,7 +149,8 @@ void check_uvtile(
         mi::Sint32 u, v;
         MI_CHECK_EQUAL( image->get_uvtile_uv( frame_id, i, u, v), 0);
 
-        std::string fn = DISK::to_string( fs::u8path( image->get_filename( frame_id, i)).filename());
+        std::string fn = DISK::to_string(
+            fs::u8path( image->get_filename( frame_id, i)).filename());
         const std::pair<mi::Sint32, mi::Sint32>& uvs = expected_tiles.at( fn);
         MI_CHECK_EQUAL( u, uvs.first);
         MI_CHECK_EQUAL( v, uvs.second);
@@ -310,7 +288,7 @@ void check_simple_creation( DB::Transaction* transaction)
         // Create a memory-based image as DB element
         DB::Access<DBIMAGE::Image> image( tag, transaction);
         mi::base::Handle<const IMAGE::IMipmap> mipmap( image->get_mipmap( transaction, 0, 0));
-        mi::base::Handle<IMAGE::IMipmap> mipmap_copy( g_image_module->copy_mipmap( mipmap.get()));
+        mi::base::Handle<IMAGE::IMipmap> mipmap_copy( g_image_module->clone_mipmap( mipmap.get()));
         auto* image_copy = new DBIMAGE::Image();
         image_copy->set_mipmap( transaction, mipmap_copy.get(), /*selector*/ nullptr, unknown_hash);
         image_copy->dump();
@@ -674,7 +652,8 @@ void check_uvtiles( DB::Transaction* transaction)
 
     // UDIM with metacharacters for regular expressions
     {
-        std::string file_path = TEST::mi_src_path( "io/image/image/tests/test_udim_((1701))_<UDIM>.png");
+        std::string file_path
+            = TEST::mi_src_path( "io/image/image/tests/test_udim_((1701))_<UDIM>.png");
         auto* image = new DBIMAGE::Image();
         image->reset_file( transaction, file_path, "B", unknown_hash);
         image->dump();
@@ -699,7 +678,8 @@ void check_uvtiles( DB::Transaction* transaction)
 
         Test_canvas_image_set canvas_set( canvases);
         auto* image = new DBIMAGE::Image();
-        MI_CHECK( image->reset_image_set( transaction, &canvas_set, unknown_hash) == 0);
+        MI_CHECK( image->reset_image_set(
+            transaction, &canvas_set, MDL::DEFAULT, unknown_hash) == 0);
         image->dump();
         DB::Tag tag = transaction->store_for_reference_counting( image); // triggers serialization
 
@@ -912,6 +892,18 @@ void check_sharing( DB::Transaction* transaction, const char* simple_filename)
     MI_CHECK_EQUAL( tag2_impl_hash1_shared.get_uint(), tag1_impl_hash1_shared.get_uint());
 }
 
+void check_legacy_gamma( DB::Transaction* transaction)
+{
+    std::string filename = TEST::mi_src_path( "io/image/image/tests/test_pt_uint16.png");
+    auto* image = new DBIMAGE::Image;
+    MI_CHECK_EQUAL( image->reset_file( transaction, filename, nullptr, {}), 0);
+    MI_CHECK_EQUAL( image->get_legacy_gamma( transaction, 0, 0), 1.0f);
+
+    DB::Tag tag = transaction->store( image);
+    DB::Access<DBIMAGE::Image> stored_image( tag, transaction);
+    MI_CHECK_EQUAL( stored_image->get_legacy_gamma( transaction, 0, 0), 1.0f);
+}
+
 MI_TEST_AUTO_FUNCTION( test_dbimage )
 {
     Unified_database_access db_access;
@@ -937,6 +929,7 @@ MI_TEST_AUTO_FUNCTION( test_dbimage )
     check_animated_uvtiles( transaction);
     check_mdle( transaction);
     check_sharing( transaction, "test_simple.png");
+    check_legacy_gamma( transaction);
 
     transaction->commit();
 

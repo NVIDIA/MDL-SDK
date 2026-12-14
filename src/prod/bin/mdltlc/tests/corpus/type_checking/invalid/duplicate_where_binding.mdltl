@@ -1,0 +1,13 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Invalid_where_clauses topdown {
+      diffuse_reflection_bsdf(x) --> bsdf()
+      where
+        a = x
+        a = x;
+}
+
+// check-all-diagnostics
+// expect-error@8: variable `a` cannot be redefined in where clause

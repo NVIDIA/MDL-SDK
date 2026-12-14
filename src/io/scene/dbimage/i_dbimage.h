@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_SCENE_DBIMAGE_I_DBIMAGE_H
@@ -40,7 +16,8 @@ namespace mi { namespace neuraylib { class IReader; class ICanvas; } }
 
 namespace MI {
 
-namespace IMAGE { class IMipmap; }
+namespace IMAGE { class Image_module; class IMipmap; }
+namespace MDL { enum Resource_mode : mi::Uint32; }
 namespace SERIAL { class Serializer; class Deserializer; }
 
 namespace DBIMAGE {
@@ -154,7 +131,11 @@ public:
     ///                           - -10: Failure to apply the given selector.
     /// \return                   The requested mipmap, or a dummy mipmap with a 1x1 pink pixel in
     ///                           case of errors.
-    IMAGE::IMipmap* create_mipmap( mi::Size f, mi::Size i, mi::Sint32& errors) const;
+    IMAGE::IMipmap* create_mipmap(
+        SYSTEM::Access_module<IMAGE::Image_module>& image_module,
+        mi::Size f,
+        mi::Size i,
+        mi::Sint32& errors) const;
 };
 
 /// Represents the pixel data of an uv-tile plus the corresponding coordinates.
@@ -336,6 +317,7 @@ public:
     /// Imports mipmaps according to an image set.
     ///
     /// \param image_set             The image set to use.
+    /// \param mode                  The resource mode to be used.
     /// \param impl_hash             Hash of the data in the implementation class. Use {0,0,0,0} if
     ///                              hash is not known.
     /// \return
@@ -352,6 +334,7 @@ public:
     Sint32 reset_image_set(
         DB::Transaction* transaction,
         const Image_set* image_set,
+        MDL::Resource_mode mode,
         const mi::base::Uuid& impl_hash);
 
     /// Sets a memory-based mipmap.
@@ -379,6 +362,10 @@ public:
     ///                   is out of bounds. In contrast to other resources, the method does \em not
     ///                   return \c nullptr if #is_valid() returns \c false, but a dummy mipmap.
     const IMAGE::IMipmap* get_mipmap(
+        DB::Transaction* transaction, mi::Size frame_id, mi::Size uvtile_id) const;
+
+    /// Returns the legacy gamma value of the given uv-tile.
+    mi::Float32 get_legacy_gamma(
         DB::Transaction* transaction, mi::Size frame_id, mi::Size uvtile_id) const;
 
     /// Returns the resolved filename of the given uv-tile.
@@ -409,6 +396,10 @@ public:
 
     /// Indicates whether the referenced mipmap represents a cubemap.
     bool get_is_cubemap() const { return m_cached_is_cubemap; }
+
+    /// Indicates whether the data has been regularly loaded (resource mode DEFAULT) or dummy data
+    /// has been used (resource mode NOT_LOADED).
+    bool is_loaded() const { return m_cached_is_loaded; }
 
     /// Indicates whether this image references a valid mipmap.
     ///
@@ -562,10 +553,14 @@ private:
         bool is_uvtile,
         const Frames& frames,
         const Frame_to_id& frame_to_id,
+        MDL::Resource_mode mode,
         const mi::base::Uuid& impl_hash);
 
     /// Set up all cached values based on the values in \p impl.
     void setup_cached_values( const Image_impl* impl);
+
+    /// Checks whether the image has been loaded and emits a warning if not.
+    void check_is_loaded() const;
 
     /// The file (or MDL file path) that contains the data of this DB element.
     ///
@@ -601,6 +596,7 @@ private:
     // Non-filename related properties from the implementation class (cached here for efficiency).
     //@{
 
+    bool m_cached_is_loaded;
     bool m_cached_is_valid;
     bool m_cached_is_animated;
     bool m_cached_is_uvtile;
@@ -639,7 +635,11 @@ public:
     ///
     /// \p frames must not be empty. The \c m_mipmap handles in \p frames must be valid.
     Image_impl(
-        bool is_animated, bool is_uvtile, const Frames& frames, const Frame_to_id& frame_to_id);
+        bool is_loaded,
+        bool is_animated,
+        bool is_uvtile,
+        const Frames& frames,
+        const Frame_to_id& frame_to_id);
 
     /// Copy constructor.
     ///
@@ -665,6 +665,10 @@ public:
 
     /// Indicates whether the referenced mipmap represents a cubemap.
     bool get_is_cubemap() const { return m_is_cubemap; }
+
+    /// Indicates whether the data has been regularly loaded (resource mode DEFAULT) or dummy data
+    /// has been used (resource mode NOT_LOADED).
+    bool is_loaded() const { return m_is_loaded; }
 
     /// Indicates whether this image references a valid mipmap.
     ///
@@ -768,6 +772,10 @@ public:
 
 private:
     // All members below are essentially const, but cannot be declared as such due to deserialize().
+
+    /// Indicates whether the data has been regularly loaded (resource mode DEFAULT) or dummy data
+    /// has been used (resource mode NOT_LOADED).
+    bool m_is_loaded = true;
 
     /// Indicates whether the image is valid (not default- or copy-constructed, nor deserialized
     /// from such a state).

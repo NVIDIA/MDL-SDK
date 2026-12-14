@@ -1,9 +1,9 @@
 /*
   zip_source_function.c -- create zip data source from callback function
-  Copyright (C) 1999-2021 Dieter Baron and Thomas Klausner
+  Copyright (C) 1999-2022 Dieter Baron and Thomas Klausner
 
   This file is part of libzip, a library to manipulate ZIP archives.
-  The authors can be contacted at <libzip@nih.at>
+  The authors can be contacted at <info@libzip.org>
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -37,8 +37,7 @@
 #include "zipint.h"
 
 
-ZIP_EXTERN zip_source_t *
-zip_source_function(zip_t *za, zip_source_callback zcb, void *ud) {
+ZIP_EXTERN zip_source_t *zip_source_function(zip_t *za, zip_source_callback zcb, void *ud) {
     if (za == NULL) {
         return NULL;
     }
@@ -47,12 +46,12 @@ zip_source_function(zip_t *za, zip_source_callback zcb, void *ud) {
 }
 
 
-ZIP_EXTERN zip_source_t *
-zip_source_function_create(zip_source_callback zcb, void *ud, zip_error_t *error) {
+ZIP_EXTERN zip_source_t *zip_source_function_create(zip_source_callback zcb, void *ud, zip_error_t *error) {
     zip_source_t *zs;
 
-    if ((zs = _zip_source_new(error)) == NULL)
+    if ((zs = _zip_source_new(error)) == NULL) {
         return NULL;
+    }
 
     zs->cb.f = zcb;
     zs->ud = ud;
@@ -61,19 +60,18 @@ zip_source_function_create(zip_source_callback zcb, void *ud, zip_error_t *error
     if (zs->supports < 0) {
         zs->supports = ZIP_SOURCE_SUPPORTS_READABLE;
     }
+    zs->supports |= zip_source_make_command_bitmap(ZIP_SOURCE_SUPPORTS, -1);
 
     return zs;
 }
 
 
-ZIP_EXTERN void
-zip_source_keep(zip_source_t *src) {
+ZIP_EXTERN void zip_source_keep(zip_source_t *src) {
     src->refcount++;
 }
 
 
-zip_source_t *
-_zip_source_new(zip_error_t *error) {
+zip_source_t *_zip_source_new(zip_error_t *error) {
     zip_source_t *src;
 
     if ((src = (zip_source_t *)malloc(sizeof(*src))) == NULL) {
@@ -93,6 +91,7 @@ _zip_source_new(zip_error_t *error) {
     src->eof = false;
     src->had_read_error = false;
     src->bytes_read = 0;
+    src->have_next_byte = false;
 
     return src;
 }

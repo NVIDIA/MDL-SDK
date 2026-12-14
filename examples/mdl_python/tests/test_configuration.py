@@ -88,10 +88,19 @@ class MainConfiguration(UnittestBase):
     def test_entity_resolver(self):
         cfg: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
 
+        builtin_er: pymdlsdk.IMdl_entity_resolver = cfg.get_builtin_entity_resolver()
+        self.assertIsValidInterface(builtin_er)
+
         er: pymdlsdk.IMdl_entity_resolver = cfg.get_entity_resolver()
         self.assertIsValidInterface(er)
-        cfg.set_entity_resolver(None)  # not possible to set a custom entity resolver implemented in python yet
-                                       # setting uninstalls a potentially set ER 
+
+        cfg.set_entity_resolver(builtin_er)
+        er = cfg.get_entity_resolver()
+        self.assertIsValidInterface(er)
+
+        cfg.set_entity_resolver(None)
+        er = cfg.get_entity_resolver()
+        self.assertIsValidInterface(er)
     
 
     def test_context_options(self):

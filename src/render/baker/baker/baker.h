@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /// \file
@@ -48,6 +24,10 @@
 // the baker sources.
 #ifdef MDL_ENABLE_GPU_BAKER
 #define ENABLE_GPU_BAKING_OSS
+#endif
+
+#ifdef ENABLE_GPU_BAKING_OSS
+#include <base/lib/nvcuda/nvcuda.h>
 #endif
 
 
@@ -146,12 +126,15 @@ public:
 
 
 #ifdef ENABLE_GPU_BAKING_OSS
+    /// Loads the CUDA driver on first use. Returns nullptr on failure.
+    const nvcuda::Driver_functions* get_cuda_driver_oss() const;
+
     /// Returns a per-device CUDA context for the open-source-release baker.
     /// Lazily creates and caches the context. Returns nullptr if libcuda is
     /// not loadable, the device id is invalid, or context creation fails.
     CUcontext get_dev_context_oss(int gpu_dev_id) const;
 
-    /// Returns true if the CUDA driver and runtime libraries are loadable
+    /// Returns true if the CUDA driver is available
     /// and the given device id has a supported compute capability.
     /// \param sm  on success, set to (major*10 + minor).
     bool ensure_cuda_loaded_oss(int gpu_dev_id, unsigned& sm) const;
@@ -250,6 +233,8 @@ private:
 
 
 #ifdef ENABLE_GPU_BAKING_OSS
+    mutable nvcuda::Driver_functions m_nvcuda_oss;
+    mutable bool m_cuda_load_attempted_oss = false;
     mutable mi::base::Lock m_dev_ctx_cache_oss_lock;
     mutable std::map<int, CUcontext> m_dev_ctx_cache_oss;
 #endif

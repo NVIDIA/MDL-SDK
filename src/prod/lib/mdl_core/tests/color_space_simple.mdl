@@ -1,0 +1,7 @@
+mdl 1.12;
+
+import ::color_space::*;
+
+export const color_space::color_space test_color_space = color_space::cs_lin_rec709;
+
+export material simple_material() = material();

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -56,8 +32,9 @@ static bool need_type_import(IType const *t)
         IType_enum::Predefined_id id = te->get_predefined_id();
         return id == IType_enum::EID_USER || id == IType_enum::EID_TEX_GAMMA_MODE;
     } else if (IType_struct const *ts = as<IType_struct>(t)) {
-        // import all user defined structs
-        return ts->get_predefined_id() == IType_struct::SID_USER;
+        // import all user defined structs and the stdlib-owned color_space struct
+        IType_struct::Predefined_id id = ts->get_predefined_id();
+        return id == IType_struct::SID_USER || id == IType_struct::SID_COLOR_SPACE;
     }
     return false;
 }
@@ -76,411 +53,6 @@ static Definition const *get_type_definition(
     MDL_ASSERT(tp_scope != NULL);
     Definition const *type_def = tp_scope->get_owner_definition();
     return type_def;
-}
-
-// Compute the parameter transforms needed when a call (represented by a definition)
-// will be promoted from one MDL version to a target version.
-Promotion_semantic Module_inliner::get_promotion_rules(
-    IMDL::MDL_version   dst_version,
-    IMDL::MDL_version   src_version,
-    IDefinition const   *def,
-    Param_transform_vec &xforms)
-{
-    IDefinition::Semantics sema = def != NULL ? def->get_semantics() : IDefinition::DS_UNKNOWN;
-    Promotion_semantic semantic = PS_NONE;
-
-    if (src_version < dst_version) {
-        // the symbol was removed BEFORE the module version, we need promotion
-        // which might change the name
-        if (src_version == IMDL::MDL_VERSION_1_0) {
-            switch (sema) {
-            case Definition::DS_INTRINSIC_DF_SPOT_EDF:
-                // insert float spread = math::PI
-                xforms.push_back(Param_transform(1, PA_INS_SPREAD));
-                break;
-            case Definition::DS_INTRINSIC_DF_MEASURED_EDF:
-                if (dst_version >= IMDL::MDL_VERSION_1_1) {
-                    // insert float multiplier = 1.0
-                    xforms.push_back(Param_transform(1, PA_INS_MULTIPLIER));
-                }
-                if (dst_version >= IMDL::MDL_VERSION_1_2) {
-                    // insert float3 tangent_u = state::texture_tangent_u(0)
-                    xforms.push_back(Param_transform(4, PA_INS_TANGENT_U));
-                }
-                break;
-            case Definition::DS_ELEM_CONSTRUCTOR:
-                {
-                    IType_function const *f_tp   = cast<IType_function>(def->get_type());
-                    IType const          *ret_tp = f_tp->get_return_type();
-
-                    if (is_material_emission_type(ret_tp)) {
-                        // insert intensity_mode mode = intensity_radiant_exitance
-                        xforms.push_back(Param_transform(2, PA_INS_INTENSITY_MODE));
-                    }
-                }
-                break;
-            default:
-                break;
-            }
-        } else if (src_version == IMDL::MDL_VERSION_1_1) {
-            switch (sema) {
-            case Definition::DS_INTRINSIC_DF_MEASURED_EDF:
-                // insert float3 tangent_u = state::texture_tangent_u(0)
-                xforms.push_back(Param_transform(4, PA_INS_TANGENT_U));
-                break;
-            default:
-                break;
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_3 && src_version < IMDL::MDL_VERSION_1_3) {
-            switch (sema) {
-            case Definition::DS_INTRINSIC_STATE_ROUNDED_CORNER_NORMAL:
-                // insert float roundness = 1.0
-                xforms.push_back(Param_transform(2, PS_INS_ROUNDNESS));
-                break;
-            default:
-                break;
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_4 && src_version < IMDL::MDL_VERSION_1_4) {
-            switch (sema) {
-            case Definition::DS_INTRINSIC_DF_FRESNEL_LAYER:
-                // wrap argument a by color(a)
-                xforms.push_back(Param_transform(1, PA_WRP_COLOR_CONSTR));
-                // call color_fresnel_layer() instead of fresnel_layer()
-                semantic = PS_UPD_TO_COLOR_FRESNEL_LAYER;
-                break;
-            case Definition::DS_INTRINSIC_TEX_WIDTH:
-            case Definition::DS_INTRINSIC_TEX_HEIGHT:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-
-                    ISymbol const *dummy;
-                    IType   const *p_type;
-                    func_type->get_parameter(0, p_type, dummy);
-
-                    if (is_tex_2d(p_type)) {
-                        // insert int2 uv_tile = int2(0,0)
-                        xforms.push_back(Param_transform(1, PA_INS_UV_TILE));
-                    }
-                }
-                break;
-            case Definition::DS_INTRINSIC_TEX_TEXEL_COLOR:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT2:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT3:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT4:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-
-                    ISymbol const *dummy;
-                    IType   const *p_type;
-                    func_type->get_parameter(0, p_type, dummy);
-
-                    if (is_tex_2d(p_type)) {
-                        // insert int2 uv_tile = int2(0,0)
-                        xforms.push_back(Param_transform(2, PA_INS_UV_TILE));
-                    }
-                }
-                break;
-            default:
-                break;
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_5 && src_version < IMDL::MDL_VERSION_1_5) {
-            if (sema == IDefinition::DS_ELEM_CONSTRUCTOR) {
-                IType_function const *func_type = cast<IType_function>(def->get_type());
-                IType const          *t         = func_type->get_return_type();
-                if (is_material_type(t)) {
-                    // insert hair_bsdf hair = hair_bsdf()
-                    xforms.push_back(Param_transform(6, PA_INS_HAIR));
-                }
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_6 && src_version < IMDL::MDL_VERSION_1_6) {
-            if (sema == IDefinition::DS_INTRINSIC_DF_SIMPLE_GLOSSY_BSDF ||
-                sema == IDefinition::DS_INTRINSIC_DF_BACKSCATTERING_GLOSSY_REFLECTION_BSDF ||
-                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_SMITH_BSDF ||
-                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_GGX_SMITH_BSDF ||
-                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_VCAVITIES_BSDF ||
-                sema == IDefinition::DS_INTRINSIC_DF_MICROFACET_GGX_VCAVITIES_BSDF ||
-                sema == IDefinition::DS_INTRINSIC_DF_WARD_GEISLER_MORODER_BSDF)
-            {
-                // insert color multiscatter_tint = color(0.0)
-                xforms.push_back(Param_transform(3, PA_INS_MULTISCATTER_TINT));
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_7 && src_version < IMDL::MDL_VERSION_1_7) {
-            switch (sema) {
-            case IDefinition::DS_ELEM_CONSTRUCTOR:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-                    IType const          *t         = func_type->get_return_type();
-                    if (is_material_volume_type(t)) {
-                        // insert color emission_intensity = color(0.0)
-                        xforms.push_back(Param_transform(3, PA_INS_EMISSION_INTENSITY));
-                    }
-                }
-                break;
-            case IDefinition::DS_TEXTURE_CONSTRUCTOR:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-
-                    ISymbol const *dummy;
-                    IType   const *p_type;
-                    func_type->get_parameter(0, p_type, dummy);
-
-                    if (is_tex_2d(p_type) || is_tex_3d(p_type)) {
-                        // insert string selector = ""
-                        xforms.push_back(Param_transform(2, PA_INS_SELECTOR));
-                    }
-                }
-                break;
-            case IDefinition::DS_INTRINSIC_DF_SHEEN_BSDF:
-                // insert bsdf multiscatter = diffuse_reflection_bsdf()
-                xforms.push_back(Param_transform(3, PA_INS_MULTISCATTER));
-                break;
-            case Definition::DS_INTRINSIC_TEX_WIDTH:
-            case Definition::DS_INTRINSIC_TEX_HEIGHT:
-            case Definition::DS_INTRINSIC_TEX_DEPTH:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-
-                    ISymbol const *dummy;
-                    IType   const *p_type;
-                    func_type->get_parameter(0, p_type, dummy);
-
-                    if (is_tex_2d(p_type)) {
-                        // insert float frame = 0.0
-                        xforms.push_back(Param_transform(2, PA_INS_FRAME));
-                    } else if (is_tex_3d(p_type)) {
-                        // insert float frame = 0.0
-                        xforms.push_back(Param_transform(1, PA_INS_FRAME));
-                    }
-                }
-                break;
-            case Definition::DS_INTRINSIC_TEX_LOOKUP_COLOR:
-            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT:
-            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT2:
-            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT3:
-            case Definition::DS_INTRINSIC_TEX_LOOKUP_FLOAT4:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-
-                    ISymbol const *dummy;
-                    IType   const *p_type;
-                    func_type->get_parameter(0, p_type, dummy);
-
-                    if (is_tex_2d(p_type)) {
-                        // insert float frame = 0.0
-                        xforms.push_back(Param_transform(6, PA_INS_FRAME));
-                    } else if (is_tex_3d(p_type)) {
-                        // insert float frame = 0.0
-                        xforms.push_back(Param_transform(8, PA_INS_FRAME));
-                    }
-                }
-                break;
-            case Definition::DS_INTRINSIC_TEX_TEXEL_COLOR:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT2:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT3:
-            case Definition::DS_INTRINSIC_TEX_TEXEL_FLOAT4:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-
-                    ISymbol const *dummy;
-                    IType   const *p_type;
-                    func_type->get_parameter(0, p_type, dummy);
-
-                    if (is_tex_2d(p_type)) {
-                        // insert float frame = 0.0
-                        xforms.push_back(Param_transform(3, PA_INS_FRAME));
-                    } else if (is_tex_3d(p_type)) {
-                        // insert float frame = 0.0
-                        xforms.push_back(Param_transform(2, PA_INS_FRAME));
-                    }
-                }
-                break;
-            default:
-                break;
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_8 && src_version < IMDL::MDL_VERSION_1_8) {
-            switch (sema) {
-            case Definition::DS_IN_GROUP_ANNOTATION:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-                    size_t n_params = func_type->get_parameter_count();
-                    // insert bool collapsed = false
-                    xforms.push_back(Param_transform(n_params, PA_INS_COLLAPSED));
-                }
-                break;
-            default:
-                break;
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_10 && src_version < IMDL::MDL_VERSION_1_10) {
-            switch (sema) {
-            case Definition::DS_INTRINSIC_DF_DIFFUSE_REFLECTION_BSDF:
-                // insert color multiscatter_tint = color(0.0)
-                xforms.push_back(Param_transform(2, PA_INS_MULTISCATTER_TINT));
-                break;
-            case Definition::DS_INTRINSIC_DF_DIRECTIONAL_FACTOR:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-                    if (is<IType_bsdf>(func_type->get_return_type())) {
-                        // insert color f82_factor = color(1.0)
-                        xforms.push_back(Param_transform(2, PA_INS_F82_FACTOR));
-                    }
-                }
-                break;
-            case Definition::DS_INTRINSIC_DF_COLOR_CUSTOM_CURVE_LAYER:
-                // insert color f82_factor = color(1.0)
-                xforms.push_back(Param_transform(2, PA_INS_F82_FACTOR));
-                break;
-            default:
-                break;
-            }
-        }
-        if (dst_version >= IMDL::MDL_VERSION_1_11 && src_version < IMDL::MDL_VERSION_1_11) {
-            switch (sema) {
-            case Definition::DS_INTRINSIC_DF_SPECULAR_BSDF:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(2, PA_INS_BACKSCATTER));
-                break;
-            case Definition::DS_INTRINSIC_DF_FRESNEL_FACTOR:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(3, PA_INS_BACKSCATTER));
-                break;
-            case Definition::DS_INTRINSIC_DF_DIRECTIONAL_FACTOR:
-                {
-                    IType_function const *func_type = cast<IType_function>(def->get_type());
-                    if (is<IType_bsdf>(func_type->get_return_type())) {
-                        // insert backscatter_modifier backscatter = ..._NONE
-                        xforms.push_back(Param_transform(5, PA_INS_BACKSCATTER));
-                    }
-                }
-                break;
-            case Definition::DS_INTRINSIC_DF_MEASURED_CURVE_FACTOR:
-            case Definition::DS_INTRINSIC_DF_MEASURED_FACTOR:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(2, PA_INS_BACKSCATTER));
-                break;
-            case Definition::DS_INTRINSIC_DF_FRESNEL_LAYER:
-            case Definition::DS_INTRINSIC_DF_COLOR_FRESNEL_LAYER:
-            case Definition::DS_INTRINSIC_DF_MEASURED_CURVE_LAYER:
-            case Definition::DS_INTRINSIC_DF_COLOR_MEASURED_CURVE_LAYER:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(5, PA_INS_BACKSCATTER));
-                break;
-            case Definition::DS_INTRINSIC_DF_CUSTOM_CURVE_LAYER:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(7, PA_INS_BACKSCATTER));
-                break;
-            case Definition::DS_INTRINSIC_DF_COLOR_CUSTOM_CURVE_LAYER:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(8, PA_INS_BACKSCATTER));
-                break;
-            case Definition::DS_INTRINSIC_DF_SIMPLE_GLOSSY_BSDF:
-            case Definition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_SMITH_BSDF:
-            case Definition::DS_INTRINSIC_DF_MICROFACET_GGX_SMITH_BSDF:
-            case Definition::DS_INTRINSIC_DF_MICROFACET_BECKMANN_VCAVITIES_BSDF:
-            case Definition::DS_INTRINSIC_DF_MICROFACET_GGX_VCAVITIES_BSDF:
-                // insert backscatter_modifier backscatter = ..._NONE
-                xforms.push_back(Param_transform(6, PA_INS_BACKSCATTER));
-                break;
-            default:
-                break;
-            }
-        }
-    }
-
-#ifdef ENABLE_ASSERT
-    // Note: Param_transforms must be sorted by ascending index as this property is assumed
-    // in all transformations. Hence, the following assertion must hold.
-    for (size_t i = 1, n = xforms.size(); i < n; ++i) {
-        MDL_ASSERT(xforms[i - 1].get_index() < xforms[i].get_index() &&
-            "xforms must be sorted by ascending index");
-    }
-#endif
-
-    return semantic;
-}
-
-// Promote a call from a MDL version to the target MDL version.
-IExpression_reference const *Module_inliner::promote_call_reference(
-    Module                      &dst_mod,
-    IMDL::MDL_version           src_version,
-    IExpression_reference const *ref,
-    IClone_modifier             *modifier,
-    Param_transform_vec         &xforms,
-    Promotion_semantic          &semantic)
-{
-    IType_name const *tn = ref->get_name();
-    xforms.clear();
-    semantic = PS_NONE;
-    if (tn->is_array() || ref->is_array_constructor()) {
-        return ref;
-    }
-
-    IDefinition const *def = ref->get_definition();
-    // TODO: The call reference expression does not yet have a definition after the expression
-    // has been transformed.
-    MDL_ASSERT(def != NULL);
-
-    IMDL::MDL_version dst_version = dst_mod.get_mdl_version();
-
-    semantic = get_promotion_rules(dst_version, src_version, def, xforms);
-
-    if (xforms.empty() && semantic == PS_NONE) {
-        return ref;
-    }
-
-    IQualified_name const *qn          = tn->get_qualified_name();
-    int                   n_components = qn->get_component_count();
-    ISimple_name const    *sn          = qn->get_component(n_components - 1);
-    ISymbol const         *sym         = sn->get_symbol();
-    char const            *name        = sym->get_name();
-
-    if (semantic == PS_UPD_TO_COLOR_FRESNEL_LAYER) {
-        name = "color_fresnel_layer";
-    }
-
-    Name_factory *name_fact = dst_mod.get_name_factory();
-
-    sym = name_fact->create_symbol(name);
-
-    IQualified_name *n_qn = name_fact->create_qualified_name();
-
-    for (int i = 0; i < n_components - 1; ++i) {
-        n_qn->add_component(dst_mod.clone_name(qn->get_component(i)));
-    }
-
-    sn = name_fact->create_simple_name(sym);
-    n_qn->add_component(sn);
-
-    if (qn->is_absolute()) {
-        n_qn->set_absolute();
-    }
-    n_qn->set_definition(qn->get_definition());
-
-    IType_name *n_tn = name_fact->create_type_name(n_qn);
-
-    if (tn->is_absolute()) {
-        n_tn->set_absolute();
-    }
-    if (IExpression const *array_size = tn->get_array_size()) {
-        n_tn->set_array_size(dst_mod.clone_expr(array_size, modifier));
-    }
-    if (tn->is_incomplete_array()) {
-        n_tn->set_incomplete_array();
-    }
-    n_tn->set_qualifier(tn->get_qualifier());
-    if (ISimple_name const *size_name = tn->get_size_name()) {
-        n_tn->set_size_name(size_name);
-    }
-    n_tn->set_type(tn->get_type());
-    return dst_mod.get_expression_factory()->create_reference(n_tn);
 }
 
 // Constructor
@@ -662,6 +234,7 @@ IExpression *Module_inliner::post_visit(IExpression_reference *expr)
 IExpression *Module_inliner::post_visit(IExpression_literal *expr)
 {
     do_type(expr->get_type());
+    register_color_space_origin_import(expr->get_value());
     return expr;
 }
 
@@ -948,7 +521,7 @@ IExpression *Module_inliner::clone_expr_call(IExpression_call const *c_expr)
     if (IExpression_reference const *ref = as<IExpression_reference>(c_expr->get_reference())) {
         IMDL::MDL_version src_version = m_module->get_mdl_version();
 
-        ref = promote_call_reference(
+        ref = mi::mdl::promote_call_reference(
             *m_target_module, src_version, ref, this, xforms, semantic);
 
         IExpression const *new_ref;
@@ -1779,13 +1352,59 @@ void Module_inliner::register_child_types(
     }
 }
 
+// Registers the origin of named color space values used by a value.
+void Module_inliner::register_color_space_origin_import(IValue const *value)
+{
+    IValue_struct const *color_space = NULL;
+    if (IValue_texture const *texture = as<IValue_texture>(value)) {
+        color_space = texture->get_color_space();
+    } else if (IValue_struct const *struct_value = as<IValue_struct>(value)) {
+        if (struct_value->get_type()->get_predefined_id() == IType_struct::SID_COLOR_SPACE) {
+            color_space = struct_value;
+        }
+    }
+
+    if (color_space != NULL) {
+        char const *origin = color_space->get_origin_identifier();
+        if (origin == NULL || origin[0] != ':' || origin[1] != ':') {
+            return;
+        }
+
+        char const *separator = strstr(origin + 2, "::");
+        char const *last_separator = separator;
+        while (separator != NULL) {
+            last_separator = separator;
+            separator = strstr(separator + 2, "::");
+        }
+        if (last_separator == NULL || last_separator[2] == '\0') {
+            return;
+        }
+
+        string module_name(origin, last_separator, m_alloc);
+        if (strcmp(module_name.c_str(), m_target_module->get_name()) != 0) {
+            register_import(module_name.c_str(), last_separator + 2);
+        }
+        return;
+    }
+
+    if (IValue_compound const *compound = as<IValue_compound>(value)) {
+        for (size_t i = 0, n = compound->get_component_count(); i < n; ++i) {
+            register_color_space_origin_import(compound->get_value(i));
+        }
+    }
+}
+
 // Handles a type.
 void Module_inliner::do_type(IType const *t)
 {
     if (t != NULL) {
         t = t->skip_type_alias();
         if (is<IType_texture>(t)) {
-            register_import("::tex", "gamma_mode");
+            if (m_module->get_mdl_version() >= IMDL::MDL_VERSION_1_12) {
+                register_import("::color_space", "color_space");
+            } else {
+                register_import("::tex", "gamma_mode");
+            }
             return;
         }
 

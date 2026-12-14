@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Module-internal utilities related to MDL scene elements.
@@ -34,6 +10,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -49,6 +26,7 @@
 
 #include <base/data/db/i_db_tag.h>
 #include <base/lib/unordered_dense/unordered_dense.h>
+#include <io/scene/texture/i_texture_color_space.h>
 #include <mdl/compiler/compilercore/compilercore_visitor.h>
 
 #include "i_mdl_elements_expression.h"
@@ -57,14 +35,15 @@
 #include "i_mdl_elements_value.h"
 
 namespace mi {
-namespace neuraylib { class IReader; }
+namespace neuraylib { class IColor_space; class IReader; }
 namespace base      { struct Uuid; }
-namespace mdl       { class IMDL; class IMDL_resource_reader; }
+namespace mdl       { class IMDL; class IMDL_resource_reader; class Memory_arena; }
 }
 
 namespace MI {
 
 namespace DB { class Transaction; class Tag; }
+namespace TEXTURE { struct Color_space; }
 
 namespace MDL {
 
@@ -216,8 +195,8 @@ std::string strip_mdl_or_mdle_prefix( const std::string& name);
 /// Indicates whether the MDL file path is absolute (starts with "/").
 bool is_absolute_mdl_file_path( const std::string& name);
 
-/// Returns true if the given file name ends with ".mdl".
-bool has_mdl_suffix(const std::string& filename);
+/// Returns \c true if the given file name ends with ".mdl".
+bool has_mdl_suffix( const std::string& filename);
 
 /// Removes the trailing ".mdl" suffix.
 std::string strip_dot_mdl_suffix(  const std::string& filename);
@@ -287,18 +266,45 @@ mi::neuraylib::Material_opacity core_opacity_to_ext_opacity(
 mi::mdl::IMaterial_instance::Slot ext_slot_to_core_slot(
     mi::neuraylib::Material_slot slot);
 
-/// Converts a resource table kind to a gamma value.
-///
-/// Returns 0.0 for light profiles and BSDF measurements. Asserts for invalid resource kinds and
-/// BSDF data texture kinds.
-mi::Float32 convert_rtt_kind_to_gamma( mi::mdl::Resource_tag_tuple::Kind kind);
+/// Converts mi::mdl::Resource_texture_color_space to TEXTURE::Color_space.
+TEXTURE::Color_space convert_color_space(
+    const mi::mdl::Resource_texture_color_space& color_space);
 
-/// Converts a texture resource table kind to a texture shape.
+/// Converts mi::mdl::IValue_struct to TEXTURE::Color_space.
 ///
-/// Returns #IType_texture::TS_2D for regular texture kinds (not enough information in the
-/// Resource_tag_tuple kind, see MDL-1503) and IType_texture::TS_BSDF_DATA for BSDF data texture
-/// kinds. Asserts for non-texture kinds.
-IType_texture::Shape convert_rtt_kind_to_texture_shape( mi::mdl::Resource_tag_tuple::Kind kind);
+/// Returns no value if \p color_space is \c nullptr or invalid.
+std::optional<TEXTURE::Color_space> convert_color_space(
+    const mi::mdl::IValue_struct* color_space);
+
+/// Converts TEXTURE::Color_space to mi::mdl::Resource_texture_color_space.
+mi::mdl::Resource_texture_color_space convert_color_space(
+    mi::mdl::Memory_arena& arena, const TEXTURE::Color_space& color_space);
+
+/// Creates a transient resource color-space snapshot for the given resource kind.
+///
+/// Returns the canonical data color space unless \p kind is \c RK_TEXTURE.
+/// The origin identifier borrows from \p color_space and must not be stored by the callee.
+mi::mdl::Resource_texture_color_space convert_color_space_for_lookup(
+    mi::mdl::Resource_tag_tuple::Kind kind, const TEXTURE::Color_space& color_space);
+
+/// Converts IValue_struct into TEXTURE::Color_space.
+///
+/// Returns no value if \p color_space is \c nullptr or malformed.
+std::optional<TEXTURE::Color_space> convert_color_space( const IValue_struct* color_space);
+
+/// Converts TEXTURE::Color_space into IValue_struct.
+///
+IValue_struct* convert_color_space(
+    const IValue_factory* value_factory, const TEXTURE::Color_space& color_space);
+
+/// Converts a resource tag tuple to a resource value using the given resource mode.
+///
+/// Expects a texture, light profile, or BSDF measurement with matching core and internal kinds.
+const IValue_resource* resource_tag_tuple_to_value(
+    IType_factory* tf,
+    IValue_factory* vf,
+    const Resource_tag_tuple& rtt,
+    Resource_mode mode);
 
 // ********** Conversion from mi::mdl to MI::MDL ***************************************************
 
@@ -390,7 +396,7 @@ public:
     /// \param create_direct_calls    \c true creates EK_DIRECT_CALLs, \c false creates EK_CALLs
     /// \param module_mdl_name        The MDL module name. Optional, used for localization only.
     /// \param prototype_tag          The prototype tag. Optional, used for localization only.
-    /// \param resolve_resources      \c true, if resources are supposed to be loaded into the DB
+    /// \param mode                   The resource mode to be used.
     /// \param user_modules_seen      If non - \c nullptr, visited user module tags and identifiers
     ///                               are put here.
     Mdl_dag_converter(
@@ -402,7 +408,7 @@ public:
         bool create_direct_calls,
         const char* module_mdl_name,
         DB::Tag prototype_tag,
-        bool resolve_resources,
+        Resource_mode mode,
         std::set<Mdl_tag_ident>* user_modules_seen);
 
     /// Converts mi::mdl::IType to MI::MDL::IType.
@@ -509,7 +515,8 @@ private:
     /// The prototype of the converted definition. Optional, used for localization only.
     DB::Tag m_loc_prototype_tag;
 
-    bool m_resolve_resources;
+    /// The resource mode to be used.
+    Resource_mode m_mode;
 
     /// The referenced user modules.
     mutable std::set<Mdl_tag_ident>* m_user_modules_seen;
@@ -654,21 +661,21 @@ mi::Uint32 get_hash( const char* mdl_file_path, const DB::Tag_version& tv);
 
 /// Returns a hash value for resource (textures).
 ///
-/// Uses the MDL file path and gamma value if the MDL file path is not empty, and the two tag
-/// versions otherwise.
+/// Uses the MDL file path and color space if the MDL file path is not empty, and the color space
+/// and two tag versions otherwise.
 mi::Uint32 get_hash(
     const std::string& mdl_file_path,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const DB::Tag_version& tv1,
     const DB::Tag_version& tv2);
 
 /// Returns a hash value for resource (textures).
 ///
-/// Uses the MDL file path and gamma value if the MDL file path is not empty, and the two tag
-/// versions otherwise.
+/// Uses the MDL file path and color space if the MDL file path is not empty, and the color space
+/// and two tag versions otherwise.
 mi::Uint32 get_hash(
     const char* mdl_file_path,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const DB::Tag_version& tv1,
     const DB::Tag_version& tv2);
 
@@ -855,8 +862,8 @@ private:
     const char* m_module_mdl_name;
     Execution_context* m_context;
 
-    /// Value of context option MDL_CTX_OPTION_RESOLVE_RESOURCES.
-    bool m_resolve_resources;
+    /// Value of context options MDL_CTX_OPTION_LOAD_RESOURCES and MDL_CTX_OPTION_RESOLVE_RESOURCES.
+    Resource_mode m_mode;
 
     /// Keep track of visited definitions to avoid retraversal.
     using Definition_set = std::set<const mi::mdl::IDefinition*>;
@@ -948,7 +955,7 @@ public:
     void collect_imports( const mi::mdl::IExpression* expr);
 
     /// Collects all imports required by a type name.
-    void collect_imports(const mi::mdl::IType_name* tn);
+    void collect_imports( const mi::mdl::IType_name* tn);
 
     /// Collects all imports required by an annotation block.
     void collect_imports( const mi::mdl::IAnnotation_block* annotation_block);
@@ -982,7 +989,7 @@ private:
 
 // ********** Misc *********************************************************************************
 
-/// Converts a hash from the MDL API representation to the base API representation.
+/// Converts a hash from the MDL Core API representation to the base API representation.
 mi::base::Uuid convert_hash( const mi::mdl::DAG_hash& hash);
 
 /// Returns the hash value of the resource reader (or {0,0,0,0} if not available).

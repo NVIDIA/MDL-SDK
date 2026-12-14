@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Expressions of the MDL type system
@@ -55,7 +31,7 @@ class IExpression : public
     mi::base::Interface_declare<0xdb6bbe22,0xc36b,0x4786,0x9f,0x6e,0xda,0x45,0x12,0x0f,0x0c,0x31>
 {
 public:
-    enum Kind {
+    enum Kind : mi::Uint32 {
         EK_CONSTANT,
         EK_CALL,
         EK_PARAMETER,
@@ -78,8 +54,6 @@ public:
 
     virtual mi::Size get_memory_consumption() const = 0;
 };
-
-mi_static_assert( sizeof( IExpression::Kind) == sizeof( mi::Uint32));
 
 class IExpression_constant : public
     mi::base::Interface_declare<0x7befdc92,0x0be6,0x4cf6,0xbf,0x7f,0xf1,0x75,0xe1,0xbb,0x5f,0xbd,
@@ -560,8 +534,8 @@ inline bool has_dynamic_memory_consumption( const IAnnotation*) { return true; }
 inline size_t dynamic_memory_consumption( const IAnnotation* a)
 { return a->get_memory_consumption(); }
 
-inline bool has_dynamic_memory_consumption(const IAnnotation_definition*) { return true; }
-inline size_t dynamic_memory_consumption(const IAnnotation_definition* a)
+inline bool has_dynamic_memory_consumption( const IAnnotation_definition*) { return true; }
+inline size_t dynamic_memory_consumption( const IAnnotation_definition* a)
 {
     return a->get_memory_consumption();
 }
@@ -574,8 +548,8 @@ inline bool has_dynamic_memory_consumption( const IAnnotation_list*) { return tr
 inline size_t dynamic_memory_consumption( const IAnnotation_list* l)
 { return l->get_memory_consumption(); }
 
-inline bool has_dynamic_memory_consumption(const IAnnotation_definition_list*) { return true; }
-inline size_t dynamic_memory_consumption(const IAnnotation_definition_list* l)
+inline bool has_dynamic_memory_consumption (const IAnnotation_definition_list*) { return true; }
+inline size_t dynamic_memory_consumption( const IAnnotation_definition_list* l)
 {
     return l->get_memory_consumption();
 }

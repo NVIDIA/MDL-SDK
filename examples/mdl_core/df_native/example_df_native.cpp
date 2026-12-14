@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/df_native/example_df_native.cpp
@@ -556,27 +532,31 @@ mi::mdl::tct_float3& operator*=(mi::mdl::tct_float3& a, const mi::mdl::tct_float
 struct Options
 {
     // Print command line usage to console and terminate the application.
-    void usage(char const* prog_name)
+    void usage(char const* prog_name, int exit_code = EXIT_FAILURE)
     {
         std::cout
             << "Usage: " << prog_name << " [options] [<material_name>]\n"
             << "Options:\n"
             << "  -h|--help                  print this text and exit\n"
-            << "  -v|--version               print the MDL SDK version string and exit\n"
-            << "  --res <x> <y>              resolution (default: 700x520)\n"
+            << "  --res <x> <y>              resolution (default: 1024x1024)\n"
             << "  --hdr <filename>           environment map\n"
             << "                             (default: nvidia/sdk_examples/resources/environment.hdr)\n"
+            << "  --hdr_scale <scale>        environment intensity scale (default: 1.0)\n"
+            << "  -f <fov>                   camera field of view in degrees (default: 86.0)\n"
+            << "  --pos <x> <y> <z>          camera position (default: 0 0 3)\n"
+            << "  -l <x> <y> <z> <r> <g> <b> omnidirectional light position and intensity\n"
+            << "                             (default: 10 5 0, 1.0 0.902 0.502)\n"
             << "  --nocc                     don't use class compilation\n"
             << "  --allowed_scatter_mode <m> limits the allowed scatter mode to \"none\", \"reflect\", "
             << "\"transmit\" or \"reflect_and_transmit\" (default: restriction disabled)\n"
             << "  -d                         enable use of derivatives\n"
             << "  --no_window                don't open interactive display\n"
-            << "  --spp                      samples per pixel (default: 100) for output image\n"
+            << "  --spp <count>              samples per pixel (default: 100) for output image\n"
             << "                             when --no_window is used\n"
             << "  -o <outputfile>            image file to write result to\n"
-            << "                             (default: example_native.png)\n"
+            << "                             (default: example_df_native.png)\n"
             << "  -p|--mdl_path <path>       mdl search path, can occur multiple times\n"
-            << "  --max_path_length <num>    maximum path length (default: 6, clamped to 2..100)\n"
+            << "  --max_path_length <num>    maximum path length (default: 6, range: 2..100)\n"
             << "  --single_threaded          render on one thread only"
             << "\n"
             << "Viewport controls:\n"
@@ -586,7 +566,7 @@ struct Options
             << "  ENTER               Screenshot\n"
             << std::endl;
 
-        exit(EXIT_FAILURE);
+        exit(exit_code);
     }
 
     // Parse command line options
@@ -597,13 +577,15 @@ struct Options
             char const* opt = argv[i];
             if (opt[0] == '-')
             {
-                if (strcmp(opt, "--no_window") == 0)
+                if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0)
+                    usage(argv[0], EXIT_SUCCESS);
+                else if (strcmp(opt, "--no_window") == 0)
                 {
                     no_gui = true;
                 }
                 else if (strcmp(opt, "--spp") == 0 && i < argc - 1)
                 {
-                    iterations = std::max(atoi(argv[++i]), 1);
+                    iterations = parse_number<int>(argv[++i], "--spp", 1);
                 }
                 else if (strcmp(opt, "-o") == 0 && i < argc - 1)
                 {
@@ -611,12 +593,12 @@ struct Options
                 }
                 else if (strcmp(opt, "--res") == 0 && i < argc - 2)
                 {
-                    res_x = std::max(atoi(argv[++i]), 1);
-                    res_y = std::max(atoi(argv[++i]), 1);
+                    res_x = parse_number<int>(argv[++i], "--res", 1);
+                    res_y = parse_number<int>(argv[++i], "--res", 1);
                 }
                 else if (strcmp(opt, "--max_path_length") == 0 && i < argc - 1)
                 {
-                    max_ray_length = std::min(std::max(atoi(argv[++i]), 2), 100);
+                    max_ray_length = parse_number<int>(argv[++i], "--max_path_length", 2, 100);
                 }
                 else if (strcmp(opt, "--hdr") == 0 && i < argc - 1)
                 {
@@ -624,26 +606,27 @@ struct Options
                 }
                 else if (strcmp(opt, "--hdr_scale") == 0 && i < argc - 1)
                 {
-                    env_scale = static_cast<float>(atof(argv[++i]));
+                    env_scale = parse_number<float>(argv[++i], "--hdr_scale", 0.0f);
                 }
                 else if (strcmp(opt, "-f") == 0 && i < argc - 1)
                 {
-                    cam_fov = static_cast<float>(atof(argv[++i]));
+                    cam_fov = parse_number<float>(
+                        argv[++i], "-f", (std::numeric_limits<float>::min)(), std::nextafter(180.0f, 0.0f));
                 }
                 else if (strcmp(opt, "--pos") == 0 && i < argc - 3)
                 {
-                    cam_pos.x = static_cast<float>(atof(argv[++i]));
-                    cam_pos.y = static_cast<float>(atof(argv[++i]));
-                    cam_pos.z = static_cast<float>(atof(argv[++i]));
+                    cam_pos.x = parse_number<float>(argv[++i], "--pos");
+                    cam_pos.y = parse_number<float>(argv[++i], "--pos");
+                    cam_pos.z = parse_number<float>(argv[++i], "--pos");
                 }
                 else if (strcmp(opt, "-l") == 0 && i < argc - 6)
                 {
-                    light_pos.x = static_cast<float>(atof(argv[++i]));
-                    light_pos.y = static_cast<float>(atof(argv[++i]));
-                    light_pos.z = static_cast<float>(atof(argv[++i]));
-                    light_intensity.x = static_cast<float>(atof(argv[++i]));
-                    light_intensity.y = static_cast<float>(atof(argv[++i]));
-                    light_intensity.z = static_cast<float>(atof(argv[++i]));
+                    light_pos.x = parse_number<float>(argv[++i], "-l");
+                    light_pos.y = parse_number<float>(argv[++i], "-l");
+                    light_pos.z = parse_number<float>(argv[++i], "-l");
+                    light_intensity.x = parse_number<float>(argv[++i], "-l", 0.0f);
+                    light_intensity.y = parse_number<float>(argv[++i], "-l", 0.0f);
+                    light_intensity.z = parse_number<float>(argv[++i], "-l", 0.0f);
                 }
                 else if (strcmp(opt, "--nocc") == 0)
                 {
@@ -691,8 +674,7 @@ struct Options
                 }
                 else
                 {
-                    if (strcmp(opt, "-h") != 0 && strcmp(opt, "--help") != 0)
-                        std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
+                    std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
                     usage(argv[0]);
                 }
             }
@@ -2159,7 +2141,12 @@ int MAIN_UTF8(int argc, char* argv[])
         // Get texture image data
         else
         {
-            textures.emplace_back(tex->get_image(), tex->get_gamma_mode());
+            textures.emplace_back(tex->get_image(), tex->get_color_space());
+            if (!textures.back().is_valid()) {
+                std::cerr << "Failed to load or convert texture \"" << tex->get_url()
+                          << "\"." << std::endl;
+                exit(EXIT_FAILURE);
+            }
         }
     }
 
@@ -2385,8 +2372,8 @@ int MAIN_UTF8(int argc, char* argv[])
                     glBindTexture(GL_TEXTURE_2D, display_tex);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, window_width, window_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLvoid*)image_data.get());
                     glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -2398,7 +2385,10 @@ int MAIN_UTF8(int argc, char* argv[])
                     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
                     if (glGetError() != GL_NO_ERROR)
+                    {
+                        std::cout << "Resizing display buffer failed.\n";
                         exit(EXIT_FAILURE);
+                    }
                 }
 
                 frame_nb = 0;

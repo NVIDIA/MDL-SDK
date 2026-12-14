@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2010-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -45,6 +21,7 @@
 #include <mi/neuraylib/ireader.h>
 
 #include <io/scene/scene/i_scene_journal_types.h>
+#include <io/scene/mdl_elements/i_mdl_elements_value.h> // Resource_mode
 #include <io/scene/dbimage/i_dbimage.h>
 #include <io/image/image/i_image.h>
 #include <io/image/image/i_image_mipmap.h>
@@ -250,7 +227,7 @@ public:
                 return nullptr;
 
             SYSTEM::Access_module<IMAGE::Image_module> image_module( false);
-            return image_module->copy_canvas( canvas.get());
+            return image_module->clone_canvas( canvas.get());
         }
 
         mi::Size index = get_global_index( f, i);
@@ -354,8 +331,8 @@ mi::Sint32 Image_impl::reset_reader(
 
     Reader_image_set reader_set( reader_array, image_format, selector);
     mi::base::Uuid impl_hash{0,0,0,0};
-    mi::Sint32 result
-        = get_db_element()->reset_image_set( get_db_transaction(), &reader_set, impl_hash);
+    mi::Sint32 result = get_db_element()->reset_image_set(
+        get_db_transaction(), &reader_set, MDL::DEFAULT, impl_hash);
     if( result == -99)
         result = -10;
 
@@ -373,7 +350,7 @@ bool Image_impl::set_from_canvas( const mi::neuraylib::ICanvas* canvas, const ch
 
     SYSTEM::Access_module<IMAGE::Image_module> image_module( false);
     std::vector<mi::base::Handle<mi::neuraylib::ICanvas> > canvases( 1);
-    canvases[0] = image_module->copy_canvas( canvas);
+    canvases[0] = image_module->clone_canvas( canvas);
     mi::base::Handle<IMAGE::IMipmap> mipmap( image_module->create_mipmap( canvases));
     mi::base::Uuid impl_hash{0,0,0,0};
     get_db_element()->set_mipmap( get_db_transaction(), mipmap.get(), selector, impl_hash);
@@ -422,8 +399,8 @@ bool Image_impl::set_from_canvas( const mi::IArray* canvas_array, const char* se
 
     Canvas_image_set canvas_set( canvas_array, selector);
     mi::base::Uuid impl_hash{0,0,0,0};
-    mi::Sint32 result
-        = get_db_element()->reset_image_set( get_db_transaction(), &canvas_set, impl_hash);
+    mi::Sint32 result = get_db_element()->reset_image_set(
+        get_db_transaction(), &canvas_set, MDL::DEFAULT, impl_hash);
     if( result != 0)
         return false;
 
@@ -454,8 +431,8 @@ bool Image_impl::set_from_canvas( mi::IArray* canvas_array, const char* selector
 
     Canvas_image_set canvas_set( canvas_array, selector);
     mi::base::Uuid impl_hash{0,0,0,0};
-    mi::Sint32 result
-        = get_db_element()->reset_image_set( get_db_transaction(), &canvas_set, impl_hash);
+    mi::Sint32 result = get_db_element()->reset_image_set(
+        get_db_transaction(), &canvas_set, MDL::DEFAULT, impl_hash);
     if( result != 0)
         return false;
 
@@ -514,6 +491,16 @@ void Image_impl::get_uvtile_uv_ranges(
     get_db_element()->get_uvtile_uv_ranges( frame_id, min_u, min_v, max_u, max_v);
 }
 
+const char* Image_impl::get_filename( mi::Size frame_id, mi::Size uvtile_id) const
+{
+    const DBIMAGE::Image *image = get_db_element();
+    const std::string& filename = image->is_file_based()
+        ? image->get_filename( frame_id, uvtile_id)
+        : image->get_resolved_container_membername( frame_id, uvtile_id);
+
+    return filename.empty() ? nullptr : filename.c_str();
+}
+
 const char* Image_impl::get_original_filename() const
 {
     const std::string& filename = get_db_element()->get_original_filename();
@@ -526,16 +513,6 @@ const char* Image_impl::get_selector() const
     return !result.empty() ? m_string_cache.add( result) : nullptr;
 }
 
-const char* Image_impl::get_filename( mi::Size frame_id, mi::Size uvtile_id) const
-{
-    const DBIMAGE::Image *image = get_db_element();
-    const std::string& filename = image->is_file_based()
-        ? image->get_filename( frame_id, uvtile_id)
-        : image->get_resolved_container_membername( frame_id, uvtile_id);
-
-    return filename.empty() ? nullptr : filename.c_str();
-}
-
 const mi::neuraylib::ICanvas* Image_impl::get_canvas(
     mi::Size frame_id, mi::Size uvtile_id, mi::Uint32 level) const
 {
@@ -544,6 +521,12 @@ const mi::neuraylib::ICanvas* Image_impl::get_canvas(
     if( !mipmap)
         return nullptr;
     return mipmap->get_level( level);
+}
+
+mi::Float32 Image_impl::get_legacy_gamma( mi::Size frame_id, mi::Size uvtile_id) const
+{
+    return get_db_element()->get_legacy_gamma(
+        get_db_transaction(), frame_id, uvtile_id);
 }
 
 const char* Image_impl::get_type( mi::Size frame_id, mi::Size uvtile_id) const
@@ -596,6 +579,11 @@ mi::Uint32 Image_impl::resolution_z(
         return ~0;
     mi::base::Handle<const mi::neuraylib::ICanvas> canvas( mipmap->get_level( level));
     return canvas->get_layers_size();
+}
+
+bool Image_impl::is_loaded() const
+{
+    return get_db_element()->is_loaded();
 }
 
 } // namespace NEURAY

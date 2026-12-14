@@ -1,0 +1,64 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Unused_vars topdown {
+      // c is unused
+      diffuse_reflection_bsdf(_, c) --> diffuse_reflection_bsdf(color(0.1));
+
+      // x is used
+      diffuse_reflection_bsdf(_, x) --> diffuse_reflection_bsdf(color(0.1), x);
+
+      // c is unused, but d is used
+      diffuse_reflection_bsdf(_, c) --> diffuse_reflection_bsdf(color(0.1), d) where d = 1.0;
+
+      // c and e are unused
+      diffuse_reflection_bsdf(_, c) --> diffuse_reflection_bsdf(color(0.1)) where e = 1.0;
+
+      // c and e are unused, x is used
+      diffuse_reflection_bsdf(_, c) --> diffuse_reflection_bsdf(color(0.1), x) where e = 1.0 x = 2.0;
+
+      // c is unused
+      // ensure that type annotations are taken into account
+      diffuse_reflection_bsdf(_, c@float) --> diffuse_reflection_bsdf(color(0.1), d) where d = 2.0;
+}
+
+// check-all-diagnostics
+// expect-warning@7: unused variable: c
+// expect-hint@7: you can suppress warnings for unused variables by prefixing their names with '_'
+// expect-warning@13: unused variable: c
+// expect-warning@16: unused variable: c
+// expect-warning@16: unused variable: e
+// expect-warning@19: unused variable: c
+// expect-warning@19: unused variable: e
+// expect-warning@23: unused variable: c
+// expect-error@7: rule pattern is more general than later pattern
+// expect-hint@10: this is the more specific later pattern
+// expect-error@7: rule pattern is more general than later pattern
+// expect-hint@13: this is the more specific later pattern
+// expect-error@10: rule pattern is more general than later pattern
+// expect-hint@13: this is the more specific later pattern
+// expect-error@7: rule pattern is more general than later pattern
+// expect-hint@16: this is the more specific later pattern
+// expect-error@10: rule pattern is more general than later pattern
+// expect-hint@16: this is the more specific later pattern
+// expect-error@13: rule pattern is more general than later pattern
+// expect-hint@16: this is the more specific later pattern
+// expect-error@7: rule pattern is more general than later pattern
+// expect-hint@19: this is the more specific later pattern
+// expect-error@10: rule pattern is more general than later pattern
+// expect-hint@19: this is the more specific later pattern
+// expect-error@13: rule pattern is more general than later pattern
+// expect-hint@19: this is the more specific later pattern
+// expect-error@16: rule pattern is more general than later pattern
+// expect-hint@19: this is the more specific later pattern
+// expect-error@7: rule pattern is more general than later pattern
+// expect-hint@23: this is the more specific later pattern
+// expect-error@10: rule pattern is more general than later pattern
+// expect-hint@23: this is the more specific later pattern
+// expect-error@13: rule pattern is more general than later pattern
+// expect-hint@23: this is the more specific later pattern
+// expect-error@16: rule pattern is more general than later pattern
+// expect-hint@23: this is the more specific later pattern
+// expect-error@19: rule pattern is more general than later pattern
+// expect-hint@23: this is the more specific later pattern

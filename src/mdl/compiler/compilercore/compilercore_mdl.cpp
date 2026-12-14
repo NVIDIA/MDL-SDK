@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -82,6 +58,7 @@ char const *MDL::option_strict                        = MDL_OPTION_STRICT;
 char const *MDL::option_mdl_next                      = MDL_OPTION_MDL_NEXT;
 char const *MDL::option_experimental_features         = MDL_OPTION_EXPERIMENTAL_FEATURES;
 char const *MDL::option_resolve_resources             = MDL_OPTION_RESOLVE_RESOURCES;
+char const *MDL::option_syntax_only                   = MDL_OPTION_SYNTAX_ONLY;
 char const *MDL::option_limits_float_min              = MDL_OPTION_LIMITS_FLOAT_MIN;
 char const *MDL::option_limits_float_max              = MDL_OPTION_LIMITS_FLOAT_MAX;
 char const *MDL::option_limits_double_min             = MDL_OPTION_LIMITS_DOUBLE_MIN;
@@ -145,6 +122,13 @@ public:
     /// \param params  additional error parameter/inserts
     void Error(int line, int col, int code, Error_params const &params) MDL_FINAL;
 
+    /// Add an error message that covers the whole token.
+    ///
+    /// \param t       the token
+    /// \param code    the error code
+    /// \param params  the parameters of the error message
+    void Error(Token const *t, int code, Error_params const &params) MDL_FINAL;
+
     /// Report a warning at given line, column pair.
     ///
     /// \param line    the start line of the syntax error
@@ -206,6 +190,17 @@ void Syntax_error::Warning(int line, int col, char const *s)
 void Syntax_error::Error(int line, int col, int code, Error_params const &params)
 {
     Position_impl pos(line, col, line, col);
+
+    m_string_buf->clear();
+
+    print_error_message(code, MESSAGE_CLASS, params, m_printer.get());
+    m_msg.add_error_message(code, MESSAGE_CLASS, 0, &pos, m_string_buf->get_data());
+}
+
+void Syntax_error::Error(Token const *t, int code, Error_params const &params)
+{
+    // the end column is inclusive
+    Position_impl pos(t->line, t->col, t->line, t->col + utf8_len(t->val) - 1);
 
     m_string_buf->clear();
 
@@ -447,7 +442,19 @@ MDL::MDL(
         register_builtin_module(state_mod);
     }
 
-    // load tex.mdl next, this defines the gamma_mode enum
+    // load color_space.mdl next, this defines the color_space struct used by texture constructors
+    {
+        mi::base::Handle<Buffer_Input_stream> s(m_builder.create<Encoded_buffer_Input_stream>(
+            m_builder.get_allocator(),
+            mdl_module_color_space, sizeof(mdl_module_color_space), ""));
+        Module *color_space_mod = load_module(
+            NULL, ctx.get(), "::color_space", s.get(), Module::MF_IS_STDLIB);
+
+        // takes ownership
+        register_builtin_module(color_space_mod);
+    }
+
+    // load tex.mdl, this defines the legacy gamma_mode enum
     {
         mi::base::Handle<Buffer_Input_stream> s(m_builder.create<Encoded_buffer_Input_stream>(
             m_builder.get_allocator(),
@@ -654,6 +661,24 @@ void MDL::register_builtin_module_at_cache(IModule_cache *cache)
         mi::base::Lock::Block block(&m_global_lock);
 
         if (IModule_loaded_callback *callback = cache->get_module_loading_callback()) {
+            // The generated DAG of a built-in module can implicitly import ::state and ::anno even
+            // when the module source does not (e.g. ::color_space, whose DAG imports ::anno although
+            // it has no import declaration). The integration layer registers built-in modules in
+            // the order they appear below and requires an imported module to be registered before
+            // its importer. The load order alone cannot satisfy this - ::color_space must be loaded
+            // before ::tex (its struct is used by the texture constructors), while ::anno must be
+            // loaded after ::tex (::anno references ::tex enum defaults) - so ::color_space is loaded
+            // before ::anno. Register these implicitly imported modules first, decoupling the
+            // registration order from the load order; the loop below then skips them.
+            static char const * const implicit_imports[] = { "::state", "::anno" };
+            for (char const *name : implicit_imports) {
+                if (Module const *mod = find_builtin_module(string(name, get_allocator()))) {
+                    if (!callback->is_builtin_module_registered(mod->get_name())) {
+                        callback->register_module(mod);
+                    }
+                }
+            }
+
             for (size_t i = 0, n = m_builtin_modules.size(); i < n; ++i) {
                 if (!callback->is_builtin_module_registered(m_builtin_modules[i]->get_name())) {
                     callback->register_module(m_builtin_modules[i].get());
@@ -787,6 +812,8 @@ void MDL::create_builtin_semantics()
         IDefinition::DS_INTRINSIC_MATH_DX;
     m_builtin_semantics["::math::DY"] =
         IDefinition::DS_INTRINSIC_MATH_DY;
+    m_builtin_semantics["::math::make_dual"] =
+        IDefinition::DS_INTRINSIC_MATH_MAKE_DUAL;
 
     // state module
     m_builtin_semantics["::state::position"] =
@@ -1107,6 +1134,8 @@ void MDL::create_options()
         "Enables undocumented experimental MDL features");
     m_options.add_option(option_resolve_resources, "true",
         "Controls resource resolution.");
+    m_options.add_option(option_syntax_only, "false",
+        "Enables syntax only mode: modules are not rewritten and collect their comments.");
 
     m_options.add_option(option_limits_float_min, STR(FLT_MIN),
         "The smallest positive normalized float value supported by the current platform");
@@ -1129,6 +1158,39 @@ void MDL::create_options()
 #undef STR
 }
 
+namespace {
+
+/// Hands all comments the scanner finds over to a module.
+class Module_comment_collector MDL_FINAL : public IComment_handler {
+public:
+    /// Constructor.
+    ///
+    /// \param module  the module that receives the comments, must collect comments
+    explicit Module_comment_collector(Module &module)
+    : m_module(module)
+    {
+    }
+
+    // Not copyable.
+    Module_comment_collector(Module_comment_collector const &) MDL_DELETED_FUNCTION;
+    // Not assignable.
+    Module_comment_collector &operator=(Module_comment_collector const &) MDL_DELETED_FUNCTION;
+
+    /// Called by the scanner for every completed comment, in source order.
+    ///
+    /// \param comment  the comment
+    void handle_comment(Comment const &comment) MDL_FINAL
+    {
+        // assume this is called during parsing and comments come in order
+        m_module.add_comment(comment);
+    }
+
+private:
+    Module &m_module;
+};
+
+}  // anonymous
+
 // Load a module from a stream.
 Module *MDL::load_module(
     IModule_cache   *cache,
@@ -1149,8 +1211,16 @@ Module *MDL::load_module(
         }
     }
 
-    Module *mod =
-        create_module(module_name, s->get_filename(), IMDL::MDL_DEFAULT_VERSION, flags);
+    // Collect the comments of the module while parsing it.
+    // For now, this is done exactly in syntax-only mode. This is the only place that
+    // decides it, the module hands the decision on (Analysis copies it from the module).
+    bool collect_comments = get_compiler_bool_option(ctx, option_syntax_only, false);
+
+    Module *mod = create_module(
+        module_name,
+        s->get_filename(),
+        IMDL::MDL_DEFAULT_VERSION,
+        flags | (collect_comments ? Module::MF_HAS_COMMENTS : 0));
     if (mod == NULL) {
         // cannot fail so far
         MDL_ASSERT(!"unexpected failure of create_module()");
@@ -1167,6 +1237,12 @@ Module *MDL::load_module(
 
     // native is a reserved word in MDL, switch it on for native modules
     scanner.enable_native_keyword((flags & Module::MF_IS_NATIVE) != 0);
+
+    // the collector must outlive the parse run
+    Module_comment_collector comment_collector(*mod);
+    if (mod->has_comments()) {
+        scanner.set_comment_handler(&comment_collector);
+    }
 
     parser.set_imdl(get_allocator(), this);
 
@@ -1196,6 +1272,10 @@ Module *MDL::load_module(
     }
 
     mod->analyze(cache, ctx);
+
+    // the module is not changed after this, the documentation comments are parsed here and not
+    // when they are asked for
+    mod->parse_doc_comments();
     return mod;
 }
 
@@ -1583,6 +1663,163 @@ IMDL_foreign_module_translator *MDL::is_foreign_module(
             return translator;
         }
     }
+    return NULL;
+}
+
+// Get the content of a built-in module.
+//
+// All recoverable builtin module names start with "::". After the prefix
+// we dispatch character-by-character with nested switches (compilers
+// typically emit a small jump table per level), descending only the
+// matching branch and bailing on the first mismatching character.
+// Once a branch is uniquely determined we do a single strcmp over the
+// remaining bytes -- which is still short-circuiting -- to reject
+// near-misses like "::states". This is materially cheaper than a
+// linear table walk because the dispatch is per-character rather than
+// per-name, and it scales without if-cascade growth as more builtins
+// are added.
+//
+// Modules intentionally not listed here:
+//   - foreign-translator modules resolved via the translator-list
+//     fallback below.
+IInput_stream *MDL::get_builtin_file(char const *mod_name) const
+{
+    if (mod_name[0] != ':' || mod_name[1] != ':') {
+        return NULL;
+    }
+    char const *s = mod_name + 2;
+
+    unsigned char const *bytes = NULL;
+    size_t               size  = 0;
+
+    switch (s[0]) {
+    case '<':  // "<builtins>" -- compiler-internal predefined types
+        if (strcmp(s + 1, "builtins>") == 0) {
+            bytes = mdl_module_builtins;
+            size  = sizeof(mdl_module_builtins);
+        }
+        break;
+
+    case 'a':  // "anno"
+        if (strcmp(s + 1, "nno") == 0) {
+            bytes = mdl_module_anno;
+            size  = sizeof(mdl_module_anno);
+        }
+        break;
+
+    case 'b':  // "base"
+        if (strcmp(s + 1, "ase") == 0) {
+            bytes = mdl_module_base;
+            size  = sizeof(mdl_module_base);
+        }
+        break;
+
+    case 'c':  // "color_space"
+        if (strcmp(s + 1, "olor_space") == 0) {
+            bytes = mdl_module_color_space;
+            size  = sizeof(mdl_module_color_space);
+        }
+        break;
+
+    case 'd':  // "debug" or "df"
+        switch (s[1]) {
+        case 'e':
+            if (strcmp(s + 2, "bug") == 0) {
+                bytes = mdl_module_debug;
+                size  = sizeof(mdl_module_debug);
+            }
+            break;
+        case 'f':
+            if (s[2] == '\0') {
+                bytes = mdl_module_df;
+                size  = sizeof(mdl_module_df);
+            }
+            break;
+        }
+        break;
+
+    case 'l':  // "limits"
+        if (strcmp(s + 1, "imits") == 0) {
+            bytes = mdl_module_limits;
+            size  = sizeof(mdl_module_limits);
+        }
+        break;
+
+    case 'm':  // "math"
+        if (strcmp(s + 1, "ath") == 0) {
+            bytes = mdl_module_math;
+            size  = sizeof(mdl_module_math);
+        }
+        break;
+
+    case 'n':  // "nvidia::baking" or "nvidia::df"
+        if (strncmp(s + 1, "vidia::", 7) != 0) {
+            break;
+        }
+        switch (s[8]) {
+        case 'b':
+            if (strcmp(s + 9, "aking") == 0) {
+                bytes = mdl_module_nvidia_baking;
+                size  = sizeof(mdl_module_nvidia_baking);
+            }
+            break;
+        }
+        break;
+
+    case 's':  // "scene", "state", "std"
+        switch (s[1]) {
+        case 'c':
+            if (strcmp(s + 2, "ene") == 0) {
+                bytes = mdl_module_scene;
+                size  = sizeof(mdl_module_scene);
+            }
+            break;
+        case 't':
+            switch (s[2]) {
+            case 'a':
+                if (strcmp(s + 3, "te") == 0) {
+                    bytes = mdl_module_state;
+                    size  = sizeof(mdl_module_state);
+                }
+                break;
+            case 'd':
+                if (s[3] == '\0') {
+                    bytes = mdl_module_std;
+                    size  = sizeof(mdl_module_std);
+                }
+                break;
+            }
+            break;
+        }
+        break;
+
+    case 't':  // "tex"
+        if (strcmp(s + 1, "ex") == 0) {
+            bytes = mdl_module_tex;
+            size  = sizeof(mdl_module_tex);
+        }
+        break;
+    }
+
+    if (bytes != NULL) {
+        return m_builder.create<Encoded_buffer_Input_stream>(
+            m_builder.get_allocator(), bytes, size, "");
+    }
+
+    // Not one of our compiler-owned modules. Some foreign-module
+    // translators might ship their own baked-in helper modules. Give each registered
+    // translator a chance to return source bytes; the first hit wins.
+    for (Translator_list::const_iterator it = m_translator_list.begin(),
+         end = m_translator_list.end();
+         it != end;
+         ++it)
+    {
+        IMDL_foreign_module_translator *translator = it->get();
+        if (IInput_stream *stream = translator->get_builtin_file(mod_name)) {
+            return stream;
+        }
+    }
+
     return NULL;
 }
 
@@ -2397,6 +2634,9 @@ bool MDL::check_version(
             return true;
         case 11:
             version = MDL_VERSION_1_11;
+            return true;
+        case 12:
+            version = MDL_VERSION_1_12;
             return true;
         default:
             // unsupported yet

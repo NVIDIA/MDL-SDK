@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -34,12 +10,20 @@
 #include <base/system/test/i_test_auto_driver.h>
 #include <base/system/test/i_test_auto_case.h>
 
+#include "mdl_elements_detail.h"
 #include "mdl_elements_type.h"
+#include "mdl_elements_utilities.h"
 #include "i_mdl_elements_expression.h"
+#include "i_mdl_elements_utilities.h"
 
 #include <boost/algorithm/string/replace.hpp>
 
 #include <mi/neuraylib/istring.h>
+
+#include <mi/mdl/mdl_mdl.h>
+#include <mi/mdl/mdl_modules.h>
+#include <mi/mdl/mdl_names.h>
+#include <mi/mdl/mdl_types.h>
 
 #include <base/system/main/access_module.h>
 #include <base/system/main/access_module.h>
@@ -1448,6 +1432,72 @@ void test_struct_type_multithreaded()
     MI_CHECK( !s);
 }
 
+void test_array_type_conversion()
+{
+    Type_factory tf;
+
+    SYSTEM::Access_module<MDLC::Mdlc_module> mdlc_module( false);
+    mi::base::Handle<mi::mdl::IMDL> mdl( mdlc_module->get_mdl());
+    mi::base::Handle<mi::mdl::IModule> module(
+        mdl->create_module( nullptr, "::test_array_type_conversion"));
+    MI_CHECK( module);
+    mi::mdl::IType_factory* core_tf = module->get_type_factory();
+    mi::mdl::IName_factory* nf = module->get_name_factory();
+
+    mi::mdl::IType::Modifiers modifiers[] = {
+        mi::mdl::IType::MK_NONE,
+        mi::mdl::IType::MK_UNIFORM,
+        mi::mdl::IType::MK_VARYING};
+
+    for( const auto& modifier : modifiers) {
+
+        mi::Uint32 expected_modifier = DETAIL::core_modifiers_to_int_modifiers( modifier);
+
+        for( bool immediate : {true, false}) {
+
+            // Create core type
+            const mi::mdl::IType* core_array = immediate
+                ? core_tf->create_array( core_tf->create_float(), 2)
+                : core_tf->create_array( core_tf->create_float(),
+                    nf->create_symbol( "::test_array_type_conversion::N"),
+                    nf->create_symbol( "N"));
+            core_array = core_tf->create_alias( core_array, nullptr, modifier);
+            MI_CHECK_EQUAL( core_array->get_kind(), mi::mdl::IType::TK_ARRAY);
+            MI_CHECK_EQUAL( core_array->get_type_modifiers(), modifier);
+
+            // Convert to SDK type and check
+            mi::base::Handle<const IType> type( core_type_to_int_type( &tf, core_array));
+            MI_CHECK( type);
+            MI_CHECK_EQUAL( type->get_all_type_modifiers(), expected_modifier);
+            MI_CHECK_EQUAL( type->get_kind(),
+                modifier == mi::mdl::IType::MK_NONE ? IType::TK_ARRAY : IType::TK_ALIAS);
+            mi::base::Handle<const IType> array_base( type->skip_all_type_aliases());
+            mi::base::Handle<const IType_array> array( array_base->get_interface<IType_array>());
+            MI_CHECK( array);
+            MI_CHECK_EQUAL( array->is_immediate_sized(), immediate);
+            if( immediate)
+                MI_CHECK_EQUAL( array->get_size(), 2);
+            else
+                MI_CHECK_EQUAL_CSTR( array->get_deferred_size(), "N");
+
+            mi::base::Handle<const IType> element( array->get_element_type());
+            MI_CHECK_EQUAL( element->get_all_type_modifiers(), IType::MK_NONE);
+            MI_CHECK_EQUAL( element->get_kind(), IType::TK_FLOAT);
+
+            // Convert back to core type and check
+            const mi::mdl::IType* roundtrip = int_type_to_core_type( type.get(), *core_tf);
+            MI_CHECK( roundtrip);
+            if( immediate) {
+                MI_CHECK_EQUAL( roundtrip, core_array);
+                MI_CHECK_EQUAL( roundtrip->get_type_modifiers(), modifier);
+            } else {
+                // Reverse type conversion does not support deferred-sized arrays.
+                MI_CHECK_EQUAL( roundtrip->get_kind(), mi::mdl::IType::TK_ERROR);
+            }
+        }
+    }
+}
+
 MI_TEST_AUTO_FUNCTION( test )
 {
     SYSTEM::Access_module<MEM::Mem_module> mem_module( false);
@@ -1465,6 +1515,8 @@ MI_TEST_AUTO_FUNCTION( test )
     test_struct_category_multithreaded();
     test_enum_type_multithreaded();
     test_struct_type_multithreaded();
+
+    test_array_type_conversion();
 }
 
 MI_TEST_MAIN_CALLING_TEST_MAIN();

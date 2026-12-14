@@ -42,6 +42,7 @@ Scanner.h Specification
 
 #include <mi/mdl/mdl_streams.h>
 #include <mdl/compiler/compilercore/compilercore_cc_conf.h>
+#include <mdl/compiler/compilercore/compilercore_comment.h>
 #include <mdl/compiler/compilercore/compilercore_errors.h>
 #include <mdl/compiler/compilercore/compilercore_memory_arena.h>
 
@@ -91,6 +92,7 @@ public:
 	Errors();
 	void SynErr(Token const *la, int n);
 	virtual void Error(Token const *t, char const *s);
+	virtual void Error(Token const *t, int code, Error_params const &params);
 	virtual void Warning(int line, int col, char const *s);
 	virtual void Error(int line, int col, int code, Error_params const &params);
 	virtual void Warning(int line, int col, int code, Error_params const &params);
@@ -126,6 +128,11 @@ public:
 	int Peek();
 	int GetPos();
 	void SetPos(int value);
+
+	// Returns the bytes [begin, end) of the input that have been read so far, or NULL if they are
+	// not all in the buffer. The bytes are NOT zero terminated and are only valid until the next
+	// read, which may move the buffer.
+	char const *GetText(int begin, int end) const;
 };
 
 class UTF8Buffer : public Buffer {
@@ -249,6 +256,8 @@ protected:
 	Token *pt;        // current peek token
 	Errors *errors;   // error handler
 
+	IComment_handler *comment_handler; // notified about every comment, if not NULL
+
 	int ch;           // current input character
 -->casing0
 	int pos;          // byte position of current character
@@ -260,6 +269,16 @@ protected:
 	void AppendVal(Token *t);
 	void SetScannerBehindT();
 	void UndeterminedComment(int line, int col);
+
+	// Called by the generated comment functions (Coco option -comment_hook) when a comment has
+	// been completely read. At the call, 'ch' is the last character of the comment terminator
+	// and pos/line/col/charPos describe it.
+	//
+	// pos0, line0, col0, charPos0 describe the first character of the comment.
+	// terminatorInComment is true, if the terminator belongs to the comment text ("*/"), and false
+	// if it does not (the newline of a "//" comment).
+	void CommentFound(int pos0, int line0, int col0, int charPos0, bool terminatorInComment);
+
 	void initialize_mdl_keywords();
 
 	void Init(int start_line, int start_col);
@@ -270,7 +289,7 @@ protected:
 
 public:
 	Buffer *buffer;   // scanner buffer
-	
+
 	Scanner(
 		IAllocator             *alloc,
 		Errors                 *err,
@@ -285,6 +304,10 @@ public:
 	void set_mdl_version(int major, int minor);
 	void enable_native_keyword(bool flag);
 	void ReportBufferDecoderError();
+
+	// Set the handler that is notified about every comment, or NULL for none.
+	// The handler must outlive the scanner (or be reset to NULL before it dies).
+	void set_comment_handler(IComment_handler *handler);
 
 }; // end Scanner
 
@@ -414,6 +437,13 @@ void Buffer::SetPos(int value) {
 	}
 }
 
+char const *Buffer::GetText(int begin, int end) const {
+	if (begin < bufStart || end < begin || end > bufStart + bufLen) {
+		return NULL;
+	}
+	return reinterpret_cast<char const *>(buf) + (begin - bufStart);
+}
+
 // Read the next chunk of bytes from the stream, increases the buffer
 // if needed and updates the fields fileLen and bufLen.
 // Returns the number of bytes read.
@@ -462,6 +492,7 @@ Scanner::Scanner(
 	, t(NULL)
 	, tlen(0)
 	, errors(err)
+	, comment_handler(NULL)
 {
 	buffer = alloc_builder.create<Buffer>(this, alloc, s, true);
 	Init(start_line, start_col);

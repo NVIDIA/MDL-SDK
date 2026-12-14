@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2016-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_FILE_RESOLUTION_H
@@ -680,13 +656,22 @@ private:
     bool m_owns_container;
 };
 
-//Implementation of the IMDL_resource_element interface.
-class MDL_resource_element : public Allocator_interface_implement<IMDL_resource_element>
+/// Implementation of the IMDL_resource_element interface.
+///
+/// An element is not an independent object: it is stored by value inside its parent
+/// MDL_resource_set, and its reference counting is forwarded to that set. So holding an element
+/// keeps the whole set (and the arena the element data lives in) alive.
+class MDL_resource_element MDL_FINAL : public IMDL_resource_element
 {
-    typedef Allocator_interface_implement<IMDL_resource_element> Base;
-    friend class Allocator_builder;
     friend class MDL_resource_set;
 public:
+    /// Copying is not allowed, elements are owned by their set.
+    MDL_resource_element(MDL_resource_element const &) = delete;
+    MDL_resource_element &operator=(MDL_resource_element const &) = delete;
+
+    /// Move constructor, required for storing elements by value in a vector.
+    MDL_resource_element(MDL_resource_element &&) = default;
+
     /// Get the frame number of this element (inside the sequence).
     ///
     /// \note This can be called for any frame number, even outside the existing range.
@@ -746,18 +731,27 @@ public:
         size_t i,
         unsigned char hash[16]) const MDL_FINAL;
 
-    /// Increments the reference count.
+    /// Increments the reference count of the parent set.
     ///
-    /// Increments the reference count of the object referenced through this interface
-    /// and returns the new reference count. The operation is thread-safe.
+    /// \returns the new reference count of the parent set
     Uint32 retain() const MDL_FINAL;
 
-    /// Decrements the reference count.
+    /// Decrements the reference count of the parent set.
     ///
-    /// Decrements the reference count of the object referenced through this interface
-    /// and returns the new reference count. If the reference count dropped to
-    /// zero, the object will be deleted. The operation is thread-safe.
+    /// \returns the new reference count of the parent set. If it dropped to zero, the set
+    ///          and with it this element is destroyed.
     Uint32 release() const MDL_FINAL;
+
+    /// Acquires a const interface.
+    mi::base::IInterface const *get_interface(
+        mi::base::Uuid const &interface_id) const MDL_FINAL;
+
+    /// Acquires a mutable interface.
+    mi::base::IInterface *get_interface(
+        mi::base::Uuid const &interface_id) MDL_FINAL;
+
+    /// Returns the interface ID of the most derived interface.
+    mi::base::Uuid get_iid() const MDL_FINAL;
 
 private:
     /// Add a new entry to the resource element.
@@ -775,7 +769,7 @@ private:
         int                 v,
         unsigned char const hash[16]);
 
-public:
+private:
     /// Constructor from one file name/url pair (typical case).
     ///
     /// \param parent    the parent set
@@ -783,7 +777,7 @@ public:
     /// \param filename  the file name
     /// \param hash      the resource hash value if any
     MDL_resource_element(
-        MDL_resource_set    &parent,
+        MDL_resource_set    *parent,
         char const          *url,
         char const          *filename,
         unsigned char const hash[16]);
@@ -793,7 +787,7 @@ public:
     /// \param parent     the parent set
     /// \param frame     the frame number of this element
     MDL_resource_element(
-        MDL_resource_set &parent,
+        MDL_resource_set *parent,
         size_t           frame);
 
 private:
@@ -982,6 +976,9 @@ private:
         UDIM_mode  mode,
         bool       has_sequence_marker);
 
+    /// Destructor.
+    ~MDL_resource_set() MDL_FINAL = default;
+
 private:
     /// Helper class for sorting component index.
     struct Frame_compare {
@@ -993,7 +990,9 @@ private:
 
         /// Compare operator.
         bool operator() (size_t idx_1, size_t idx_2) {
-            return m_res_set.m_elements[idx_1].m_frame < m_res_set.m_elements[idx_2].m_frame;
+            MDL_resource_element const &elem_1 = m_res_set.m_elements[idx_1];
+            MDL_resource_element const &elem_2 = m_res_set.m_elements[idx_2];
+            return elem_1.get_frame_number() < elem_2.get_frame_number();
         }
 
     private:
@@ -1011,7 +1010,11 @@ private:
 
     typedef vector<MDL_resource_element>::Type Elem_vec;
 
-    /// The resource elements data.
+    /// The resource elements data, stored by value.
+    ///
+    /// \note The elements forward retain()/release() to this set, so they must not be held
+    ///       via handles from inside the set. The vector is only modified while the set is
+    ///       built, so pointers to elements handed out later stay valid as long as the set lives.
     Elem_vec m_elements;
 
     /// The elements accessible by frame index.
@@ -1258,7 +1261,7 @@ public:
         char const      *owner_file_path,
         char const      *owner_name,
         Position const  *pos,
-        IThread_context *ctx) MDL_FINAL;
+        IThread_context *ctx) MDL_OVERRIDE;
 
     /// Resolve a module name.
     ///
@@ -1275,16 +1278,19 @@ public:
         char const      *owner_file_path,
         char const      *owner_name,
         Position const  *pos,
-        IThread_context *ctx) MDL_FINAL;
+        IThread_context *ctx) MDL_OVERRIDE;
 
     /// Access messages of last resolver operation.
-    Messages const &access_messages() const MDL_FINAL;
+    Messages const &access_messages() const MDL_OVERRIDE;
 
     /// Get the allocator.
     IAllocator *get_allocator() { return m_resolver.get_allocator(); }
 
-private:
+protected:
     /// Constructor.
+    ///
+    /// Protected, so that applications can derive from the standard resolver and override the
+    /// resolve methods.
     ///
     /// \param alloc              the allocator
     /// \param compiler           the MDL compiler interface

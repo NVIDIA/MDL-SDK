@@ -1,0 +1,4 @@
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+rules Undefined topdown {
+    diffuse_reflection_bsdf(_, _) --> diffuse_reflection_bsdf(missing); // expect-error: unknown name: missing
+}

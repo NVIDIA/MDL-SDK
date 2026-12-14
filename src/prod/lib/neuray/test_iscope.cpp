@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -46,7 +22,9 @@
 #include <mi/neuraylib/itransaction.h>
 
 #include <mi/neuraylib/iattribute_container.h>
+#include <mi/neuraylib/iimage.h>
 #include <mi/neuraylib/iref.h>
+#include <mi/neuraylib/itexture.h>
 
 
 #include "test_shared.h"
@@ -61,6 +39,17 @@ void create_elements( mi::neuraylib::IScope* scope, std::string prefix)
     MI_CHECK_EQUAL_CSTR( s->get_id(), scope->get_id());
 
     std::string name;
+
+    mi::base::Handle<mi::neuraylib::ITexture> texture(
+        transaction->create<mi::neuraylib::ITexture>( "Texture"));
+    name = prefix + "texture";
+    transaction->store( texture.get(), name.c_str());
+
+    mi::base::Handle<mi::neuraylib::IImage> image(
+        transaction->create<mi::neuraylib::IImage>( "Image"));
+    name = prefix + "image";
+    transaction->store( image.get(), name.c_str());
+
 
     mi::base::Handle<mi::neuraylib::IAttribute_container> attribute_container(
         transaction->create<mi::neuraylib::IAttribute_container>( "Attribute_container"));
@@ -80,6 +69,11 @@ void test_references( mi::neuraylib::IScope* scope)
     {
 
     // test elements in the DB (in the global scope)
+
+
+    mi::base::Handle<mi::neuraylib::ITexture> texture(
+        transaction->edit<mi::neuraylib::ITexture>( "global_texture"));
+    MI_CHECK_EQUAL( -3, texture->set_image( "child_image"));
 
 
     mi::base::Handle<mi::neuraylib::IAttribute_container> attribute_container(
@@ -136,7 +130,8 @@ void run_tests( mi::neuraylib::INeuray* neuray)
         // test named scopes
 
         // check that a named scope which does not exist is not found
-        mi::base::Handle<mi::neuraylib::IScope> named_scope(database->get_named_scope( "test_scope"));
+        mi::base::Handle<mi::neuraylib::IScope> named_scope(
+            database->get_named_scope( "test_scope"));
         MI_CHECK( !named_scope);
 
         // create a named scope and check for success and check that it can be retrieved

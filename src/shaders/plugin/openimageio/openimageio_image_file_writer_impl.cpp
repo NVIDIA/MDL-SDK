@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -72,7 +48,7 @@ Image_file_writer_impl::Image_file_writer_impl(
     mi::Uint32 resolution_x,
     mi::Uint32 resolution_y,
     mi::Uint32 resolution_z,
-    mi::Float32 gamma,
+    const mi::neuraylib::IColor_space* color_space,
     const mi::IMap* export_options)
   : m_oiio_format( std::move( oiio_format)),
     m_plugin_name( plugin_name),
@@ -82,7 +58,7 @@ Image_file_writer_impl::Image_file_writer_impl(
     m_resolution_x( resolution_x),
     m_resolution_y( resolution_y),
     m_resolution_z( resolution_z),
-    m_gamma( gamma)
+    m_color_space( color_space, mi::base::DUP_INTERFACE)
 {
     // Writing to a local buffer first is 1/3 faster than adapting IWriter to IOProxy (at least for
     // debug builds, no noticeable difference for release builds).
@@ -102,13 +78,13 @@ Image_file_writer_impl::Image_file_writer_impl(
     OIIO::ImageSpec image_spec = get_image_spec( m_pixel_type, m_resolution_x, m_resolution_y, 1);
 
 #if OIIO_VERSION >= OIIO_MAKE_VERSION(3,0,0)
-    // Export gamma/colorspace information.
+    // Export gamma/color space information.
     if( true) {
 #else
-    // Export gamma/colorspace information (skip for TIFF, which results in a file format error).
+    // Export gamma/color space information (skip for TIFF, which results in a file format error).
     if( plugin_name != "oiio_tif") {
 #endif
-        std::string cs = get_oiio_colorspace( m_gamma);
+        std::string cs = get_oiio_colorspace( m_image_api.get(), m_color_space.get());
         if( !cs.empty())
             image_spec["oiio:ColorSpace"] = cs;
     }
@@ -298,9 +274,16 @@ bool Image_file_writer_impl::get_is_cubemap() const
     return false;
 }
 
-mi::Float32 Image_file_writer_impl::get_gamma() const
+const mi::neuraylib::IColor_space* Image_file_writer_impl::get_color_space() const
 {
-    return m_gamma;
+    m_color_space->retain();
+    return m_color_space.get();
+}
+
+mi::Float32 Image_file_writer_impl::get_legacy_gamma() const
+{
+    assert( !"Should not be used");
+    return m_image_api->project_to_gamma( m_color_space.get());
 }
 
 mi::neuraylib::ITile* Image_file_writer_impl::read(
@@ -342,9 +325,9 @@ bool Image_file_writer_impl::write(
         std::cout << "OIIO plugin writer (skip associate_alpha()) " << std::endl;
 #endif
     } else {
-        // Use 1.0f instead of m_gamma. Unclear what is correct here. OIIO itself uses the actual
-        // gamma value, whereas FreeImage and GIMP seem to ignore gamma for this and always assume
-        // gamma == 1.0f.
+        // Use 1.0f instead of some gamma value. Unclear what is correct here. OIIO itself uses
+        // the actual gamma value, whereas FreeImage and GIMP seem to ignore gamma for this and
+        // always assume gamma == 1.0f.
         tile2 = associate_alpha( m_image_api.get(), tile, 1.0f);
     }
     tile = nullptr; // prevent accidental misuse

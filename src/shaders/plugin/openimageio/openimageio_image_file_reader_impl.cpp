@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -75,6 +51,7 @@ Image_file_reader_impl::Image_file_reader_impl(
         return;
 
     bool success = compute_properties(
+        m_image_api.get(),
         m_image_input.get(),
         selector,
         m_subimage,
@@ -82,7 +59,8 @@ Image_file_reader_impl::Image_file_reader_impl(
         m_resolution_y,
         m_resolution_z,
         m_pixel_type,
-        m_gamma,
+        m_color_space,
+        m_legacy_gamma,
         m_channel_names,
         m_channel_start,
         m_channel_end);
@@ -132,9 +110,21 @@ bool Image_file_reader_impl::get_is_cubemap() const
     return false;
 }
 
-mi::Float32 Image_file_reader_impl::get_gamma() const
+const mi::neuraylib::IColor_space* Image_file_reader_impl::get_color_space() const
 {
-    return m_gamma;
+    if( g_ignore_color_space_metadata_on_import)
+        return m_image_api->create_color_space( m_legacy_gamma);
+
+    if( !m_color_space)
+        return nullptr;
+
+    m_color_space->retain();
+    return m_color_space.get();
+}
+
+mi::Float32 Image_file_reader_impl::get_legacy_gamma() const
+{
+    return m_legacy_gamma;
 }
 
 mi::neuraylib::ITile* Image_file_reader_impl::read( mi::Uint32 z, mi::Uint32 level) const
@@ -202,9 +192,9 @@ mi::neuraylib::ITile* Image_file_reader_impl::read( mi::Uint32 z, mi::Uint32 lev
         // alpha for historic reasons, in contrast to OIIO. Doing so without support from the
         // OIIO handler for BMP is a misuse of the OIIO API.
     } else if( spec.get_int_attribute( "oiio:UnassociatedAlpha") == 0) {
-        // Use 1.0f instead of get_gamma().  Unclear what is correct here. OIIO itself uses the
-        // actual gamma value, whereas FreeImage and GIMP seem to ignore gamma for this and always
-        // assume gamma == 1.0f.
+        // Use 1.0f instead of some gamma value. Unclear what is correct here. OIIO itself uses
+        // the actual gamma value, whereas FreeImage and GIMP seem to ignore gamma for this and
+        // always assume gamma == 1.0f.
         tile = unassociate_alpha( m_image_api.get(), tile.get(), 1.0f);
     } else {
         // Avoid redundant conversions and resulting quantization errors

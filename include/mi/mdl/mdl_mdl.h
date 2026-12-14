@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_mdl.h
 /// \brief Interfaces for the MDL core compiler.
@@ -130,8 +106,9 @@ public:
         MDL_VERSION_1_9,                        ///< compile MDL 1.9
         MDL_VERSION_1_10,                       ///< compile MDL 1.10
         MDL_VERSION_1_11,                       ///< compile MDL 1.11
+        MDL_VERSION_1_12,                       ///< compile MDL 1.12
         MDL_VERSION_EXP,                        ///< experimental features
-        MDL_LATEST_VERSION = MDL_VERSION_1_11,  ///< always the latest fully supported version
+        MDL_LATEST_VERSION = MDL_VERSION_1_12,  ///< always the latest fully supported version
         MDL_DEFAULT_VERSION = MDL_VERSION_1_0,  ///< The default compiler version.
     };
 
@@ -159,6 +136,17 @@ public:
 
     /// The name of the option that controls, if resources are to be resolved by the compiler.
     #define MDL_OPTION_RESOLVE_RESOURCES "resolve_resources"
+
+    /// The name of the option that enables syntax only mode.
+    ///
+    /// In this mode the compiler does not rewrite the abstract syntax tree of a module (for
+    /// example, it does not fold constants and does not add the default initializer of a
+    /// variable), so the tree stays as written. The module collects all its comments, and the
+    /// IMDL_exporter prints them again at their position.
+    /// A comment that is inside a declaration or a statement header, where the exporter has
+    /// no place for it (for example inside an expression, a parameter list or an annotation),
+    /// is not printed, because it would be misleading at another place.
+    #define MDL_OPTION_SYNTAX_ONLY "syntax_only"
 
     /// The value of \c limits::FLOAT_MIN.
     #define MDL_OPTION_LIMITS_FLOAT_MIN "limits::FLOAT_MIN"
@@ -563,7 +551,7 @@ public:
     /// \param instance       a material instance used to retrieve an allocator
     /// \param call_resolver  a MDL call name resolver for the IR checker
     ///
-    /// \return 
+    /// \return
     virtual IDistiller_plugin_api *create_distiller_plugin_api(
         IMaterial_instance const *instance,
         ICall_name_resolver      *call_resolver) = 0;
@@ -584,7 +572,7 @@ These options are specific to the MDL compiler:
 - \ref mdl_option_warn "warning"
 
 These options set render specific constants in the standard library:
- 
+
 - \ref mdl_option_limits_double_max "limits::DOUBLE_MAX"
 - \ref mdl_option_limits_double_min "limits::DOUBLE_MIN"
 - \ref mdl_option_limits_float_max "limits::FLOAT_MAX"

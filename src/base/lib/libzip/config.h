@@ -1,6 +1,12 @@
 /* config.h.  Generated from config.h.in by configure.  */
 /* config.h.in.  Generated from configure.ac by autoheader.  */
 
+#ifndef HAD_CONFIG_H
+#define HAD_CONFIG_H
+#ifndef _HAD_ZIPCONF_H
+#include "zipconf.h"
+#endif
+
 /* Define to 1 if you have the declaration of `tzname', and to 0 if you don't.
    */
 /* #undef HAVE_DECL_TZNAME */
@@ -23,6 +29,11 @@
 #define HAVE__FSEEKI64 1
 #else
 /* #undef HAVE__FSEEKI64 */
+#endif
+
+/* Define to 1 if you have the `_fstat64' function. */
+#ifdef _WIN32
+#define HAVE__FSTAT64 1
 #endif
 
 /* Define to 1 if you have the `ftello' function. */
@@ -69,6 +80,31 @@
 /* #undef HAVE_LIBZSTD */
 /* #undef HAVE_OPENSSL */
 /* #undef HAVE_WINDOWS_CRYPTO */
+
+/* Enable zip_fdopen (libzip >= 1.10 makes it optional, always available before) */
+#define ENABLE_FDOPEN 1
+
+/* Define to 1 if you have the `GetSecurityInfo' function
+   (libzip >= 1.10 makes its use optional, always used before) */
+#ifdef _WIN32
+#define HAVE_GETSECURITYINFO 1
+#endif
+
+/* Define to 1 if you have the `localtime_s' (Windows) or `localtime_r' function. */
+#ifdef _WIN32
+#define HAVE_LOCALTIME_S 1
+#else
+#define HAVE_LOCALTIME_R 1
+#endif
+
+/* Define to 1 if you have the C11 Annex K / MS CRT secure functions. */
+#ifdef _MSC_VER
+#define HAVE_MEMCPY_S 1
+#define HAVE_STRNCPY_S 1
+#define HAVE_STRERROR_S 1
+#define HAVE__SNPRINTF_S 1
+#define HAVE__SNWPRINTF_S 1
+#endif
 
 /* Define to 1 if you have the <memory.h> header file. */
 #define HAVE_MEMORY_H 1
@@ -205,7 +241,7 @@
 #define PACKAGE "libzip"
 
 /* Define to the version of this package. */
-#define VERSION "1.8.0"
+#define VERSION "1.12.1"
 
 /* The size of `int', as computed by sizeof. */
 #define SIZEOF_INT 4
@@ -254,3 +290,4 @@ typedef long long ssize_t;
 #  endif
 #endif
 
+#endif /* HAD_CONFIG_H */

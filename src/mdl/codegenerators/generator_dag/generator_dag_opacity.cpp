@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -54,8 +30,12 @@ public:
     {
     }
 
-    /// Get the cutout opacity of the material instance if it is constant, NULL otherwise.
-    IValue_float const *get_cutout_opacity()
+    /// Get the cutout opacity of the material instance if it is constant.
+    ///
+    /// \param opacity  receives the cutout opacity value
+    ///
+    /// \return true if cutout opacity is a compile-time constant, false otherwise
+    bool get_cutout_opacity(float &opacity)
     {
         // must be a material constructor
         MDL_ASSERT(m_constructor->get_semantic() == IDefinition::DS_ELEM_CONSTRUCTOR);
@@ -66,9 +46,14 @@ public:
 
         if (v == NULL) {
             // cannot analyze
-            return NULL;
+            return false;
         }
-        return cast<IValue_float>(v);
+        IValue_float const *value = cast<IValue_float>(v);
+        if (value == NULL) {
+            return false;
+        }
+        opacity = value->get_value();
+        return true;
     }
 
     /// Analyze if the given instance is opaque or transparent.
@@ -80,12 +65,12 @@ public:
     Result analyze(bool skip_cutout)
     {
         if (!skip_cutout) {
-            IValue_float const *f_value = get_cutout_opacity();
-            if (f_value == NULL) {
+            float cutout_opacity = 0.0f;
+            if (!get_cutout_opacity(cutout_opacity)) {
                 // cannot analyze
                 return IMaterial_instance::OPACITY_UNKNOWN;
             }
-            if (f_value->get_value() < 1.0f) {
+            if (cutout_opacity < 1.0f) {
                 // not opaque
                 return IMaterial_instance::OPACITY_TRANSPARENT;
             }
@@ -643,16 +628,16 @@ Generated_code_dag::Material_instance::get_surface_opacity() const
 }
 
 // Returns the cutout opacity of this instance if it is constant.
-IValue_float const *Generated_code_dag::Material_instance::get_cutout_opacity() const
+bool Generated_code_dag::Material_instance::get_cutout_opacity(float &opacity) const
 {
     if (m_properties & IP_TARGET_MATERIAL_MODEL) {
         // currently we do not support opacity analysis in target material model mode
-        return NULL;
+        return false;
     }
 
     DAG_call const *expr = get_constructor();
 
-    return Opacity_analyzer(expr).get_cutout_opacity();
+    return Opacity_analyzer(expr).get_cutout_opacity(opacity);
 }
 
 }  // mdl

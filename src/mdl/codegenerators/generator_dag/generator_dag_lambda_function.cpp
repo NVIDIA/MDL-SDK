@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -189,68 +165,14 @@ Lambda_function::Import_helper::Import_helper(
     DAG_unit &dest,
     DAG_unit const &src)
 : m_node_cache(0, Node_cache::hasher(), Node_cache::key_equal(), dest.get_allocator())
-, m_fname_tbl(0, Fname_tbl::hasher(), Fname_tbl::key_equal(), dest.get_allocator())
-, m_translate(dest.get_allocator())
-, m_has_dbg_info(false)
+, m_dbg_info_importer(dest, src)
 {
-    if (!dest.has_dbg_info() || !src.has_dbg_info()) {
-        // we do not need translations if either the destination does not except them OR
-        // the source does not have them
-        return;
-    }
-
-    unsigned n  = unsigned(dest.get_file_name_count());
-    size_t   nn = src.get_file_name_count();
-
-    if (n + nn == 0) {
-        // debug info is enabled, but does not exists
-        return;
-    }
-
-    // enable translation
-    m_has_dbg_info = true;
-
-    for (unsigned i = 0; i < n; ++i) {
-        m_fname_tbl[dest.get_fname(i)] = i + 1;
-    }
-
-    m_translate.reserve(nn);
-
-    for (size_t i = 0; i < nn; ++i) {
-        char const *fname = src.get_fname(i);
-        unsigned   id = 0;
-
-        Fname_tbl::iterator it = m_fname_tbl.find(fname);
-        if (it == m_fname_tbl.end()) {
-            // new file found
-            id = unsigned(dest.register_file_name(fname));
-        } else {
-            id = it->second;
-        }
-        m_translate.push_back(id);
-    }
 }
 
 // Translate a src debug info into a destination debug info.
-DAG_DbgInfo Lambda_function::Import_helper::import(DAG_DbgInfo src)
+DAG_DbgInfo Lambda_function::Import_helper::import(DAG_DbgInfo src) const
 {
-    if (m_has_dbg_info) {
-        unsigned id = src.get_file_id();
-        if (id == 0) {
-            // either not available or special, does not need translation
-            return src;
-        }
-
-        // translate: Note that the 0 is not stored in the translate table
-        MDL_ASSERT(id <= m_translate.size() && "invalid debug info found");
-
-        if (id <= m_translate.size()) {
-            id = m_translate[id - 1];
-
-            return DAG_DbgInfo(id, src.get_line(), src.get_column());
-        }
-    }
-    return DAG_DbgInfo();
+    return m_dbg_info_importer.import(src);
 }
 
 // Constructor.
@@ -428,6 +350,7 @@ DAG_node const *Lambda_function::import_expr(
     DAG_unit const &owner,
     DAG_node const *expr)
 {
+    MDL_ASSERT(expr != nullptr);
     MDL_ASSERT(owner.is_owner(expr) && "Wrong owner");
 
     Import_helper helper(m_dag_unit, owner);
@@ -456,6 +379,8 @@ DAG_node const *Lambda_function::do_import_expr(
     DAG_node const *expr,
     Import_helper  &import_helper)
 {
+    MDL_ASSERT(expr != nullptr);
+
     for (;;) {
         Node_cache::iterator it = import_helper.find(expr);
         if (it != import_helper.end()) {
@@ -635,7 +560,10 @@ Lambda_function *Lambda_function::garbage_collection()
          it != end;
          ++it)
     {
-        n_func->m_resource_attr_map[it->first] = it->second;
+        Resource_tag_tuple key(it->first);
+        key.m_color_space = Resource_texture_color_space(
+            n_func->m_dag_unit.get_arena(), it->first.m_color_space);
+        n_func->m_resource_attr_map[key] = it->second;
     }
 
     return n_func;
@@ -1297,7 +1225,7 @@ void Lambda_function::map_tex_resource(
     IValue::Kind                   res_kind,
     char const                     *res_url,
     char const                     *res_sel,
-    IValue_texture::gamma_mode     gamma,
+    IValue_struct const            *color_space,
     IValue_texture::Bsdf_data_kind bsdf_data_kind,
     IType_texture::Shape           shape,
     int                            res_tag,
@@ -1307,6 +1235,7 @@ void Lambda_function::map_tex_resource(
     int                            height,
     int                            depth)
 {
+    MDL_ASSERT(color_space != NULL && "texture resource mappings must have a color space");
     Resource_attr_entry e;
     e.index        = idx;
     e.valid        = valid;
@@ -1319,22 +1248,7 @@ void Lambda_function::map_tex_resource(
     case IValue::VK_TEXTURE:
         switch (bsdf_data_kind) {
         case IValue_texture::BDK_NONE:
-            // assume real texture here
-            switch (gamma) {
-            case IValue_texture::gamma_default:
-                kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
-                break;
-            case IValue_texture::gamma_linear:
-                kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR;
-                break;
-            case IValue_texture::gamma_srgb:
-                kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB;
-                break;
-            default:
-                MDL_ASSERT(!"unexpected gamma mode");
-                kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
-                break;
-            }
+            kind = Resource_tag_tuple::RK_TEXTURE;
             break;
         case IValue_texture::BDK_SIMPLE_GLOSSY_MULTISCATTER:
             kind = Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER;
@@ -1368,7 +1282,7 @@ void Lambda_function::map_tex_resource(
             break;
         default:
             MDL_ASSERT(!"unexpected bsdf data kind");
-            kind = Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
+            kind = Resource_tag_tuple::RK_TEXTURE;
             break;
         }
         break;
@@ -1382,7 +1296,9 @@ void Lambda_function::map_tex_resource(
 
     res_url = res_url != NULL ? Arena_strdup(m_dag_unit.get_arena(), res_url) : NULL;
     res_sel = res_sel != NULL ? Arena_strdup(m_dag_unit.get_arena(), res_sel) : NULL;
-    Resource_tag_tuple key(kind, res_url, res_sel, res_tag);
+    Resource_texture_color_space owned_color_space(
+        m_dag_unit.get_arena(), color_space);
+    Resource_tag_tuple key(kind, res_url, res_sel, res_tag, owned_color_space, shape);
 
     m_resource_attr_map[key] = e;
     m_hash_is_valid = false;
@@ -2524,12 +2440,14 @@ void Lambda_function::set_resource_tag(
     Resource_tag_tuple::Kind const res_kind,
     char const                    *res_url,
     char const                    *res_sel,
+    IType_texture::Shape           tex_shape,
+    Resource_texture_color_space const &color_space,
     int                           tag)
 {
-    int old_tag = find_resource_tag(res_kind, res_url, res_sel);
+    int old_tag = find_resource_tag(res_kind, res_url, res_sel, tex_shape, color_space);
 
     if (old_tag == 0) {
-        add_resource_tag(res_kind, res_url, res_sel, tag);
+        add_resource_tag(res_kind, res_url, res_sel, tex_shape, color_space, tag);
     } else {
         MDL_ASSERT(old_tag == tag && "Changing tag of a resource");
     }
@@ -2539,12 +2457,26 @@ void Lambda_function::set_resource_tag(
 int Lambda_function::get_resource_tag(IValue_resource const *r) const
 {
     char const *selector = "";
+    IValue_struct const *tex_color_space = NULL;
+    IType_texture::Shape tex_shape = IType_texture::TS_2D;
 
     if (IValue_texture const *tex = as<IValue_texture>(r)) {
         selector = tex->get_selector();
+        tex_color_space = tex->get_color_space();
+        tex_shape = tex->get_type()->get_shape();
+        MDL_ASSERT(tex_color_space != NULL);
     }
 
-    int tag = find_resource_tag(kind_from_value(r), r->get_string_value(), selector);
+    Resource_tag_tuple::Kind kind = kind_from_value(r);
+    Resource_texture_color_space color_space;
+    if (Resource_tag_tuple::has_color_space(kind)) {
+        bool const valid =
+            Resource_texture_color_space::for_lookup(tex_color_space, color_space);
+        MDL_ASSERT(valid);
+        (void)valid;
+    }
+    int tag = find_resource_tag(
+        kind, r->get_string_value(), selector, tex_shape, color_space);
     if (tag == 0) {
         tag = r->get_tag_value();
     }
@@ -2570,7 +2502,9 @@ Resource_tag_tuple const *Lambda_function::get_resource_entry(size_t index) cons
 int Lambda_function::find_resource_tag(
     Resource_tag_tuple::Kind const res_kind,
     char const                     *res_url,
-    char const                     *res_sel) const
+    char const                     *res_sel,
+    IType_texture::Shape            tex_shape,
+    Resource_texture_color_space const &color_space) const
 {
     // beware of NULL pointer
     if (res_url == nullptr) {
@@ -2586,7 +2520,9 @@ int Lambda_function::find_resource_tag(
 
         if (e.m_kind == res_kind &&
             (e.m_url      == res_url || strcmp(e.m_url,      res_url) == 0) &&
-            (e.m_selector == res_sel || strcmp(e.m_selector, res_sel) == 0)) {
+            (e.m_selector == res_sel || strcmp(e.m_selector, res_sel) == 0) &&
+            (res_kind != Resource_tag_tuple::RK_TEXTURE || e.m_tex_shape == tex_shape) &&
+            e.m_color_space == color_space) {
             return e.m_tag;
         }
     }
@@ -2598,10 +2534,15 @@ void Lambda_function::add_resource_tag(
     Resource_tag_tuple::Kind const res_kind,
     char const                     *res_url,
     char const                     *res_sel,
+    IType_texture::Shape            tex_shape,
+    Resource_texture_color_space const &color_space,
     int                            tag)
 {
     res_url = res_url != NULL ? Arena_strdup(m_dag_unit.get_arena(), res_url) : NULL;
-    m_resource_tag_map.push_back(Resource_tag_tuple(res_kind, res_url, res_sel, tag));
+    Resource_texture_color_space owned_color_space(
+        m_dag_unit.get_arena(), color_space);
+    m_resource_tag_map.push_back(
+        Resource_tag_tuple(res_kind, res_url, res_sel, tag, owned_color_space, tex_shape));
 }
 
 // Get the derivative information if they have been initialized.
@@ -2800,6 +2741,23 @@ void Lambda_function::serialize(ISerializer *is) const
         dag_serializer.write_encoded(k.m_kind);
         dag_serializer.write_encoded(k.m_url);
         dag_serializer.write_encoded(k.m_selector);
+        dag_serializer.write_encoded(k.m_tex_shape);
+        dag_serializer.write_float(k.m_color_space.red_primary[0]);
+        dag_serializer.write_float(k.m_color_space.red_primary[1]);
+        dag_serializer.write_float(k.m_color_space.green_primary[0]);
+        dag_serializer.write_float(k.m_color_space.green_primary[1]);
+        dag_serializer.write_float(k.m_color_space.blue_primary[0]);
+        dag_serializer.write_float(k.m_color_space.blue_primary[1]);
+        dag_serializer.write_float(k.m_color_space.white_point[0]);
+        dag_serializer.write_float(k.m_color_space.white_point[1]);
+        dag_serializer.write_float(k.m_color_space.gamma);
+        dag_serializer.write_float(k.m_color_space.linear_bias);
+        dag_serializer.write_float(k.m_color_space.adaptation_white_point[0]);
+        dag_serializer.write_float(k.m_color_space.adaptation_white_point[1]);
+        dag_serializer.write_cstring(
+            k.m_color_space.origin_identifier != NULL
+                ? k.m_color_space.origin_identifier
+                : "");
         dag_serializer.write_db_tag(k.m_tag);
 
         Resource_attr_entry const &e = it->second;
@@ -2807,9 +2765,7 @@ void Lambda_function::serialize(ISerializer *is) const
         dag_serializer.write_bool(e.valid);
 
         switch (k.m_kind) {
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+        case Resource_tag_tuple::RK_TEXTURE:
         case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
@@ -2945,6 +2901,23 @@ Lambda_function *Lambda_function::deserialize(
         k.m_url         = Arena_strdup(res->m_dag_unit.get_arena(), url.c_str());
         string selector = dag_deserializer.read_encoded<string>();
         k.m_selector    = Arena_strdup(res->m_dag_unit.get_arena(), selector.c_str());
+        k.m_tex_shape   = dag_deserializer.read_encoded<IType_texture::Shape>();
+        k.m_color_space.red_primary[0] = dag_deserializer.read_float();
+        k.m_color_space.red_primary[1] = dag_deserializer.read_float();
+        k.m_color_space.green_primary[0] = dag_deserializer.read_float();
+        k.m_color_space.green_primary[1] = dag_deserializer.read_float();
+        k.m_color_space.blue_primary[0] = dag_deserializer.read_float();
+        k.m_color_space.blue_primary[1] = dag_deserializer.read_float();
+        k.m_color_space.white_point[0] = dag_deserializer.read_float();
+        k.m_color_space.white_point[1] = dag_deserializer.read_float();
+        k.m_color_space.gamma = dag_deserializer.read_float();
+        k.m_color_space.linear_bias = dag_deserializer.read_float();
+        k.m_color_space.adaptation_white_point[0] = dag_deserializer.read_float();
+        k.m_color_space.adaptation_white_point[1] = dag_deserializer.read_float();
+        char const *origin_identifier = dag_deserializer.read_cstring();
+        k.m_color_space.origin_identifier = origin_identifier[0] != '\0'
+            ? Arena_strdup(res->m_dag_unit.get_arena(), origin_identifier)
+            : NULL;
         k.m_tag         = dag_deserializer.read_db_tag();
 
         Resource_attr_entry e;
@@ -2952,9 +2925,7 @@ Lambda_function *Lambda_function::deserialize(
         e.valid = dag_deserializer.read_bool();
 
         switch (k.m_kind) {
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+        case Resource_tag_tuple::RK_TEXTURE:
         case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
@@ -3389,8 +3360,9 @@ public:
         // disable optimizations to ensure, that the expression paths will stay valid
         Optimization_scope opt_scope(*root_lambda.get(), false);
 
+        DAG_node const *constr = mat_instance->get_constructor();
         mi::mdl::DAG_node const *root_node = root_lambda->import_expr(
-            mat_instance->get_dag_unit(), mat_instance->get_constructor());
+            mat_instance->get_dag_unit(), constr);
 
         if (calc_derivative_infos || enable_spectral_conversions) {
             // calculate derivative information and/or rebuild DAG with spectral conversions
@@ -3860,6 +3832,39 @@ public:
         DAG_node const *node =
             Dag_path_follower(m_alloc, expr_path, m_root_lambda.get())
                 .get_dag_arg(m_mat_root_node);
+        if (node == nullptr) {
+            // The material does not have the requested path; this might happen if a non-standard
+            // material is used, which does not have the requested fields.
+            // Insert the MDL default fields then.
+            DAG_node_factory_impl &nf = m_root_lambda->get_node_factory();
+            Value_factory         &vf = *nf.get_value_factory();
+
+            if (expr_path.size() == 1) {
+                if (strcmp(expr_path[0], "ior") == 0) {
+                    IValue_float const *one = vf.create_float(1.0f);
+                    node = nf.create_constant(
+                        vf.create_rgb_color(one, one, one), DAG_DbgInfo::generated);
+                } else if (strcmp(expr_path[0], "thin_walled") == 0) {
+                    node = nf.create_constant(
+                        vf.create_bool(false), DAG_DbgInfo::generated);
+                }
+            } else if (expr_path.size() == 2) {
+                if (strcmp(expr_path[0], "geometry") == 0 && strcmp(expr_path[1], "normal") == 0) {
+                    Type_factory &tf = *vf.get_type_factory();
+                    IType_float  const *float_tp  = tf.create_float();
+                    IType_vector const *float3_tp = tf.create_vector(float_tp, 3);
+
+                    node = nf.create_call(
+                        "state::normal",
+                        IDefinition::DS_INTRINSIC_STATE_NORMAL,
+                        nullptr,
+                        0,
+                        float3_tp,
+                        DAG_DbgInfo::generated);
+                }
+            }
+        }
+        MDL_ASSERT(node != nullptr && "Failed to get special DAG node");
 
         register_special_node(node, path, kind);
     }
@@ -4229,12 +4234,14 @@ void Distribution_function::set_resource_tag(
     Resource_tag_tuple::Kind const res_kind,
     char const                     *res_url,
     char const                     *res_sel,
+    IType_texture::Shape            tex_shape,
+    Resource_texture_color_space const &color_space,
     int                            tag)
 {
-    int old_tag = find_resource_tag(res_kind, res_url, res_sel);
+    int old_tag = find_resource_tag(res_kind, res_url, res_sel, tex_shape, color_space);
 
     if (old_tag == 0) {
-        add_resource_tag(res_kind, res_url, res_sel, tag);
+        add_resource_tag(res_kind, res_url, res_sel, tex_shape, color_space, tag);
     } else {
         MDL_ASSERT(old_tag == tag && "Changing tag of a resource");
     }
@@ -4244,7 +4251,9 @@ void Distribution_function::set_resource_tag(
 int Distribution_function::find_resource_tag(
     Resource_tag_tuple::Kind const res_kind,
     char const                     *res_url,
-    char const                     *res_sel) const
+    char const                     *res_sel,
+    IType_texture::Shape            tex_shape,
+    Resource_texture_color_space const &color_space) const
 {
     // beware of NULL pointer
     if (res_url == nullptr) {
@@ -4260,7 +4269,9 @@ int Distribution_function::find_resource_tag(
 
         if (e.m_kind == res_kind &&
             (e.m_url      == res_url || strcmp(e.m_url,      res_url) == 0) &&
-            (e.m_selector == res_sel || strcmp(e.m_selector, res_sel) == 0)) {
+            (e.m_selector == res_sel || strcmp(e.m_selector, res_sel) == 0) &&
+            (res_kind != Resource_tag_tuple::RK_TEXTURE || e.m_tex_shape == tex_shape) &&
+            e.m_color_space == color_space) {
             return e.m_tag;
         }
     }
@@ -4272,10 +4283,14 @@ void Distribution_function::add_resource_tag(
     Resource_tag_tuple::Kind res_kind,
     char const               *res_url,
     char const               *res_sel,
+    IType_texture::Shape      tex_shape,
+    Resource_texture_color_space const &color_space,
     int                      tag)
 {
     res_url = res_url != NULL ? Arena_strdup(m_arena, res_url) : NULL;
-    m_resource_tag_map.push_back(Resource_tag_tuple(res_kind, res_url, res_sel, tag));
+    Resource_texture_color_space owned_color_space(m_arena, color_space);
+    m_resource_tag_map.push_back(
+        Resource_tag_tuple(res_kind, res_url, res_sel, tag, owned_color_space, tex_shape));
 }
 
 // Returns the number of distribution function handles referenced by this distribution function.

@@ -1,0 +1,7 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Integer_hexadecimal_overflow bottomup {
+    bsdf() --> bsdf() [[ value = 0x100000000 ]]; // expect-error: overflow
+}

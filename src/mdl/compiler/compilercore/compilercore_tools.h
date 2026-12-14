@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_TOOLS_H
@@ -320,6 +296,65 @@ static inline IValue const *create_int2_zero(
     IType_vector const *int2_tp = tf.create_vector(tf.create_int(), 2);
 
     return vf.create_zero(int2_tp);
+}
+
+/// Create the canonical color space corresponding to a legacy texture gamma mode.
+///
+/// \param vf     The value factory that owns the result.
+/// \param gamma  The legacy texture gamma mode.
+static inline IValue_struct const *create_texture_color_space(
+    IValue_factory             &vf,
+    IValue_texture::gamma_mode gamma)
+{
+    IType_factory &tf = *vf.get_type_factory();
+    IType_struct const *cs_type =
+        tf.get_predefined_struct(IType_struct::SID_COLOR_SPACE);
+    IType_vector const *float2_type = tf.create_vector(tf.create_float(), 2);
+
+    float red[2]   = { 0.0f, 0.0f };
+    float green[2] = { 0.0f, 0.0f };
+    float blue[2]  = { 0.0f, 0.0f };
+    float white[2] = { 0.0f, 0.0f };
+    float gamma_value = -2.0f;
+    float linear_bias = 0.0f;
+    char const *origin_identifier = NULL;
+
+    switch (gamma) {
+    case IValue_texture::gamma_default:
+        origin_identifier = "::color_space::cs_legacy";
+        break;
+    case IValue_texture::gamma_linear:
+        red[0] = 0.640f; red[1] = 0.330f;
+        green[0] = 0.300f; green[1] = 0.600f;
+        blue[0] = 0.150f; blue[1] = 0.060f;
+        white[0] = 0.3127f; white[1] = 0.3290f;
+        gamma_value = 1.0f;
+        origin_identifier = "::color_space::cs_lin_rec709";
+        break;
+    case IValue_texture::gamma_srgb:
+        red[0] = 0.640f; red[1] = 0.330f;
+        green[0] = 0.300f; green[1] = 0.600f;
+        blue[0] = 0.150f; blue[1] = 0.060f;
+        white[0] = 0.3127f; white[1] = 0.3290f;
+        gamma_value = 2.4f;
+        linear_bias = 0.055f;
+        origin_identifier = "::color_space::cs_srgb_rec709";
+        break;
+    }
+
+    IValue const *fields[7];
+    float const *coordinates[4] = { red, green, blue, white };
+    for (size_t i = 0; i < 4; ++i) {
+        IValue const *components[2] = {
+            vf.create_float(coordinates[i][0]),
+            vf.create_float(coordinates[i][1])
+        };
+        fields[i] = vf.create_vector(float2_type, components, 2);
+    }
+    fields[4] = vf.create_float(gamma_value);
+    fields[5] = vf.create_float(linear_bias);
+    fields[6] = fields[3];
+    return vf.create_struct(cs_type, fields, 7, origin_identifier);
 }
 
 /// Check, if two float values are BITWISE identical.

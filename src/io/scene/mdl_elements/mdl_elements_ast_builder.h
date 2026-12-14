@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2016-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Module-internal utilities for building MDL AST from integration
@@ -193,7 +169,7 @@ public:
     void add_temporary( const mi::mdl::ISymbol* sym);
 
     /// Convert an integration enum type into a core enum type.
-    const mi::mdl::IType_enum* convert_enum_type(const IType_enum* e_tp);
+    const mi::mdl::IType_enum* convert_enum_type( const IType_enum* e_tp);
 
     /// Get the list of used user types.
     const std::set<std::string>& get_used_user_types() const { return m_used_user_types; }
@@ -242,7 +218,7 @@ private:
     struct Handle_less {
         bool operator() (const mi::base::Handle<T>& a, const mi::base::Handle<T>& b) const {
             std::less<typename mi::base::Handle<T>::pointer> less;
-            return less(a.get(), b.get());
+            return less( a.get(), b.get());
         }
     };
 

@@ -1,0 +1,23 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ ******************************************************************************/
+
+mdl 1.11;
+
+import ::tex::*;
+
+/* convert gamma paramater to color space in 1.12 */
+export texture_2d test_gamma_default()
+= texture_2d("/up2.png", tex::gamma_default);
+
+/* convert gamma paramater to color space in 1.12 */
+export texture_3d test_gamma_linear()
+= texture_3d("/up2.png", tex::gamma_linear);
+
+/* convert gamma paramater to color space in 1.12 */
+export texture_cube test_gamma_srgb()
+= texture_cube("/up2.png", tex::gamma_srgb);
+
+/* convert gamma paramater to color space in 1.12 */
+export texture_2d test_default()
+= texture_2d("/up2.png");

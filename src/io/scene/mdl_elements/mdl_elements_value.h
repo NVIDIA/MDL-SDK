@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Header for the IValue hierarchy and IValue_factory implementation.
@@ -317,10 +293,17 @@ public:
 
     mi::Sint32 set_field( const char* name, IValue* value);
 
+    const char* get_origin_identifier() const
+    { return m_origin_identifier.empty() ? nullptr : m_origin_identifier.c_str(); }
+
+    void set_origin_identifier( const char* origin_identifier)
+    { m_origin_identifier = origin_identifier ? origin_identifier : ""; }
+
     mi::Size get_memory_consumption() const;
 
 private:
     std::vector<mi::base::Handle<IValue> > m_values;
+    std::string m_origin_identifier;
 };
 
 
@@ -328,27 +311,28 @@ class Value_texture : public Value_base<IValue_texture, IType_texture>
 {
 public:
 
-    Value_texture( const Type* type, DB::Tag value)
-      : Base( type), m_value( value), m_gamma( 0.0f) { }
-
     Value_texture(
         const Type* type,
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module,
-        mi::Float32 gamma,
+        const IValue_struct* color_space,
         const char* selector)
       : Base( type),
         m_value( value),
+        m_mode( mode),
         m_unresolved_file_path( unresolved_file_path ? unresolved_file_path : ""),
         m_owner_module( owner_module ? owner_module : ""),
-        m_gamma( gamma),
+        m_color_space( color_space, mi::base::DUP_INTERFACE),
         m_selector( selector ? selector : "")
     { }
 
     DB::Tag get_value() const { return m_value; }
 
     void set_value( DB::Tag value) { m_value = value; }
+
+    Resource_mode get_mode() const { return m_mode; }
 
     std::string get_file_path( DB::Transaction* transaction) const;
 
@@ -360,7 +344,8 @@ public:
 
     void set_owner_module( const char* module) { if( module) m_owner_module = module; }
 
-    mi::Float32 get_gamma() const { return m_gamma; }
+    const IValue_struct* get_color_space() const
+    { m_color_space->retain(); return m_color_space.get(); }
 
     const char* get_selector() const  { return !m_selector.empty() ? m_selector.c_str() : nullptr; }
 
@@ -368,9 +353,10 @@ public:
 
 private:
     DB::Tag m_value;
+    Resource_mode m_mode;
     std::string m_unresolved_file_path;
     std::string m_owner_module;
-    mi::Float32 m_gamma;
+    mi::base::Handle<const IValue_struct> m_color_space;
     std::string m_selector;
 };
 
@@ -378,15 +364,18 @@ private:
 class Value_light_profile : public Value_base<IValue_light_profile, IType_light_profile>
 {
 public:
-    Value_light_profile( const Type* type, DB::Tag value) : Base( type), m_value( value) { }
+    Value_light_profile( const Type* type, DB::Tag value)
+      : Base( type), m_value( value), m_mode( DEFAULT) { }
 
     Value_light_profile(
         const Type* type,
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module)
       : Base( type),
         m_value( value),
+        m_mode( mode),
         m_unresolved_file_path( unresolved_file_path ? unresolved_file_path : ""),
         m_owner_module( owner_module ? owner_module : "")
     { }
@@ -395,6 +384,8 @@ public:
 
     void set_value( DB::Tag value) { m_value = value; }
 
+    Resource_mode get_mode() const { return m_mode; }
+
     std::string get_file_path( DB::Transaction* transaction) const;
 
     const char* get_unresolved_file_path() const { return m_unresolved_file_path.c_str(); }
@@ -409,6 +400,7 @@ public:
 
 private:
     DB::Tag m_value;
+    Resource_mode m_mode;
     std::string m_unresolved_file_path;
     std::string m_owner_module;
 };
@@ -418,15 +410,18 @@ class Value_bsdf_measurement
   : public Value_base<IValue_bsdf_measurement, IType_bsdf_measurement>
 {
 public:
-    Value_bsdf_measurement( const Type* type, DB::Tag value) : Base( type), m_value( value) { }
+    Value_bsdf_measurement( const Type* type, DB::Tag value)
+      : Base( type), m_value( value), m_mode( DEFAULT) { }
 
     Value_bsdf_measurement(
         const Type* type,
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module)
       : Base( type),
         m_value( value),
+        m_mode( mode),
         m_unresolved_file_path( unresolved_file_path ? unresolved_file_path : ""),
         m_owner_module( owner_module ? owner_module : "")
     { }
@@ -434,6 +429,8 @@ public:
     DB::Tag get_value() const { return m_value; }
 
     void set_value( DB::Tag value) { m_value = value; }
+
+    Resource_mode get_mode() const { return m_mode; }
 
     std::string get_file_path( DB::Transaction* transaction) const;
 
@@ -449,6 +446,7 @@ public:
 
 private:
     DB::Tag m_value;
+    Resource_mode m_mode;
     std::string m_unresolved_file_path;
     std::string m_owner_module;
 };
@@ -540,20 +538,47 @@ public:
 
     IValue_struct* create_struct( const IType_struct* type) const;
 
+    IValue_struct* create_color_space(
+        DB::Transaction* transaction,
+        const mi::Float32_2_struct& red_primary,
+        const mi::Float32_2_struct& green_primary,
+        const mi::Float32_2_struct& blue_primary,
+        const mi::Float32_2_struct& white_point,
+        mi::Float32 gamma,
+        mi::Float32 linear_bias,
+        const mi::Float32_2_struct& adaptation_white_point,
+        const char* origin_identifier) const;
+
+    IValue_struct* create_color_space(
+        DB::Transaction* transaction, const char* origin_identifier) const;
+
+    IValue_struct* create_color_space( mi::Float32 gamma) const;
+
+    IValue_struct* convert_color_space(
+        DB::Transaction* transaction,
+        const mi::neuraylib::IColor_space* color_space) const;
+
+    mi::neuraylib::IColor_space* convert_color_space(
+        const IValue_struct* color_space) const;
+
+    mi::Float32 project_to_gamma( const IValue_struct* color_space) const;
+
     IValue_texture* create_texture( const IType_texture* type, DB::Tag value) const;
 
     IValue_texture* create_texture(
         const IType_texture* type,
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module,
-        mi::Float32 gamma,
+        const IValue_struct* color_space,
         const char* selector) const;
 
     IValue_light_profile* create_light_profile( DB::Tag value) const;
 
     IValue_light_profile* create_light_profile(
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module) const;
 
@@ -561,6 +586,7 @@ public:
 
     IValue_bsdf_measurement* create_bsdf_measurement(
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module) const;
 

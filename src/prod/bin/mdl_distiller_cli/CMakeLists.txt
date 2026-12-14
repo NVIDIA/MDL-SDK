@@ -1,33 +1,10 @@
 #*****************************************************************************
-# Copyright (c) 2022-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
-# name of the target and the resulting library
-set(PROJECT_NAME prod-bin-mdl_distiller_cli)
+# names of the targets and resulting binaries
+set(PROJECT_LIB_NAME prod-bin-mdl_distiller_clilib)
+set(PROJECT_BIN_NAME prod-bin-mdl_distiller_cli)
 
 # collect sources
 set(PROJECT_HEADERS
@@ -42,37 +19,53 @@ set(PROJECT_HEADERS
     "user_timer.h"
     )
 
-set(PROJECT_SOURCES
+set(PROJECT_LIB_SOURCES
     "framework.cpp"
     "condition_checker.cpp"
     "logger.cpp"
     "mdl_assert.cpp"
-    "mdl_distiller_cli.cpp"
     "mdl_distiller_utils.cpp"
     "mdl_printer.cpp"
     "user_timer.cpp"
     ${PROJECT_HEADERS}
     )
 
-# create target from template
+# Keep the printer and its support code in a library so unit tests exercise the
+# same implementation as the command-line executable.
 create_from_base_preset(
-    TARGET ${PROJECT_NAME}
+    TARGET ${PROJECT_LIB_NAME}
+    TYPE STATIC
+    OUTPUT_NAME "libmdl_distiller_cli"
+    SOURCES ${PROJECT_LIB_SOURCES}
+)
+
+create_from_base_preset(
+    TARGET ${PROJECT_BIN_NAME}
     TYPE EXECUTABLE
     OUTPUT_NAME "mdl_distiller_cli"
     EMBED_RC "../../../base/system/main/mdl_core_sdk.rc"
-    SOURCES ${PROJECT_SOURCES}
+    SOURCES "mdl_distiller_cli.cpp"
     WINDOWS_UNICODE
 )
 
 # add mdl and other dependencies
-target_add_dependencies(TARGET ${PROJECT_NAME}
+target_add_dependencies(TARGET ${PROJECT_LIB_NAME}
     DEPENDS
         ${LINKER_START_GROUP}
         mdl::mdl_sdk
         ${LINKER_END_GROUP}
     )
+# Attach SDK runtime paths to the executable as well as the static library.
+target_add_dependencies(TARGET ${PROJECT_BIN_NAME}
+    DEPENDS
+        ${PROJECT_LIB_NAME}
+        mdl::mdl_sdk
+    )
 
 # create installation rules
 add_target_install(
-    TARGET ${PROJECT_NAME}
+    TARGET ${PROJECT_BIN_NAME}
     )
+
+# add unit tests
+add_unit_tests(POST)

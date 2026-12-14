@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief Image plugin API
@@ -42,6 +18,7 @@ class IMap;
 
 namespace neuraylib {
 
+class IColor_space;
 class IImage_file;
 class IPlugin_api;
 class IReader;
@@ -62,7 +39,7 @@ class IWriter;
 */
 
 /// Type of image plugins
-#define MI_NEURAY_IMAGE_PLUGIN_TYPE "image v41"
+#define MI_NEURAY_IMAGE_PLUGIN_TYPE "image v44"
 
 /// Abstract interface for image plugins.
 ///
@@ -159,11 +136,11 @@ public:
     /// \param miplevels          The number of mipmap levels in the image.
     /// \param is_cubemap         \c true if the image is supposed to be cubemap, \c false
     ///                           otherwise.
-    /// \param gamma              The gamma value of the image.
+    /// \param color_space        The color space of the image. Must not be \c nullptr.
     /// \param export_options     See \ref mi_image_export_options for options that should be
     ///                           supported by an exporter for the corresponding format. The option
-    ///                           \c "force_default_gamma" is handled by \neurayProductName and
-    ///                           can be ignored in the plugin.
+    ///                           \c "force_default_color_space" is handled by \neurayProductName
+    ///                           and can be ignored by the plugin.
     /// \return                   The object that writes the image to a stream.
     virtual IImage_file* open_for_writing(
         IWriter* writer,
@@ -173,7 +150,7 @@ public:
         Uint32 nr_of_layers,
         Uint32 miplevels,
         bool is_cubemap,
-        Float32 gamma,
+        const IColor_space* color_space,
         const IMap* export_options) const = 0;
 };
 
@@ -216,8 +193,13 @@ public:
     /// \return \c if the image represents a cubemap, \c false otherwise.
     virtual bool get_is_cubemap() const = 0;
 
-    /// Returns the gamma value of the image.
-    virtual Float32 get_gamma() const = 0;
+    /// Returns the color space of the image.
+    ///
+    /// \return The color space, or \c nullptr in case of failure.
+    virtual const IColor_space* get_color_space() const = 0;
+
+    /// Returns the legacy gamma value of the image.
+    virtual Float32 get_legacy_gamma() const = 0;
 
     /// Read pixels from the image file into a tile.
     ///

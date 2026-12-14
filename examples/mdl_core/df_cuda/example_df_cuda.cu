@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include <cuda_runtime.h>
@@ -470,7 +446,8 @@ __device__ inline float lookup_d65(float lambda)
     int b0 = min(int(f), 95 - 1);
     int b1 = (b0 < (95 - 1)) ? (b0 + 1) : b0;
     float w1 = f - float(b0);
-    return s_cie_d65[b0] * (1.0f - w1) + s_cie_d65[b1] * w1;
+    // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+    return s_cie_d65[b0] + w1 * (s_cie_d65[b1] - s_cie_d65[b0]);
 }
 
 // RGB-to-spectral conversion.
@@ -579,15 +556,16 @@ __device__ inline tct_spectral_sample rgb_to_spectral_ior_impl(
     for (int i = 0; i < MDL_DF_SPECTRAL_SAMPLES; ++i)
     {
         const float lambda = lambdas.values[i];
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (lambda > 546.0f)
         {
             const float t = fminf((lambda - 546.0f) * (1.0f / (700.0f - 546.0f)), 1.0f);
-            s.values[i] = t * rgb[0] + (1.0f - t) * rgb[1];
+            s.values[i] = rgb[1] + t * (rgb[0] - rgb[1]);
         }
         else
         {
             const float t = fmaxf((lambda - 435.0f) * (1.0f / (546.0f - 435.0f)), 0.0f);
-            s.values[i] = t * rgb[1] + (1.0f - t) * rgb[2];
+            s.values[i] = rgb[2] + t * (rgb[1] - rgb[2]);
         }
     }
     return s;
@@ -787,7 +765,10 @@ __device__ inline float3 environment_sample(
     sincosf(phi, &sin_phi, &cos_phi);
     const float step_theta = (float)M_PI / (float)params.env_size.y;
     const float theta0 = (float)(py) * step_theta;
-    const float cos_theta = cosf(theta0) * (1.0f - xi.z) + cosf(theta0 + step_theta) * xi.z;
+    const float cos_theta_0 = cosf(theta0);
+    const float cos_theta_1 = cosf(theta0 + step_theta);
+    // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+    const float cos_theta = cos_theta_0 + xi.z * (cos_theta_1 - cos_theta_0);
     const float theta = acosf(cos_theta);
     const float sin_theta = sinf(theta);
     dir = make_float3(cos_phi * sin_theta, -cos_theta, sin_phi * sin_theta);

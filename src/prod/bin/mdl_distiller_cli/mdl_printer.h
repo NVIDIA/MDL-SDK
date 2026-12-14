@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mdl_printer.h
 /// \brief Printer for compiled materials that produces MDL code.
@@ -50,6 +26,8 @@ using mi::neuraylib::IExpression_list;
 /// The Mdl_printer class can print MDL source code for a compiled
 /// material.
 class Mdl_printer {
+    friend class Mdl_printer_test;
+
   public:
     Mdl_printer(INeuray* neuray,
                 mi::neuraylib::IMdl_factory *mdl_factory,
@@ -216,6 +194,14 @@ class Mdl_printer {
     void print_direct_call(IExpression_direct_call const *expr, 
             std::string const &path_prefix, int indent);
 
+    bool use_color_space_syntax() const;
+    bool is_color_space_value(mi::neuraylib::IValue_struct const *value) const;
+    bool is_usable_color_space_origin(char const *origin) const;
+    void print_struct_value(
+        mi::neuraylib::IValue_struct const *value, std::string const &path_prefix);
+    void analyze_struct_value(
+        mi::neuraylib::IValue_struct const *value, std::string const &path_prefix);
+
     void analyze_value(IValue const *value, std::string const &path_prefix);
     void analyze_expression(IExpression const *expr, std::string const &path_prefix);
     void check_mdl_version_requirement(
@@ -237,6 +223,7 @@ class Mdl_printer {
     INeuray *m_neuray;
     mi::neuraylib::IMdl_factory *m_mdl_factory;
     mi::neuraylib::IExpression_factory *m_expr_factory;
+    mi::base::Handle<mi::neuraylib::IValue_factory> m_value_factory;
     std::ostream &m_out;
     Options const *m_options;
     char const *m_target;

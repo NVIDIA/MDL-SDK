@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_BITSET_H
@@ -43,7 +19,7 @@ namespace mdl {
 ///
 ///
 /// \note VC9 miscompiles this in x64 release mode if the unsigned cast
-///       in "unsigned(bit & 7)" is removed :-(   
+///       in "unsigned(bit & 7)" is removed :-(
 template<typename V, typename A>
 class Bitset_base {
     typedef Bitset_base<V, A> _Myt;
@@ -83,29 +59,46 @@ public:
 
     /// Tests if the given bit is set.
     bool test_bit(size_t bit) const {
-        return (m_bits[bit >> 3] & (1U << unsigned(bit & 7))) != 0;
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            return (m_bits[bit >> 3] & (1U << unsigned(bit & 7))) != 0;
+        }
+        return false;
     }
 
     bool is_any_set() const {
-        for (size_t i = 0, n_bytes = N / 8; i < n_bytes; ++i)
-            if (m_bits[i] != 0) return true;
+        for (size_t i = 0, n_bytes = N / 8; i < n_bytes; ++i) {
+            if (m_bits[i] != 0) {
+                return true;
+            }
+        }
         return false;
     }
 
     /// Return the full byte containing the information of the given bit.
     /// Useful for hashing.
     unsigned get_raw_byte(size_t bit) const {
-        return m_bits[bit >> 3];
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            return m_bits[bit >> 3];
+        }
+        return 0;
     }
 
     /// Sets the given bit.
     void set_bit(size_t bit) {
-        m_bits[bit >> 3] |= 1U << unsigned(bit & 7);
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            m_bits[bit >> 3] |= 1U << unsigned(bit & 7);
+        }
     }
 
     /// Clears the given bit.
     void clear_bit(size_t bit) {
-        m_bits[bit >> 3] &= ~(1U << unsigned(bit & 7));
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            m_bits[bit >> 3] &= ~(1U << unsigned(bit & 7));
+        }
     }
 
     /// Sets all bits
@@ -129,7 +122,9 @@ public:
 
     /// Returns true, iff the content the given bitset is identical to the content of this bitset.
     bool operator==(_Myt const &o) const {
-        if (get_size() != o.get_size()) return false;
+        if (get_size() != o.get_size()) {
+            return false;
+        }
         return memcmp(m_bits.data(), o.m_bits.data(), get_size()) == 0;
     }
 
@@ -143,8 +138,9 @@ public:
     bool operator<=(_Myt const &o) const {
         if (get_size() != o.get_size()) return false;
         for (size_t i = 0, n_bytes = (N + 7) / 8; i < n_bytes; ++i) {
-            if ((m_bits[i] & o.m_bits[i]) != m_bits[i])
+            if ((m_bits[i] & o.m_bits[i]) != m_bits[i]) {
                 return false;
+            }
         }
         return true;
     }
@@ -233,17 +229,27 @@ public:
 
     /// Tests if the given bit is set.
     bool test_bit(size_t bit) const {
-        return (m_bits[bit >> 3] & (1U << unsigned(bit & 7))) != 0;
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            return (m_bits[bit >> 3] & (1U << unsigned(bit & 7))) != 0;
+        }
+        return false;
     }
 
     /// Sets the given bit.
     void set_bit(size_t bit) {
-        m_bits[bit >> 3] |= 1U << unsigned(bit & 7);
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            m_bits[bit >> 3] |= 1U << unsigned(bit & 7);
+        }
     }
 
     /// Clears the given bit.
     void clear_bit(size_t bit) {
-        m_bits[bit >> 3] &= ~(1U << unsigned(bit & 7));
+        MDL_ASSERT(bit < N);
+        if (bit < N) {
+            m_bits[bit >> 3] &= ~(1U << unsigned(bit & 7));
+        }
     }
 
     /// Clears all bits.
@@ -309,15 +315,17 @@ public:
 
     /// Sets the given bit.
     void set_bit(size_t bit) {
-        if (bit >= m_size)
+        if (bit >= m_size) {
             grow(bit);
+        }
         m_bits[bit >> 3] |= 1U << unsigned(bit & 7);
     }
 
     /// Clears the given bit.
     void clear_bit(size_t bit) {
-        if (bit >= m_size)
+        if (bit >= m_size) {
             return;
+        }
         m_bits[bit >> 3] &= ~(1U << unsigned(bit & 7));
     }
 
@@ -336,8 +344,9 @@ public:
 private:
     /// Grow the set to at least bit bits
     void grow(size_t bit) {
-        if (bit < m_size)
+        if (bit < m_size) {
             return;
+        }
 
         size_t n_size = (bit >> 8) + 8;
 

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_IMAGE_IMAGE_IMAGE_MIPMAP_IMPL_H
@@ -41,7 +17,7 @@
 #include <vector>
 #include <boost/core/noncopyable.hpp>
 
-namespace mi { namespace neuraylib { class IReader; } }
+namespace mi { namespace neuraylib { class IColor_space; class IReader; } }
 
 namespace MI {
 
@@ -72,24 +48,23 @@ public:
 
     /// Constructor.
     ///
-    /// Creates a memory-based mipmap with given pixel type, width, height, and layers of the
-    /// base level.
+    /// Creates a memory-based mipmap with given pixel type, width, height, layers, and color space
+    /// of the base level.
     ///
     /// \param pixel_type         The desired pixel type.
     /// \param width              The desired width.
     /// \param height             The desired height.
     /// \param layers             The desired number of layers (depth).
     /// \param is_cubemap         Flag that indicates whether this mipmap represents a cubemap.
-    /// \param gamma              The desired gamma value. The special value 0.0 represents the
-    ///                           default gamma which is 1.0 for HDR pixel types and 2.2 for LDR
-    ///                           pixel types.
+    /// \param color_space        The desired color space. A null pointer selects the default color
+    ///                           space for the pixel type.
     Mipmap_impl(
         Pixel_type pixel_type,
         mi::Uint32 width,
         mi::Uint32 height,
         mi::Uint32 layers,
         bool is_cubemap,
-        mi::Float32 gamma);
+        const mi::neuraylib::IColor_space* color_space);
 
     /// Constructor.
     ///
@@ -174,14 +149,17 @@ public:
     ///
     /// Creates a memory-based mipmap with given canvases, starting from the base level.
     ///
-    /// Note that the canvases are not copied, but shared. See Image_module::copy_canvas() if
+    /// Note that the canvases are not copied, but shared. See Image_module::clone_canvas() if
     /// sharing is not desired.
     ///
-    /// \param canvases     The array of canvases to create the mipmap from, starting with the base
-    ///                     level.
-    /// \param is_cubemap   Flag that indicates whether this mipmap represents a cubemap.
+    /// \param canvases       The array of canvases to create the mipmap from, starting with the
+    ///                       base level.
+    /// \param is_cubemap     Flag that indicates whether this mipmap represents a cubemap.
+    /// \param legacy_gamma   The legacy gamma value of the base image.
     Mipmap_impl(
-        std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases, bool is_cubemap);
+        std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases,
+        bool is_cubemap,
+        mi::Float32 legacy_gamma);
 
     // methods of mi::neuraylib::IMipmap
 
@@ -192,6 +170,8 @@ public:
     mi::neuraylib::ICanvas* get_level( mi::Uint32 level);
 
     bool get_is_cubemap() const { return m_is_cubemap; }
+
+    mi::Float32 get_legacy_gamma() const { return m_legacy_gamma; }
 
     mi::Size get_size() const;
 
@@ -227,6 +207,9 @@ private:
 
     /// Flag for cubemaps.
     bool m_is_cubemap;
+
+    /// Legacy gamma value of the base image.
+    mi::Float32 m_legacy_gamma;
 };
 
 } // namespace IMAGE

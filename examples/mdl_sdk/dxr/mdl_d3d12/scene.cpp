@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "scene.h"
@@ -35,6 +11,7 @@
 #include "mdl_material_description.h"
 #include "mdl_material_library.h"
 #include "mdl_sdk.h"
+#include "window.h"
 
 
 namespace mi { namespace examples { namespace mdl_d3d12
@@ -1097,9 +1074,6 @@ Camera::~Camera()
 
 void Camera::update(const DirectX::XMMATRIX& global_transform, bool transform_changed)
 {
-    if (!m_projection_changed && !transform_changed)
-        return;
-
     if (transform_changed)
     {
         Camera::Constants& data = m_constants->data();
@@ -1116,6 +1090,22 @@ void Camera::update(const DirectX::XMMATRIX& global_transform, bool transform_ch
 
         m_projection_changed = false;
     }
+
+    // Update unconditionally: a resize can change the pixel footprint without changing
+    // the camera transform or aspect ratio. Match the perspective ray generation, including
+    // its downward screen Y axis. float4 storage matches HLSL constant-buffer packing.
+    Camera::Constants& data = m_constants->data();
+    const float width = float(std::max(size_t(1), m_app->get_window()->get_width()));
+    const float height = float(std::max(size_t(1), m_app->get_window()->get_height()));
+    const float half_height = std::tan(m_field_of_view * 0.5f);
+    DirectX::XMStoreFloat4(&data.pixel_step_x, DirectX::XMVector3TransformNormal(
+        DirectX::XMVectorSet(2.0f * half_height * m_aspect_ratio / width, 0, 0, 0),
+        global_transform));
+    DirectX::XMStoreFloat4(&data.pixel_step_y, DirectX::XMVector3TransformNormal(
+        DirectX::XMVectorSet(0, -2.0f * half_height / height, 0, 0), global_transform));
+    const DirectX::XMMATRIX world_to_camera = DirectX::XMMatrixInverse(nullptr, global_transform);
+    DirectX::XMStoreFloat4(&data.camera_depth_axis, DirectX::XMVector3TransformNormal(
+        DirectX::XMVectorSet(0, 0, -1, 0), DirectX::XMMatrixTranspose(world_to_camera)));
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file
 /// \brief Loads an MDL material and exports a projected simplified MDL material
@@ -88,7 +64,8 @@ void usage(bool ok = false) {
                                     "for all loaded distiller targets.\n"
         "    -class                 uses class instead of instance compilation.\n"
         "                           Note: exports only a material instance though.\n"
-        "    -export-spec <v>       MDL version used for export: auto, 1.3, 1.6, or 1.7\n"
+        "    -export-spec <v>       MDL version used for export: auto, 1.3, 1.6, 1.7,\n"
+        "                           1.8, 1.9, 1.10, 1.11, or 1.12\n"
         "    -dist-supp-file <name> alternate filename for distilling support module.\n"
         "    -no-layer-normal       do not copy layer normal to global normal map.\n"
         "    -merge-metal-and-base-color (true|false)\n"
@@ -748,6 +725,8 @@ int main( int argc, char* argv[]) {
                     options.export_spec = mdl_spec_1_10;
                 else if (0 == strcmp("1.11", argv[i]))
                     options.export_spec = mdl_spec_1_11;
+                else if (0 == strcmp("1.12", argv[i]))
+                    options.export_spec = mdl_spec_1_12;
                 else {
                     std::cerr << "Error: unknown argument for -export-spec parameter <v>.\n";
                     usage();

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -36,7 +12,10 @@
 #include <base/data/db/i_db_transaction.h>
 #include <io/scene/bsdf_measurement/i_bsdf_measurement.h>
 #include <io/scene/lightprofile/i_lightprofile.h>
+#include <io/scene/mdl_elements/mdl_elements_utilities.h>
 #include <io/scene/texture/i_texture.h>
+#include <io/scene/dbimage/i_dbimage.h>
+
 
 #include "neuray_expression_impl.h"
 #include "neuray_transaction_impl.h"
@@ -185,13 +164,18 @@ const mi::neuraylib::IValue* Value_struct::get_value( mi::Size index) const
 mi::neuraylib::IValue* Value_struct::get_value( mi::Size index)
 {
     mi::base::Handle<MDL::IValue> result_int( m_value->get_value( index));
+    if( result_int)
+        m_value->set_origin_identifier( nullptr);
     return m_vf->create( result_int.get(), m_owner.get());
 }
 
 mi::Sint32 Value_struct::set_value( mi::Size index, mi::neuraylib::IValue* value)
 {
     mi::base::Handle<MDL::IValue> value_int( NEURAY::get_internal_value( value));
-    return m_value->set_value( index, value_int.get());
+    mi::Sint32 result = m_value->set_value( index, value_int.get());
+    if( result == 0)
+        m_value->set_origin_identifier( nullptr);
+    return result;
 }
 
 const mi::neuraylib::IValue* Value_struct::get_field( const char* name) const
@@ -203,13 +187,18 @@ const mi::neuraylib::IValue* Value_struct::get_field( const char* name) const
 mi::neuraylib::IValue* Value_struct::get_field( const char* name)
 {
     mi::base::Handle<MDL::IValue> result_int( m_value->get_field( name));
+    if( result_int)
+        m_value->set_origin_identifier( nullptr);
     return m_vf->create( result_int.get(), m_owner.get());
 }
 
 mi::Sint32 Value_struct::set_field( const char* name, mi::neuraylib::IValue* value)
 {
     mi::base::Handle<MDL::IValue> value_int( NEURAY::get_internal_value( value));
-    return m_value->set_field( name, value_int.get());
+    mi::Sint32 result = m_value->set_field( name, value_int.get());
+    if( result == 0)
+        m_value->set_origin_identifier( nullptr);
+    return result;
 }
 
 const char* Value_texture::get_value() const
@@ -247,35 +236,90 @@ const char* Value_texture::get_file_path() const
     return !result.empty() ? m_string_cache.add( result) : nullptr;
 }
 
-mi::Float32 Value_texture::get_gamma() const
+const mi::neuraylib::IValue_struct* Value_texture::get_color_space() const
 {
+    auto create_default_color_space = [this]() {
+        mi::base::Handle<const MDL::IValue_struct> color_space_int( m_value->get_color_space());
+        return m_vf->create<mi::neuraylib::IValue_struct>( color_space_int.get(), m_owner.get());
+    };
+
+    if( m_value->get_mode() == MDL::NOT_RESOLVED)
+        return create_default_color_space();
+
+    DB::Tag texture_tag = m_value->get_value();
+    if( !texture_tag)
+        return create_default_color_space();
+
     auto* transaction_impl = static_cast<Transaction_impl*>( m_transaction.get());
     DB::Transaction* db_transaction = transaction_impl->get_db_transaction();
-    DB::Tag texture_tag = m_value->get_value();
-    if( !texture_tag) {
-        // Misuse the unresolved MDL file path to detect whether the texture is really invalid or
-        // was just not loaded.
-        return m_value->get_unresolved_file_path()[0] != '\0' ? m_value->get_gamma() : 0.0f;
-    }
 
-    DB::Access<TEXTURE::Texture> tex( texture_tag, db_transaction);
-    return tex ? tex->get_gamma() : m_value->get_gamma();
+    DB::Access<TEXTURE::Texture> texture( texture_tag, db_transaction);
+    if( !texture)
+        return create_default_color_space();
+
+    mi::base::Handle<MDL::IValue_factory> value_factory(
+        m_vf->get_internal_value_factory());
+    mi::base::Handle<MDL::IValue_struct> color_space_int(
+        MDL::convert_color_space( value_factory.get(), texture->get_color_space()));
+    if( !color_space_int)
+        return create_default_color_space();
+
+    return m_vf->create<mi::neuraylib::IValue_struct>( color_space_int.get(), m_owner.get());
 }
 
 const char* Value_texture::get_selector() const
 {
+    if( m_value->get_mode() == MDL::NOT_RESOLVED)
+        return m_string_cache.add( m_value->get_selector());
+
     auto* transaction_impl = static_cast<Transaction_impl*>( m_transaction.get());
     DB::Transaction* db_transaction = transaction_impl->get_db_transaction();
     DB::Tag texture_tag = m_value->get_value();
-    if( !texture_tag) {
-        // Misuse the unresolved MDL file path to detect whether the texture is really invalid or
-        // was just not loaded.
-        return m_value->get_unresolved_file_path()[0] != '\0' ? m_value->get_selector() : nullptr;
+    if( !texture_tag)
+        return nullptr;
+
+    DB::Access<TEXTURE::Texture> texture( texture_tag, db_transaction);
+    if( !texture.is_valid())
+        return nullptr;
+
+    std::string result = texture->get_selector( db_transaction);
+    return !result.empty() ? m_string_cache.add( result) : nullptr;
+}
+
+bool Value_texture::is_loaded() const
+{
+    if( m_value->get_mode() == MDL::NOT_RESOLVED)
+        return false;
+
+    auto* transaction_impl = static_cast<Transaction_impl*>( m_transaction.get());
+    DB::Transaction* db_transaction = transaction_impl->get_db_transaction();
+    DB::Tag texture_tag = m_value->get_value();
+    if( !texture_tag)
+        return m_value->get_mode() != MDL::NOT_LOADED;
+
+    DB::Access<TEXTURE::Texture> texture( texture_tag, db_transaction);
+    if( !texture.is_valid())
+        return m_value->get_mode() != MDL::NOT_LOADED;
+
+    DB::Tag image_tag = texture->get_image();
+    if( image_tag) {
+        DB::Access<DBIMAGE::Image> image( image_tag, db_transaction);
+        if( !image.is_valid())
+            return m_value->get_mode() != MDL::NOT_LOADED;
+        return image->is_loaded();
     }
 
-    DB::Access<TEXTURE::Texture> tex( texture_tag, db_transaction);
-    std::string result = tex ? tex->get_selector( db_transaction) : std::string();
-    return !result.empty() ? m_string_cache.add( result) : nullptr;
+    return m_value->get_mode() != MDL::NOT_LOADED;
+}
+
+mi::Float32 Value_texture::deprecated_get_gamma() const
+{
+    mi::base::Handle<const mi::neuraylib::IValue_struct> color_space( get_color_space());
+    mi::base::Handle<const MDL::IValue_struct> color_space_int(
+        NEURAY::get_internal_value<MDL::IValue_struct>( color_space.get()));
+    std::optional<TEXTURE::Color_space> color_space_pod =
+        MDL::convert_color_space( color_space_int.get());
+    return color_space_pod ? color_space_pod->project_to_gamma() : 0.0f;
 }
 
 const char* Value_texture::get_owner_module() const
@@ -318,6 +362,24 @@ const char* Value_light_profile::get_file_path() const
     return !result.empty() ? m_string_cache.add( result) : nullptr;
 }
 
+bool Value_light_profile::is_loaded() const
+{
+    if( m_value->get_mode() == MDL::NOT_RESOLVED)
+        return false;
+
+    auto* transaction_impl = static_cast<Transaction_impl*>( m_transaction.get());
+    DB::Transaction* db_transaction = transaction_impl->get_db_transaction();
+    DB::Tag lp_tag = m_value->get_value();
+    if( !lp_tag)
+        return m_value->get_mode() != MDL::NOT_LOADED;
+
+    DB::Access<LIGHTPROFILE::Lightprofile> lp( lp_tag, db_transaction);
+    if( !lp.is_valid())
+        return m_value->get_mode() != MDL::NOT_LOADED;
+
+    return lp->is_loaded();
+}
+
 const char* Value_light_profile::get_owner_module() const
 {
     return m_value->get_owner_module();
@@ -356,6 +418,24 @@ const char* Value_bsdf_measurement::get_file_path() const
     DB::Transaction* db_transaction = transaction_impl->get_db_transaction();
     std::string result = m_value->get_file_path( db_transaction);
     return !result.empty() ? m_string_cache.add( result) : nullptr;
+}
+
+bool Value_bsdf_measurement::is_loaded() const
+{
+    if( m_value->get_mode() == MDL::NOT_RESOLVED)
+        return false;
+
+    auto* transaction_impl = static_cast<Transaction_impl*>( m_transaction.get());
+    DB::Transaction* db_transaction = transaction_impl->get_db_transaction();
+    DB::Tag bsdfm_tag = m_value->get_value();
+    if( !bsdfm_tag)
+        return m_value->get_mode() != MDL::NOT_LOADED;
+
+    DB::Access<BSDFM::Bsdf_measurement> bsdfm( bsdfm_tag, db_transaction);
+    if( !bsdfm.is_valid())
+        return m_value->get_mode() != MDL::NOT_LOADED;
+
+    return bsdfm->is_loaded();
 }
 
 const char* Value_bsdf_measurement::get_owner_module() const
@@ -661,6 +741,79 @@ const mi::IString* Value_factory::dump(
     return m_vf->dump( db_transaction, list_int.get(), name, depth);
 }
 
+mi::neuraylib::IValue_struct* Value_factory::create_color_space(
+    const mi::Float32_2_struct& red_primary,
+    const mi::Float32_2_struct& green_primary,
+    const mi::Float32_2_struct& blue_primary,
+    const mi::Float32_2_struct& white_point,
+    mi::Float32 gamma,
+    mi::Float32 linear_bias,
+    const mi::Float32_2_struct& adaptation_white_point,
+    const char* origin_identifier) const
+{
+    mi::base::Handle<MDL::IValue_struct> result_int( m_vf->create_color_space(
+        get_db_transaction(),
+        red_primary,
+        green_primary,
+        blue_primary,
+        white_point,
+        gamma,
+        linear_bias,
+        adaptation_white_point,
+        origin_identifier));
+    if( !result_int)
+        return nullptr;
+
+    return new Value_struct( this, result_int.get(), /*owner*/ nullptr);
+}
+
+mi::neuraylib::IValue_struct* Value_factory::create_color_space(
+    const char* origin_identifier) const
+{
+    mi::base::Handle<MDL::IValue_struct> result_int(
+        m_vf->create_color_space( get_db_transaction(), origin_identifier));
+    if( !result_int)
+        return nullptr;
+
+    return new Value_struct( this, result_int.get(), /*owner*/ nullptr);
+}
+
+mi::neuraylib::IValue_struct* Value_factory::create_color_space( mi::Float32 gamma) const
+{
+    mi::base::Handle<MDL::IValue_struct> result_int( m_vf->create_color_space( gamma));
+    if( !result_int)
+        return nullptr;
+
+    return new Value_struct( this, result_int.get(), /*owner*/ nullptr);
+}
+
+mi::neuraylib::IValue_struct* Value_factory::convert_color_space(
+    const mi::neuraylib::IColor_space* color_space) const
+{
+    mi::base::Handle<MDL::IValue_struct> result_int(
+        m_vf->convert_color_space( get_db_transaction(), color_space));
+    if( !result_int)
+        return nullptr;
+
+    return new Value_struct( this, result_int.get(), /*owner*/ nullptr);
+}
+
+mi::neuraylib::IColor_space* Value_factory::convert_color_space(
+    const mi::neuraylib::IValue_struct* color_space) const
+{
+    mi::base::Handle<const MDL::IValue_struct> color_space_int(
+        get_internal_value<MDL::IValue_struct>( color_space));
+    return m_vf->convert_color_space( color_space_int.get());
+}
+
+mi::Float32 Value_factory::project_to_gamma(
+    const mi::neuraylib::IValue_struct* color_space) const
+{
+    mi::base::Handle<const MDL::IValue_struct> color_space_int(
+        get_internal_value<MDL::IValue_struct>( color_space));
+    return m_vf->project_to_gamma( color_space_int.get());
+}
+
 mi::neuraylib::IValue* Value_factory::create(
     MDL::IValue* value, const mi::base::IInterface* owner) const
 {
@@ -776,3 +929,4 @@ DB::Transaction* Value_factory::get_db_transaction() const
 } // namespace NEURAY
 
 } // namespace MI
+

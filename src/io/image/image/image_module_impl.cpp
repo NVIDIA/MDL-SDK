@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -31,6 +7,7 @@
 #include "image_module_impl.h"
 
 #include <mi/base/handle.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/iimage_plugin.h>
 #include <mi/neuraylib/imap.h>
 #include <mi/neuraylib/inumber.h>
@@ -38,8 +15,8 @@
 #include <mi/neuraylib/iplugin_api.h>
 #include <mi/math/color.h>
 
+#include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -61,12 +38,10 @@
 #include "i_image_pixel_conversion.h"
 #include "i_image_utilities.h"
 #include "image_canvas_impl.h"
+#include "image_color_space_impl.h"
 #include "image_image_api_impl.h"
 #include "image_mipmap_impl.h"
 #include "image_tile_impl.h"
-
-
-namespace fs = std::filesystem;
 
 namespace MI {
 
@@ -164,16 +139,16 @@ IMipmap* Image_module_impl::create_mipmap(
     mi::Uint32 height,
     mi::Uint32 layers,
     bool is_cubemap,
-    mi::Float32 gamma) const
+    const mi::neuraylib::IColor_space* color_space) const
 {
-    if( pixel_type == PT_UNDEF || width == 0 || height == 0 || layers == 0 || gamma < 0)
+    if( pixel_type == PT_UNDEF || width == 0 || height == 0 || layers == 0)
         return nullptr;
 
     if( is_cubemap && layers != 6)
         return nullptr;
 
     try {
-        return new Mipmap_impl( pixel_type, width, height, layers, is_cubemap, gamma);
+        return new Mipmap_impl( pixel_type, width, height, layers, is_cubemap, color_space);
     } catch( const std::bad_alloc&) {
         return nullptr;
     }
@@ -230,7 +205,7 @@ IMipmap* Image_module_impl::create_mipmap(
 void Image_module_impl::create_mipmap(
     std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& mipmaps,
     const mi::neuraylib::ICanvas* base_canvas,
-    mi::Float32 gamma) const
+    mi::Float32 gamma_override) const
 {
     const mi::Uint32 width  = base_canvas->get_resolution_x();
     const mi::Uint32 height = base_canvas->get_resolution_y();
@@ -241,6 +216,14 @@ void Image_module_impl::create_mipmap(
     const mi::Uint32 nr_of_levels = mi::math::log2_int( std::min( width, height));
     mipmaps.resize( nr_of_levels);
 
+    // Mipmap filtering accepts only a scalar transfer exponent. Projecting the complete color
+    // space here is an intentional limitation of the current filtering algorithm.
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        base_canvas->get_color_space());
+    mi::Float32 gamma = gamma_override != 0.0f
+        ? gamma_override
+        : project_to_gamma( color_space.get());
+
     const mi::neuraylib::ICanvas* prev_canvas = base_canvas;
     for( mi::Size i = 0; i < nr_of_levels; ++i) {
         mipmaps[i] = create_miplevel( prev_canvas, gamma);
@@ -249,9 +232,11 @@ void Image_module_impl::create_mipmap(
 }
 
 IMipmap* Image_module_impl::create_mipmap(
-    std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases, bool is_cubemap) const
+    std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases,
+    bool is_cubemap,
+    mi::Float32 legacy_gamma) const
 {
-    const mi::Size count = canvases.size();
+    mi::Size count = canvases.size();
     if( count == 0)
         return nullptr;
 
@@ -259,7 +244,12 @@ IMipmap* Image_module_impl::create_mipmap(
         if( !canvases[i])
             return nullptr;
 
-    return new Mipmap_impl( canvases, is_cubemap);
+    if( legacy_gamma == 0.0f) {
+        Pixel_type pixel_type = convert_pixel_type_string_to_enum( canvases[0]->get_type());
+        legacy_gamma = get_default_gamma( pixel_type);
+    }
+
+    return new Mipmap_impl( canvases, is_cubemap, legacy_gamma);
 }
 
 IMipmap* Image_module_impl::create_dummy_mipmap()
@@ -302,7 +292,31 @@ mi::neuraylib::ICanvas* Image_module_impl::create_canvas(
         return nullptr;
 
     try {
-        return new Canvas_impl( pixel_type, width, height, layers, is_cubemap, gamma);
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            create_color_space( gamma == 0.0f ? get_default_gamma( pixel_type) : gamma));
+        return create_canvas(
+            pixel_type, width, height, layers, is_cubemap, color_space.get());
+    } catch( const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+mi::neuraylib::ICanvas* Image_module_impl::create_canvas(
+    Pixel_type pixel_type,
+    mi::Uint32 width,
+    mi::Uint32 height,
+    mi::Uint32 layers,
+    bool is_cubemap,
+    const mi::neuraylib::IColor_space* color_space) const
+{
+    if( pixel_type == PT_UNDEF || width == 0 || height == 0 || layers == 0)
+        return nullptr;
+
+    if( is_cubemap && layers != 6)
+        return nullptr;
+
+    try {
+        return new Canvas_impl( pixel_type, width, height, layers, is_cubemap, color_space);
     } catch( const std::bad_alloc&) {
         return nullptr;
     }
@@ -357,12 +371,10 @@ mi::neuraylib::ICanvas* Image_module_impl::create_canvas(
 }
 
 mi::neuraylib::ICanvas* Image_module_impl::create_canvas(
-    const std::vector<mi::base::Handle<mi::neuraylib::ITile>>& tiles, mi::Float32 gamma) const
+    const std::vector<mi::base::Handle<mi::neuraylib::ITile>>& tiles,
+    const mi::neuraylib::IColor_space* color_space) const
 {
-    if( gamma < 0)
-        return nullptr;
-
-    return new Canvas_impl( tiles, gamma);
+    return new Canvas_impl( tiles, color_space);
 }
 
 mi::neuraylib::ITile* Image_module_impl::create_tile(
@@ -380,20 +392,59 @@ mi::neuraylib::ITile* Image_module_impl::create_tile(
     }
 }
 
-IMipmap* Image_module_impl::copy_mipmap( const IMipmap* other, bool only_first_level) const
+mi::neuraylib::IColor_space* Image_module_impl::create_color_space(
+    const mi::Float32_2_struct& red_primary,
+    const mi::Float32_2_struct& green_primary,
+    const mi::Float32_2_struct& blue_primary,
+    const mi::Float32_2_struct& white_point,
+    mi::Float32 gamma,
+    mi::Float32 linear_bias,
+    const mi::Float32_2_struct& adaptation_white_point,
+    const char* origin_identifier) const
+{
+    return IMAGE::create_color_space(
+        red_primary,
+        green_primary,
+        blue_primary,
+        white_point,
+        gamma,
+        linear_bias,
+        adaptation_white_point,
+        origin_identifier);
+}
+
+mi::neuraylib::IColor_space* Image_module_impl::create_color_space(
+    const char* origin_identifier) const
+{
+    return IMAGE::create_color_space( origin_identifier);
+}
+
+mi::neuraylib::IColor_space* Image_module_impl::create_color_space( mi::Float32 gamma) const
+{
+    return IMAGE::create_color_space( gamma);
+}
+
+mi::Float32 Image_module_impl::project_to_gamma(
+    const mi::neuraylib::IColor_space* color_space) const
+{
+    return IMAGE::project_to_gamma( color_space);
+}
+
+IMipmap* Image_module_impl::clone_mipmap( const IMipmap* other, bool only_first_level) const
 {
     const mi::Uint32 levels = only_first_level ? 1 : other->get_nlevels();
 
     std::vector<mi::base::Handle<mi::neuraylib::ICanvas> > canvases( levels);
     for( mi::Uint32 i = 0; i < levels; ++i) {
         mi::base::Handle<const mi::neuraylib::ICanvas> other_canvas( other->get_level( i));
-        canvases[i] = copy_canvas( other_canvas.get());
+        canvases[i] = clone_canvas( other_canvas.get());
     }
 
-    return create_mipmap( canvases, other->get_is_cubemap());
+    return create_mipmap(
+        canvases, other->get_is_cubemap(), other->get_legacy_gamma());
 }
 
-mi::neuraylib::ICanvas* Image_module_impl::copy_canvas( const mi::neuraylib::ICanvas* other) const
+mi::neuraylib::ICanvas* Image_module_impl::clone_canvas( const mi::neuraylib::ICanvas* other) const
 {
     const Pixel_type pixel_type = convert_pixel_type_string_to_enum( other->get_type());
     if( pixel_type == PT_UNDEF)
@@ -402,11 +453,10 @@ mi::neuraylib::ICanvas* Image_module_impl::copy_canvas( const mi::neuraylib::ICa
     const mi::Uint32 width  = other->get_resolution_x();
     const mi::Uint32 height = other->get_resolution_y();
     const mi::Uint32 layers = other->get_layers_size();
-    const mi::Float32 gamma = other->get_gamma();
 
     const bool is_cubemap = get_canvas_is_cubemap( other);
 
-    if( pixel_type == PT_UNDEF || width == 0 || height == 0 || layers == 0 || gamma < 0)
+    if( pixel_type == PT_UNDEF || width == 0 || height == 0 || layers == 0)
         return nullptr;
 
     if( is_cubemap && layers != 6)
@@ -419,7 +469,7 @@ mi::neuraylib::ICanvas* Image_module_impl::copy_canvas( const mi::neuraylib::ICa
     }
 }
 
-mi::neuraylib::ITile* Image_module_impl::copy_tile( const mi::neuraylib::ITile* other) const
+mi::neuraylib::ITile* Image_module_impl::clone_tile( const mi::neuraylib::ITile* other) const
 {
     const Pixel_type pixel_type = convert_pixel_type_string_to_enum( other->get_type());
     const mi::Uint32 width  = other->get_resolution_x();
@@ -432,6 +482,20 @@ mi::neuraylib::ITile* Image_module_impl::copy_tile( const mi::neuraylib::ITile* 
     } catch( const std::bad_alloc&) {
         return nullptr;
     }
+}
+
+mi::neuraylib::IColor_space* Image_module_impl::clone_color_space(
+    const mi::neuraylib::IColor_space* color_space) const
+{
+    return IMAGE::clone_color_space( color_space);
+}
+
+mi::Sint32 Image_module_impl::compare_color_spaces(
+    const mi::neuraylib::IColor_space* lhs,
+    const mi::neuraylib::IColor_space* rhs,
+    mi::Float32 epsilon) const
+{
+    return IMAGE::compare_color_spaces( lhs, rhs, epsilon);
 }
 
 mi::Sint32 Image_module_impl::copy_mipmap_data( const IMipmap* source, IMipmap* dest) const
@@ -456,15 +520,17 @@ mi::Sint32 Image_module_impl::copy_canvas_data(
     const mi::neuraylib::ICanvas* source, mi::neuraylib::ICanvas* dest) const
 {
     const mi::Uint32 source_nr_of_layers  = source->get_layers_size();
-    const mi::Float32 source_gamma        = source->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> source_color_space(
+        source->get_color_space());
     // is_cubemap does not really matter and we might not be able to detect it reliably
 
     const mi::Uint32 dest_nr_of_layers  = dest->get_layers_size();
-    const mi::Float32 dest_gamma        = dest->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> dest_color_space(
+        dest->get_color_space());
     // is_cubemap does not really matter and we might not be able to detect it reliably
 
     if(    dest_nr_of_layers  != source_nr_of_layers
-        || dest_gamma         != source_gamma)
+        || compare_color_spaces( source_color_space.get(), dest_color_space.get()) != 0)
         return -1;
 
     for( mi::Uint32 z = 0; z < source_nr_of_layers; ++z) {
@@ -522,7 +588,8 @@ IMipmap* Image_module_impl::convert_mipmap(
         new_canvases[i] = convert_canvas( old_canvas.get(), new_pixel_type);
     }
 
-    return create_mipmap( new_canvases, old_mipmap->get_is_cubemap());
+    return create_mipmap(
+        new_canvases, old_mipmap->get_is_cubemap(), old_mipmap->get_legacy_gamma());
 }
 
 mi::neuraylib::ICanvas* Image_module_impl::convert_canvas(
@@ -536,17 +603,18 @@ mi::neuraylib::ICanvas* Image_module_impl::convert_canvas(
         return nullptr;
 
     if( old_pixel_type == new_pixel_type)
-        return copy_canvas( old_canvas); // faster than the code below
+        return clone_canvas( old_canvas); // faster than the code below
 
     const mi::Uint32 canvas_width  = old_canvas->get_resolution_x();
     const mi::Uint32 canvas_height = old_canvas->get_resolution_y();
     const mi::Uint32 nr_of_layers  = old_canvas->get_layers_size();
     const mi::Size   nr_of_pixels  = (mi::Size)canvas_width * canvas_height;
-    const mi::Float32 gamma        = old_canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        old_canvas->get_color_space());
 
     const bool is_cubemap = get_canvas_is_cubemap( old_canvas);
     mi::neuraylib::ICanvas* new_canvas = new Canvas_impl( new_pixel_type,
-        canvas_width, canvas_height, nr_of_layers, is_cubemap, gamma);
+        canvas_width, canvas_height, nr_of_layers, is_cubemap, color_space.get());
 
     for( mi::Uint32 z = 0; z < nr_of_layers; ++z) {
         mi::base::Handle<const mi::neuraylib::ITile> old_tile( old_canvas->get_tile( z));
@@ -570,7 +638,7 @@ mi::neuraylib::ITile* Image_module_impl::convert_tile(
         return nullptr;
 
     if( old_pixel_type == new_pixel_type)
-        return copy_tile( old_tile); // faster than the code below
+        return clone_tile( old_tile); // faster than the code below
 
     const mi::Uint32 tile_width   = old_tile->get_resolution_x();
     const mi::Uint32 tile_height  = old_tile->get_resolution_y();
@@ -643,7 +711,9 @@ void Image_module_impl::adjust_gamma(
         return;
 
     const Pixel_type pixel_type = convert_pixel_type_string_to_enum( canvas->get_type());
-    const mi::Float32 old_gamma = canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> old_color_space(
+        canvas->get_color_space());
+    mi::Float32 old_gamma = project_to_gamma( old_color_space.get());
     if( old_gamma <= 0.0f || new_gamma == old_gamma)
         return;
 
@@ -652,7 +722,7 @@ void Image_module_impl::adjust_gamma(
     const mi::Uint32 canvas_width  = canvas->get_resolution_x();
     const mi::Uint32 canvas_height = canvas->get_resolution_y();
     const mi::Uint32 nr_of_layers  = canvas->get_layers_size();
-    const mi::Size   nr_of_pixels  = (mi::Size)canvas_width * canvas_height;
+    const mi::Size   nr_of_pixels  = static_cast<mi::Size>( canvas_width) * canvas_height;
 
     switch( pixel_type) {
         case PT_COLOR:
@@ -661,7 +731,7 @@ void Image_module_impl::adjust_gamma(
         case PT_FLOAT32_2:
         case PT_FLOAT32_3:
         case PT_FLOAT32_4: {
-            const mi::Uint32 components = get_components_per_pixel(pixel_type);
+            const mi::Uint32 components = get_components_per_pixel( pixel_type);
             for( mi::Uint32 z = 0; z < nr_of_layers; ++z) {
                 mi::base::Handle<mi::neuraylib::ITile> tile( canvas->get_tile( z));
                 ASSERT( M_IMAGE, tile->get_resolution_x() == canvas_width);
@@ -671,15 +741,19 @@ void Image_module_impl::adjust_gamma(
             }
             break;
         }
-        case PT_SINT8:  case PT_RGB:    case PT_RGBA:
-        case PT_SINT32: case PT_RGB_16: case PT_RGBA_16:
-            LOG::mod_log->warning(M_IMAGE, LOG::Mod_log::C_IO,
+        case PT_SINT8:
+        case PT_RGB:
+        case PT_RGBA:
+        case PT_SINT32:
+        case PT_RGB_16:
+        case PT_RGBA_16:
+            LOG::mod_log->warning( M_IMAGE, LOG::Mod_log::C_IO,
                 "Adjusting gamma for pixel type \"%s\", which can lead to banding/quantization"
                 "artifacts.", canvas->get_type());
             [[fallthrough]];
         case PT_RGBE:
         case PT_RGBEA: {
-            std::vector<mi::Float32> buffer(4*nr_of_pixels);
+            std::vector<mi::Float32> buffer( 4*nr_of_pixels);
             for( mi::Uint32 z = 0; z < nr_of_layers; ++z) {
                 mi::base::Handle<mi::neuraylib::ITile> tile( canvas->get_tile( z));
                 void* data = tile->get_data();
@@ -693,7 +767,202 @@ void Image_module_impl::adjust_gamma(
             return;
     }
 
-    canvas->set_gamma( new_gamma);
+    mi::base::Handle<mi::neuraylib::IColor_space> new_color_space(
+        create_color_space( new_gamma));
+    [[maybe_unused]] mi::Sint32 result = canvas->set_color_space( new_color_space.get());
+    ASSERT( M_IMAGE, result == 0);
+}
+
+namespace {
+
+/// Returns whether conversion of this pixel type can introduce quantization artifacts.
+bool is_integer_pixel_type( Pixel_type pixel_type)
+{
+    return pixel_type == PT_SINT8 || pixel_type == PT_RGB || pixel_type == PT_RGBA
+        || pixel_type == PT_SINT32 || pixel_type == PT_RGB_16 || pixel_type == PT_RGBA_16;
+}
+
+/// Converts one tile using an already prepared color-space conversion.
+void convert_tile_color_space(
+    mi::neuraylib::ITile* tile,
+    Pixel_type pixel_type,
+    mi::Size count,
+    const Color_space_conversion& conversion,
+    std::vector<mi::Float32>& buffer)
+{
+    auto* data = tile->get_data();
+    switch( pixel_type) {
+        case PT_FLOAT32:
+            apply_color_space_conversion(
+                static_cast<mi::Float32*>( data), count, 1, 1, conversion);
+            return;
+        case PT_FLOAT32_2:
+            apply_color_space_conversion(
+                static_cast<mi::Float32*>( data), count, 2, 2, conversion);
+            return;
+        case PT_RGB_FP:
+        case PT_FLOAT32_3:
+            apply_color_space_conversion(
+                static_cast<mi::Float32*>( data), count, 3, 3, conversion);
+            return;
+        case PT_COLOR:
+        case PT_FLOAT32_4:
+            apply_color_space_conversion(
+                static_cast<mi::Float32*>( data), count, 3, 4, conversion);
+            return;
+        case PT_SINT8:
+            buffer.resize( count);
+            convert( data, buffer.data(), pixel_type, PT_FLOAT32, count);
+            apply_color_space_conversion( buffer.data(), count, 1, 1, conversion);
+            convert( buffer.data(), data, PT_FLOAT32, pixel_type, count);
+            return;
+        case PT_RGB:
+        case PT_RGBE:
+        case PT_RGB_16:
+            buffer.resize( 3 * count);
+            convert( data, buffer.data(), pixel_type, PT_RGB_FP, count);
+            apply_color_space_conversion( buffer.data(), count, 3, 3, conversion);
+            convert( buffer.data(), data, PT_RGB_FP, pixel_type, count);
+            return;
+        case PT_RGBA:
+        case PT_RGBEA:
+        case PT_SINT32:
+        case PT_RGBA_16:
+            buffer.resize( 4 * count);
+            convert( data, buffer.data(), pixel_type, PT_COLOR, count);
+            apply_color_space_conversion( buffer.data(), count, 3, 4, conversion);
+            convert( buffer.data(), data, PT_COLOR, pixel_type, count);
+            return;
+        case PT_UNDEF:
+            return;
+    }
+}
+
+} // anonymous namespace
+
+mi::Sint32 Image_module_impl::convert_color_space(
+    mi::neuraylib::ITile* tile,
+    const mi::neuraylib::IColor_space* old_color_space,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    if( !tile || !old_color_space || !new_color_space)
+        return -1;
+
+    Pixel_type pixel_type = convert_pixel_type_string_to_enum( tile->get_type());
+    if( pixel_type == PT_UNDEF)
+        return -4;
+
+    if( is_unsupported_color_space( old_color_space)
+        || is_unsupported_color_space( new_color_space))
+        return -2;
+
+    if( compare_color_spaces( old_color_space, new_color_space) == 0)
+        return 0;
+
+    Color_space_conversion conversion;
+    if( !prepare_color_space_conversion(
+            old_color_space, new_color_space, adapt_white_point, conversion))
+        return -3;
+
+    if( is_integer_pixel_type( pixel_type))
+        LOG::mod_log->warning( M_IMAGE, LOG::Mod_log::C_IO,
+            "Converting the color space for pixel type \"%s\", which can lead to "
+            "banding/quantization artifacts.", tile->get_type());
+
+    mi::Size count = static_cast<mi::Size>( tile->get_resolution_x()) * tile->get_resolution_y();
+    std::vector<mi::Float32> buffer;
+    convert_tile_color_space( tile, pixel_type, count, conversion, buffer);
+    return 0;
+}
+
+mi::Sint32 Image_module_impl::convert_color_space(
+    mi::neuraylib::ICanvas* canvas,
+    const mi::neuraylib::IColor_space* old_color_space,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    if( !canvas || !old_color_space || !new_color_space)
+        return -1;
+
+    Pixel_type pixel_type = convert_pixel_type_string_to_enum( canvas->get_type());
+    if( pixel_type == PT_UNDEF)
+        return -4;
+
+    if( is_unsupported_color_space( old_color_space)
+        || is_unsupported_color_space( new_color_space))
+        return -2;
+
+    if( compare_color_spaces( old_color_space, new_color_space) == 0) {
+        mi::Sint32 result = canvas->set_color_space( new_color_space);
+        ASSERT( M_IMAGE, result == 0);
+        return result;
+    }
+
+    Color_space_conversion conversion;
+    if( !prepare_color_space_conversion(
+            old_color_space, new_color_space, adapt_white_point, conversion))
+        return -3;
+
+    if( is_integer_pixel_type( pixel_type))
+        LOG::mod_log->warning( M_IMAGE, LOG::Mod_log::C_IO,
+            "Converting the color space for pixel type \"%s\", which can lead to "
+            "banding/quantization artifacts.", canvas->get_type());
+
+    mi::Size count
+        = static_cast<mi::Size>( canvas->get_resolution_x()) * canvas->get_resolution_y();
+    std::vector<mi::Float32> buffer;
+    for( mi::Uint32 z = 0; z < canvas->get_layers_size(); ++z) {
+        mi::base::Handle<mi::neuraylib::ITile> tile( canvas->get_tile( z));
+        ASSERT( M_IMAGE, tile);
+        convert_tile_color_space( tile.get(), pixel_type, count, conversion, buffer);
+    }
+
+    mi::Sint32 result = canvas->set_color_space( new_color_space);
+    ASSERT( M_IMAGE, result == 0);
+    return result;
+}
+
+mi::Sint32 Image_module_impl::convert_color_space(
+    mi::neuraylib::ICanvas* canvas,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    mi::base::Handle<const mi::neuraylib::IColor_space> old_color_space(
+        canvas ? canvas->get_color_space() : nullptr);
+    ASSERT( M_IMAGE, !canvas || old_color_space);
+    return convert_color_space(
+        canvas, old_color_space.get(), new_color_space, adapt_white_point);
+}
+
+mi::Sint32 Image_module_impl::convert_color_space(
+    mi::Float32* data,
+    mi::Size count,
+    mi::Size channels,
+    mi::Size stride,
+    const mi::neuraylib::IColor_space* old_color_space,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    if( !data || !old_color_space || !new_color_space)
+        return -1;
+    if( channels < 1 || channels > 3 || stride < channels)
+        return -5;
+
+    if( is_unsupported_color_space( old_color_space)
+        || is_unsupported_color_space( new_color_space))
+        return -2;
+
+    if( compare_color_spaces( old_color_space, new_color_space) == 0)
+        return 0;
+
+    Color_space_conversion conversion;
+    if( !prepare_color_space_conversion(
+            old_color_space, new_color_space, adapt_white_point, conversion))
+        return -3;
+
+    apply_color_space_conversion( data, count, channels, stride, conversion);
+    return 0;
 }
 
 Pixel_type Image_module_impl::get_pixel_type_for_channel(
@@ -717,7 +986,8 @@ IMipmap* Image_module_impl::extract_channel(
         new_canvases[i] = extract_channel( old_canvas.get(), selector);
     }
 
-    return create_mipmap( new_canvases, old_mipmap->get_is_cubemap());
+    return create_mipmap(
+        new_canvases, old_mipmap->get_is_cubemap(), old_mipmap->get_legacy_gamma());
 }
 
 mi::neuraylib::ICanvas* Image_module_impl::extract_channel(
@@ -746,11 +1016,12 @@ mi::neuraylib::ICanvas* Image_module_impl::extract_channel(
     const mi::Uint32 canvas_height = old_canvas->get_resolution_y();
     const mi::Uint32 nr_of_layers  = old_canvas->get_layers_size();
     const mi::Size   nr_of_pixels  = (mi::Size)canvas_width * canvas_height;
-    const mi::Float32 gamma        = old_canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        old_canvas->get_color_space());
 
     const bool is_cubemap = get_canvas_is_cubemap( old_canvas);
     mi::neuraylib::ICanvas* new_canvas = new Canvas_impl( new_pixel_type,
-        canvas_width, canvas_height, nr_of_layers, is_cubemap, gamma);
+        canvas_width, canvas_height, nr_of_layers, is_cubemap, color_space.get());
 
     const mi::Size channel_index = get_channel_index( selector);
 
@@ -815,6 +1086,7 @@ void Image_module_impl::serialize_mipmap(
     }
 
     serializer->write( mipmap->get_is_cubemap());
+    serializer->write( mipmap->get_legacy_gamma());
 }
 
 IMipmap* Image_module_impl::deserialize_mipmap( SERIAL::Deserializer* deserializer) const
@@ -829,7 +1101,10 @@ IMipmap* Image_module_impl::deserialize_mipmap( SERIAL::Deserializer* deserializ
     bool is_cubemap;
     deserializer->read( &is_cubemap);
 
-    return create_mipmap( canvases, is_cubemap);
+    mi::Float32 legacy_gamma;
+    deserializer->read( &legacy_gamma);
+
+    return create_mipmap( canvases, is_cubemap, legacy_gamma);
 }
 
 void Image_module_impl::serialize_canvas(
@@ -839,7 +1114,8 @@ void Image_module_impl::serialize_canvas(
     const mi::Uint32 canvas_width  = canvas->get_resolution_x();
     const mi::Uint32 canvas_height = canvas->get_resolution_y();
     const mi::Uint32 nr_of_layers  = canvas->get_layers_size();
-    const mi::Float32 gamma        = canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        canvas->get_color_space());
 
     const bool is_cubemap = get_canvas_is_cubemap( canvas);
 
@@ -848,7 +1124,7 @@ void Image_module_impl::serialize_canvas(
     serializer->write( canvas_height);
     serializer->write( nr_of_layers);
     serializer->write( is_cubemap);
-    serializer->write( gamma);
+    serialize_color_space( serializer, color_space.get());
 
     const mi::Uint32 bytes_per_pixel = get_bytes_per_pixel( pixel_type);
     const mi::Size count = static_cast<mi::Size>( canvas_width) * canvas_height * bytes_per_pixel;
@@ -867,7 +1143,6 @@ mi::neuraylib::ICanvas* Image_module_impl::deserialize_canvas(
     mi::Uint32 canvas_height;
     mi::Uint32 nr_of_layers;
     bool is_cubemap;
-    mi::Float32 gamma;
 
     mi::Uint32 pixel_type_as_uint32;
     deserializer->read( &pixel_type_as_uint32);
@@ -876,10 +1151,16 @@ mi::neuraylib::ICanvas* Image_module_impl::deserialize_canvas(
     deserializer->read( &canvas_height);
     deserializer->read( &nr_of_layers);
     deserializer->read( &is_cubemap);
-    deserializer->read( &gamma);
+    mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+        deserialize_color_space( deserializer));
 
-    mi::neuraylib::ICanvas* canvas = create_canvas( pixel_type,
-        canvas_width, canvas_height, nr_of_layers, is_cubemap, gamma);
+    mi::neuraylib::ICanvas* canvas = new Canvas_impl(
+        pixel_type,
+        canvas_width,
+        canvas_height,
+        nr_of_layers,
+        is_cubemap,
+        color_space.get());
 
     const mi::Uint32 bytes_per_pixel = get_bytes_per_pixel( pixel_type);
     const mi::Size count = static_cast<mi::Size>( canvas_width) * canvas_height * bytes_per_pixel;
@@ -932,6 +1213,68 @@ mi::neuraylib::ITile* Image_module_impl::deserialize_tile(
     return tile;
 }
 
+void Image_module_impl::serialize_color_space(
+    SERIAL::Serializer* serializer, const mi::neuraylib::IColor_space* color_space) const
+{
+    mi::Float32_2_struct red_primary   = color_space->get_red_primary();
+    mi::Float32_2_struct green_primary = color_space->get_green_primary();
+    mi::Float32_2_struct blue_primary  = color_space->get_blue_primary();
+    mi::Float32_2_struct white_point   = color_space->get_white_point();
+    mi::Float32_2_struct adaptation_white_point = color_space->get_adaptation_white_point();
+    const char* origin_identifier = color_space->get_origin_identifier();
+
+    serializer->write( red_primary.x);
+    serializer->write( red_primary.y);
+    serializer->write( green_primary.x);
+    serializer->write( green_primary.y);
+    serializer->write( blue_primary.x);
+    serializer->write( blue_primary.y);
+    serializer->write( white_point.x);
+    serializer->write( white_point.y);
+    serializer->write( color_space->get_gamma());
+    serializer->write( color_space->get_linear_bias());
+    serializer->write( adaptation_white_point.x);
+    serializer->write( adaptation_white_point.y);
+    SERIAL::write( serializer, std::string( origin_identifier ? origin_identifier : ""));
+}
+
+mi::neuraylib::IColor_space* Image_module_impl::deserialize_color_space(
+    SERIAL::Deserializer* deserializer) const
+{
+    mi::Float32_2_struct red_primary;
+    mi::Float32_2_struct green_primary;
+    mi::Float32_2_struct blue_primary;
+    mi::Float32_2_struct white_point;
+    mi::Float32 gamma;
+    mi::Float32 linear_bias;
+    mi::Float32_2_struct adaptation_white_point;
+    std::string origin_identifier;
+
+    deserializer->read( &red_primary.x);
+    deserializer->read( &red_primary.y);
+    deserializer->read( &green_primary.x);
+    deserializer->read( &green_primary.y);
+    deserializer->read( &blue_primary.x);
+    deserializer->read( &blue_primary.y);
+    deserializer->read( &white_point.x);
+    deserializer->read( &white_point.y);
+    deserializer->read( &gamma);
+    deserializer->read( &linear_bias);
+    deserializer->read( &adaptation_white_point.x);
+    deserializer->read( &adaptation_white_point.y);
+    SERIAL::read( deserializer, &origin_identifier);
+
+    return create_color_space(
+        red_primary,
+        green_primary,
+        blue_primary,
+        white_point,
+        gamma,
+        linear_bias,
+        adaptation_white_point,
+        origin_identifier.empty() ? nullptr : origin_identifier.c_str());
+}
+
 bool Image_module_impl::export_canvas(
     const mi::neuraylib::ICanvas* canvas_ptr,
     const char* output_filename,
@@ -964,7 +1307,8 @@ bool Image_module_impl::export_canvas(
     const Pixel_type export_pixel_type_enum = convert_pixel_type_string_to_enum( export_pixel_type);
     const int canvas_bpc = get_bytes_per_component( canvas_pixel_type_enum);
     const int export_bpc = get_bytes_per_component( export_pixel_type_enum);
-    const mi::Float32 export_default_gamma = get_default_gamma( export_pixel_type_enum);
+    mi::base::Handle<const mi::neuraylib::IColor_space> export_default_color_space(
+        create_color_space( get_default_color_space_for_export( export_pixel_type_enum)));
 
     // Convert pixel type before potential gamma conversion if bytes per component increases.
     if( (canvas_pixel_type_enum != export_pixel_type_enum) && (export_bpc > canvas_bpc)) {
@@ -972,8 +1316,9 @@ bool Image_module_impl::export_canvas(
         ASSERT( M_IMAGE, canvas);
     }
 
-    // If enabled and necessary, adjust gamma.
-    canvas = enforce_default_gamma( canvas.get(), export_options, export_default_gamma);
+    // If enabled and necessary, convert the color space.
+    canvas = enforce_default_color_space(
+        canvas.get(), export_options, export_default_color_space.get());
     if( !canvas)
         return false;
 
@@ -994,11 +1339,21 @@ bool Image_module_impl::export_canvas(
     const mi::Uint32 image_height  = canvas->get_resolution_y();
     const mi::Uint32 nr_of_layers  = canvas->get_layers_size();
     const char* const pixel_type   = canvas->get_type();
-    const mi::Float32 gamma        = canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        canvas->get_color_space());
     const bool is_cubemap          = get_canvas_is_cubemap( canvas.get());
 
-    mi::base::Handle<mi::neuraylib::IImage_file> image_file( plugin->open_for_writing( &writer,
-        pixel_type, image_width, image_height, nr_of_layers, 1, is_cubemap, gamma, export_options));
+    mi::base::Handle<mi::neuraylib::IImage_file> image_file(
+        plugin->open_for_writing(
+            &writer,
+            pixel_type,
+            image_width,
+            image_height,
+            nr_of_layers,
+            /*nr_of_levels*/ 1,
+            is_cubemap,
+            color_space.get(),
+            export_options));
     if( !image_file) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
             "The image plugin \"%s\" failed to export \"%s\" due to unsupported properties "
@@ -1008,8 +1363,13 @@ bool Image_module_impl::export_canvas(
     }
 
     LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO,
-        R"(Saving image "%s", pixel type "%s", %ux%ux%u pixels, 1 miplevel.)",
-        output_filename, export_pixel_type, image_width, image_height, nr_of_layers);
+        R"(Saving image "%s", pixel type "%s", color space "%s", %ux%ux%u pixels, 1 miplevel.)",
+        output_filename,
+        export_pixel_type,
+        log_color_space( color_space.get()).c_str(),
+        image_width,
+        image_height,
+        nr_of_layers);
 
     for( mi::Uint32 z = 0; z < nr_of_layers; ++z) {
         mi::base::Handle<const mi::neuraylib::ITile> tile( canvas->get_tile( z));
@@ -1057,7 +1417,8 @@ bool Image_module_impl::export_mipmap(
     const Pixel_type export_pixel_type_enum = convert_pixel_type_string_to_enum( export_pixel_type);
     const int canvas_bpc = get_bytes_per_component( canvas_pixel_type_enum);
     const int export_bpc = get_bytes_per_component( export_pixel_type_enum);
-    const mi::Float32 export_default_gamma = get_default_gamma( export_pixel_type_enum);
+    mi::base::Handle<const mi::neuraylib::IColor_space> export_default_color_space(
+        create_color_space( get_default_color_space_for_export( export_pixel_type_enum)));
 
     DISK::File_writer_impl writer;
     if( !writer.open( output_filename)) {
@@ -1070,9 +1431,12 @@ bool Image_module_impl::export_mipmap(
     const mi::Uint32 image_height  = canvas->get_resolution_y();
           mi::Uint32 nr_of_layers  = canvas->get_layers_size();
           mi::Uint32 nr_of_levels  = mipmap->get_nlevels();
-    const mi::Float32 gamma        = do_force_default_gamma( export_options)
-                                         ? export_default_gamma : canvas->get_gamma();
     const bool is_cubemap          = get_canvas_is_cubemap( canvas.get());
+
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        canvas->get_color_space());
+    if( do_force_default_color_space( export_options) || do_force_default_gamma( export_options))
+        color_space = export_default_color_space;
 
     mi::base::Handle<mi::neuraylib::IImage_file> image_file( plugin->open_for_writing(
         &writer,
@@ -1082,7 +1446,7 @@ bool Image_module_impl::export_mipmap(
         nr_of_layers,
         nr_of_levels,
         is_cubemap,
-        gamma,
+        color_space.get(),
         export_options));
 
     // If multiple levels are not supported try again exporting only the first level.
@@ -1096,7 +1460,7 @@ bool Image_module_impl::export_mipmap(
             nr_of_layers,
             nr_of_levels,
             is_cubemap,
-            gamma,
+            color_space.get(),
             export_options);
         if( !image_file) {
             LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
@@ -1108,9 +1472,15 @@ bool Image_module_impl::export_mipmap(
     }
 
     LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO,
-        R"(Saving image "%s", pixel type "%s", %ux%ux%u pixels, %u miplevel%s.)",
-        output_filename, export_pixel_type, image_width, image_height, nr_of_layers,
-        nr_of_levels, nr_of_levels == 1 ? "" : "s");
+        R"(Saving image "%s", pixel type "%s", color space "%s", %ux%ux%u pixels, %u miplevel%s.)",
+        output_filename,
+        export_pixel_type,
+        log_color_space( color_space.get()).c_str(),
+        image_width,
+        image_height,
+        nr_of_layers,
+        nr_of_levels,
+        nr_of_levels == 1 ? "" : "s");
 
     for( mi::Uint32 l = 0; l < nr_of_levels; ++l) {
         mi::base::Handle<const mi::neuraylib::ICanvas> canvas_l( mipmap->get_level( l));
@@ -1126,8 +1496,9 @@ bool Image_module_impl::export_mipmap(
             ASSERT( M_IMAGE, canvas_l);
         }
 
-        // If enabled and necessary, adjust gamma.
-        canvas_l = enforce_default_gamma( canvas_l.get(), export_options, export_default_gamma);
+        // If enabled and necessary, convert the color space.
+        canvas_l = enforce_default_color_space(
+            canvas_l.get(), export_options, export_default_color_space.get());
         if( !canvas_l)
             return false;
 
@@ -1185,7 +1556,8 @@ mi::neuraylib::IBuffer* Image_module_impl::create_buffer_from_canvas(
     const Pixel_type export_pixel_type_enum = convert_pixel_type_string_to_enum( export_pixel_type);
     const int canvas_bpc = get_bytes_per_component( canvas_pixel_type_enum);
     const int export_bpc = get_bytes_per_component( export_pixel_type_enum);
-    const mi::Float32 export_default_gamma = get_default_gamma( export_pixel_type_enum);
+    mi::base::Handle<const mi::neuraylib::IColor_space> export_default_color_space(
+        create_color_space( get_default_color_space_for_export( export_pixel_type_enum)));
 
     // Convert pixel type before potential gamma conversion if bytes per component increases.
     if( (canvas_pixel_type_enum != export_pixel_type_enum) && (export_bpc > canvas_bpc)) {
@@ -1193,8 +1565,9 @@ mi::neuraylib::IBuffer* Image_module_impl::create_buffer_from_canvas(
         ASSERT( M_IMAGE, canvas);
     }
 
-    // If enabled and necessary, adjust gamma.
-    canvas = enforce_default_gamma( canvas.get(), export_options, export_default_gamma);
+    // If enabled and necessary, convert the color space.
+    canvas = enforce_default_color_space(
+        canvas.get(), export_options, export_default_color_space.get());
     if( !canvas)
         return nullptr;
 
@@ -1207,7 +1580,8 @@ mi::neuraylib::IBuffer* Image_module_impl::create_buffer_from_canvas(
     const mi::Uint32 image_width   = canvas->get_resolution_x();
     const mi::Uint32 image_height  = canvas->get_resolution_y();
     const mi::Uint32 nr_of_layers  = canvas->get_layers_size();
-    const mi::Float32 gamma        = canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        canvas->get_color_space());
     const bool is_cubemap          = get_canvas_is_cubemap( canvas.get());
 
     mi::base::Handle<mi::neuraylib::IImage_file> image_file( plugin->open_for_writing(
@@ -1218,7 +1592,7 @@ mi::neuraylib::IBuffer* Image_module_impl::create_buffer_from_canvas(
         nr_of_layers,
         /*nr_of_levels*/ 1,
         is_cubemap,
-        gamma,
+        color_space.get(),
         export_options));
     if( !image_file) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
@@ -1415,6 +1789,8 @@ bool Image_module_impl::do_force_default_gamma( const mi::IMap* export_options) 
     if( !export_options || !export_options->has_key( key))
         return false;
 
+    LOG::mod_log->warning(
+        M_IMAGE, LOG::Mod_log::C_IO, "The export option \"force_default_gamma\" is deprecated.");
     mi::base::Handle<const mi::IBoolean> force_default_gamma(
         export_options->get_value<mi::IBoolean>( key));
     if( !force_default_gamma) {
@@ -1426,26 +1802,64 @@ bool Image_module_impl::do_force_default_gamma( const mi::IMap* export_options) 
     return force_default_gamma->get_value<bool>();
 }
 
-const mi::neuraylib::ICanvas* Image_module_impl::enforce_default_gamma(
+bool Image_module_impl::do_force_default_color_space( const mi::IMap* export_options) const
+{
+    const char* key = "force_default_color_space";
+    if( !export_options || !export_options->has_key( key))
+        return false;
+
+    mi::base::Handle<const mi::IBoolean> force_default_color_space(
+        export_options->get_value<mi::IBoolean>( key));
+    if( !force_default_color_space) {
+        LOG::mod_log->error(
+            M_IMAGE, LOG::Mod_log::C_IO, "Invalid type for option \"%s\".", key);
+        return false;
+    }
+
+    return force_default_color_space->get_value<bool>();
+}
+
+const mi::neuraylib::ICanvas* Image_module_impl::enforce_default_color_space(
     const mi::neuraylib::ICanvas* canvas,
     const mi::IMap* export_options,
-    mi::Float32 export_default_gamma) const
+    const mi::neuraylib::IColor_space* export_default_color_space) const
 {
-    bool force = do_force_default_gamma( export_options);
+    bool force = do_force_default_color_space( export_options);
     if( !force) {
+
+        force = do_force_default_gamma( export_options);
+        if( !force) {
+            canvas->retain();
+            return canvas;
+        }
+
+        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+            canvas->get_color_space());
+        mi::Float32 gamma = project_to_gamma( color_space.get());
+        mi::Float32 export_default_gamma = project_to_gamma( export_default_color_space);
+        if( fabs( gamma - export_default_gamma) <= 0.001f) {
+            canvas->retain();
+            return canvas;
+        }
+
+        mi::base::Handle<mi::neuraylib::ICanvas> output( clone_canvas( canvas));
+        adjust_gamma( output.get(), export_default_gamma);
+        return output.extract();
+    }
+
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        canvas->get_color_space());
+    if( compare_color_spaces( color_space.get(), export_default_color_space, 0.001f) == 0) {
         canvas->retain();
         return canvas;
     }
 
-    mi::Float32 gamma = canvas->get_gamma();
-    if( fabs( gamma - export_default_gamma) <= 0.001f) {
-        canvas->retain();
-        return canvas;
-    }
+    mi::base::Handle<mi::neuraylib::ICanvas> output( clone_canvas( canvas));
+    mi::Sint32 result = convert_color_space( output.get(), export_default_color_space);
+    if( result != 0 && result != -2)
+        return nullptr;
 
-    mi::base::Handle<mi::neuraylib::ICanvas> result( copy_canvas( canvas));
-    adjust_gamma( result.get(), export_default_gamma);
-    return result.extract();
+    return output.extract();
 }
 
 bool Image_module_impl::is_valid_image_plugin(
@@ -1558,153 +1972,88 @@ bool Image_module_impl::get_canvas_is_cubemap( const mi::neuraylib::ICanvas* can
     return canvas_internal && canvas_internal->get_is_cubemap();
 }
 
-namespace {
-
-#if defined(HAS_SSE) || defined(SSE_INTRINSICS)
-#ifdef MI_ARCH_X86_64
-#include <xmmintrin.h>
-#elif defined(MI_ARCH_ARM_64)
-//#include <prod/iray-wf/core-cpu/sse2neon.h>
-#define SIMDE_ENABLE_NATIVE_ALIASES
-#include <base/lib/simde/x86/sse2.h>
-#endif
-
-__m128 fast_pow4(
-    const __m128 &b,  ///< %base
-    const __m128 &e)  ///< exponent
+/// Applies a power function to the first three components of \p color.
+MI_FORCE_INLINE void apply_gamma( mi::math::Color& color, mi::Float32 gamma)
 {
-
-    const __m128 x = _mm_sub_ps(_mm_mul_ps(_mm_cvtepi32_ps(_mm_castps_si128(b)),
-        _mm_set1_ps(0.00000011920928955078125f)), _mm_set1_ps(127.f));
-    const __m128i xi = _mm_cvttps_epi32(x);
-    const __m128 y = _mm_sub_ps(x, _mm_cvtepi32_ps(_mm_sub_epi32(
-        xi, _mm_srli_epi32(_mm_castps_si128(x), 31)))); // >>31 to correct x < 0
-    const __m128 fl = _mm_mul_ps(e, _mm_add_ps(x, _mm_mul_ps(
-        _mm_sub_ps(y, _mm_mul_ps(y, y)), _mm_set1_ps(0.346607f))));
-
-    const __m128i fli = _mm_cvttps_epi32(fl);
-    const __m128 y2 = _mm_sub_ps(fl, _mm_cvtepi32_ps(
-        _mm_sub_epi32(fli, _mm_srli_epi32(_mm_castps_si128(fl), 31)))); // >>31 to correct fl < 0
-    const __m128 z = _mm_max_ps(_mm_sub_ps(_mm_add_ps(
-        _mm_mul_ps(fl, _mm_set1_ps(8388608.0f)), _mm_set1_ps((float)(127.0*8388608.0))),
-        _mm_mul_ps(_mm_sub_ps(y2, _mm_mul_ps(y2, y2)), _mm_set1_ps((float)(0.33971*8388608.0)))),
-        _mm_setzero_ps());
-
-    return _mm_and_ps(_mm_castsi128_ps(
-        _mm_cvttps_epi32(z)), _mm_cmpneq_ps(b, _mm_setzero_ps())); // b==0 -> 0
-}
-
-#endif
-
-void apply_gamma(mi::math::Color& c, mi::Float32 gamma)
-{
-    if (gamma == 1.0f)
+    if( gamma == 1.0f)
         return;
+
 #if defined(HAS_SSE) || defined(SSE_INTRINSICS)
-    c = mi::base::binary_cast<mi::math::Color_struct>(
-        fast_pow4(_mm_set_ps(c.a, c.b, c.g, c.r), _mm_set1_ps(gamma)));
+    mi::Float32 alpha = color.a;
+    color = mi::base::binary_cast<mi::math::Color_struct>(
+        fast_pow4(
+            _mm_set_ps( color.a, color.b, color.g, color.r),
+            _mm_set1_ps( gamma)));
+    color.a = alpha;
 #else
-    c.r = mi::math::fast_pow(c.r, gamma);
-    c.g = mi::math::fast_pow(c.g, gamma);
-    c.b = mi::math::fast_pow(c.b, gamma);
-    c.a = mi::math::fast_pow(c.a, gamma);
+    color.r = mi::math::fast_pow( color.r, gamma);
+    color.g = mi::math::fast_pow( color.g, gamma);
+    color.b = mi::math::fast_pow( color.b, gamma);
 #endif
 }
-
-} // namespace
 
 mi::neuraylib::ICanvas* Image_module_impl::create_miplevel(
     const mi::neuraylib::ICanvas* prev_canvas, float gamma_override) const
 {
-    // NOTE: This implementation creates the new miplevel tile by tile. For each tile, it retrieves
-    // the at most four needed tiles from the previous miplevel *once* (and not for every pixel).
-    // Remember that tile lookups require locks (and reference counts).
-    ASSERT(M_IMAGE, prev_canvas);
+    ASSERT( M_IMAGE, prev_canvas);
 
-    // Get properties of previous miplevel
-    const mi::Uint32 prev_width = prev_canvas->get_resolution_x();
-    const mi::Uint32 prev_height = prev_canvas->get_resolution_y();
-    const mi::Uint32 prev_layers = prev_canvas->get_layers_size();
-    const Pixel_type prev_pixel_type
-        = convert_pixel_type_string_to_enum(prev_canvas->get_type());
-    const mi::Float32 prev_gamma
-        = gamma_override != 0.0f ? gamma_override : prev_canvas->get_gamma();
+    // Get properties of the previous miplevel
+    mi::Uint32 prev_width  = prev_canvas->get_resolution_x();
+    mi::Uint32 prev_height = prev_canvas->get_resolution_y();
+    mi::Uint32 prev_layers = prev_canvas->get_layers_size();
+    bool prev_is_cubemap   = get_canvas_is_cubemap( prev_canvas);
+    Pixel_type prev_pixel_type = convert_pixel_type_string_to_enum( prev_canvas->get_type());
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        prev_canvas->get_color_space());
 
     // Compute properties of this miplevel
-    const mi::Uint32 width = std::max(prev_width / 2, 1u);
-    const mi::Uint32 height = std::max(prev_height / 2, 1u);
-    const mi::Uint32 layers = prev_layers;
-    const Pixel_type pixel_type = prev_pixel_type;
-    const mi::Float32 gamma = prev_gamma;
+    mi::Uint32 width  = std::max( prev_width  / 2, 1u);
+    mi::Uint32 height = std::max( prev_height / 2, 1u);
+    mi::Uint32 layers = prev_layers;
+    Pixel_type pixel_type = prev_pixel_type;
 
     // Create the miplevel
     mi::neuraylib::ICanvas* canvas = new Canvas_impl(
-        pixel_type, width, height, layers,
-        get_canvas_is_cubemap(prev_canvas), prev_canvas->get_gamma());
+        pixel_type, width, height, layers, prev_is_cubemap, color_space.get());
 
-    constexpr mi::Uint32 offsets_x[4] = { 0, 1, 0, 1 };
-    constexpr mi::Uint32 offsets_y[4] = { 0, 0, 1, 1 };
+    mi::Uint32 offsets_x[4] = { 0, 1, 0, 1 };
+    mi::Uint32 offsets_y[4] = { 0, 0, 1, 1 };
+    mi::Float32 inv_gamma = 1.0f / gamma_override;
 
-    const mi::Float32 inv_gamma = 1.0f / gamma;
+    // Loop over the layers and compute the pixel data for each layer
+    for( mi::Uint32 layer = 0; layer < layers; ++layer) {
 
-    // Loop over the tiles and compute the pixel data for each tile
-    for (mi::Uint32 tile_z = 0; tile_z < layers; ++tile_z) {
-
-        // The current tile covers pixels in the range [0,x_end) x [0,y_end)
-        // from the canvas for this miplevel.
-        const mi::Uint32 x_end = width;
-        const mi::Uint32 y_end = height;
-
-        // Lookup tile for this miplevel
-        mi::base::Handle<mi::neuraylib::ITile> tile(canvas->get_tile(tile_z));
-
-        // Lookup involved tiles from the previous miplevel (note that these tiles are not
-        // necessarily distinct).
-        mi::base::Handle<const mi::neuraylib::ITile> prev_tile(prev_canvas->get_tile(tile_z));
-        ASSERT(M_IMAGE, prev_tile);
+        // Look up tile for the layer of this and the previous miplevel
+        mi::base::Handle<mi::neuraylib::ITile> tile( canvas->get_tile( layer));
+        mi::base::Handle<const mi::neuraylib::ITile> prev_tile( prev_canvas->get_tile( layer));
+        ASSERT( M_IMAGE, prev_tile);
 
         // Loop over the pixels of this tile and compute the value for each pixel
-        for (mi::Uint32 y = 0; y < y_end; ++y) {
-            for (mi::Uint32 x = 0; x < x_end; ++x) {
+        for( mi::Uint32 y = 0; y < height; ++y) {
+            for( mi::Uint32 x = 0; x < width; ++x) {
 
-                // The current pixel (x,y) corresponds to the four pixels
-                // [prev_x, prev_x+1] x [prev_y,prev_y+1] in the tiles of the previous
-                // layer. Note that all four pixels might actually be in a different tile.
-                const mi::Uint32 prev_x = 2 * x;
-                const mi::Uint32 prev_y = 2 * y;
-
-                mi::math::Color color(0.0f, 0.0f, 0.0f, 0.0f);
-                mi::Uint32 nr_of_summands = 0;
+                mi::math::Color color( 0.0f, 0.0f, 0.0f, 0.0f);
+                mi::Uint32 count = 0;
 
                 // Loop over the at most four pixels corresponding to pixel (x,y)
-                for (mi::Uint32 i = 0; i < 4; ++i) {
+                for( mi::Uint32 i = 0; i < 4; ++i) {
 
-                    // Find tile of pixel
-                    // (prev_x + offsets_x[i], prev_y + offsets_y[i]) and its coordinates
-                    // with respect to that tile.
-                    const mi::Uint32 prev_actual_x = prev_x + offsets_x[i];
-                    if (prev_actual_x >= prev_width)
+                    mi::Uint32 prev_x = 2*x + offsets_x[i];
+                    if( prev_x >= prev_width)
                         continue;
-                    const mi::Uint32 prev_actual_y = prev_y + offsets_y[i];
-                    if (prev_actual_y >= prev_height)
+                    mi::Uint32 prev_y = 2*y + offsets_y[i];
+                    if( prev_y >= prev_height)
                         continue;
 
-                    // The pixel (prev_x + offsets_x[i], prev_y + offsets_y[i]) actually
-                    // is pixel (prev_actual_x, prev_actual_y) in tile
-                    // prev_tiles[prev_tile_id].
                     mi::math::Color prev_color;
-                    prev_tile->get_pixel(
-                            prev_actual_x, prev_actual_y, &prev_color.r);
-                    if (gamma != 1.0f) {
-                        apply_gamma(prev_color, gamma);
-                    }
+                    prev_tile->get_pixel( prev_x, prev_y, &prev_color.r);
+                    apply_gamma( prev_color, gamma_override);
                     color += prev_color;
-                    nr_of_summands += 1;
+                    ++count;
                 }
-                color /= static_cast<mi::Float32>(nr_of_summands);
-                if (gamma != 1.0f)
-                    apply_gamma(color, inv_gamma);
 
+                color /= static_cast<mi::Float32>( count);
+                apply_gamma( color, inv_gamma);
                 tile->set_pixel(x, y, &color.r);
             }
         }

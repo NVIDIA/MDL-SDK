@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "mdl_arnold.h"
@@ -585,7 +561,7 @@ mi::base::Handle<mi::neuraylib::IExpression_list> create_material_argument_list(
 
                 // handle optional gamma_mode parameter
                 std::string tex_gamma_str = "_default";
-                float gamma = 0.0f; // default
+                const char* color_space_name = "::color_space::cs_legacy";
                 AtString tex_gamma_param_name_at(tex_gamma_param_name.c_str());
                 const AtUserParamEntry* param =
                     AiNodeLookUpUserParameter(node, tex_gamma_param_name_at);
@@ -594,12 +570,12 @@ mi::base::Handle<mi::neuraylib::IExpression_list> create_material_argument_list(
                     AtString gamma_mode = AiNodeGetStr(node, tex_gamma_param_name_at);
                     if (strcmp(gamma_mode.c_str(), "gamma_srgb") == 0)
                     {
-                        gamma = 2.2f;
+                        color_space_name = "::color_space::cs_srgb_rec709";
                         tex_gamma_str = "_srgb";
                     }
                     else if (strcmp(gamma_mode.c_str(), "gamma_linear") == 0)
                     {
-                        gamma = 1.0f;
+                        color_space_name = "::color_space::cs_lin_rec709";
                         tex_gamma_str = "_linear";
                     }
                 }
@@ -632,7 +608,9 @@ mi::base::Handle<mi::neuraylib::IExpression_list> create_material_argument_list(
                         mdl_sdk.get_transaction().store(image.get(), image_name.c_str());
 
                         tex->set_image(image_name.c_str());
-                        tex->set_gamma(gamma);
+                        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+                            mdl_sdk.get_image_api().create_color_space(color_space_name));
+                        tex->set_color_space(color_space.get());
                         mdl_sdk.get_transaction().store(tex.get(), texture_db_name.c_str());
                     }
                 }

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Source for the IValue hierarchy and IValue_factory implementation.
@@ -31,6 +7,7 @@
 #include "pch.h"
 
 #include "mdl_elements_expression.h"
+#include "i_mdl_elements_module.h"
 #include "mdl_elements_utilities.h"
 #include "mdl_elements_value.h"
 #include "mdl_elements_type.h"
@@ -38,6 +15,7 @@
 #include <cstring>
 #include <sstream>
 
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/istring.h>
 #include <base/lib/log/i_log_logger.h>
 #include <base/lib/mem/i_mem_consumption.h>
@@ -122,7 +100,7 @@ mi::Size Value_string::get_memory_consumption() const
 
 mi::Size Value_string_localized::get_memory_consumption() const
 {
-    return sizeof(*this)
+    return sizeof( *this)
         + dynamic_memory_consumption( m_type)
         + dynamic_memory_consumption( m_value)
         + dynamic_memory_consumption( m_original_value);
@@ -446,7 +424,8 @@ mi::Sint32 Value_struct::set_field( const char* name, IValue* value)
 mi::Size Value_struct::get_memory_consumption() const
 {
     mi::Size size = sizeof( *this)
-        + dynamic_memory_consumption( m_type);
+        + dynamic_memory_consumption( m_type)
+        + dynamic_memory_consumption( m_origin_identifier);
     for( mi::Size i = 0; i < get_size(); ++i)
         size += dynamic_memory_consumption( m_values[i]);
     return size;
@@ -466,13 +445,15 @@ std::string Value_texture::get_file_path( DB::Transaction* transaction) const
         DB::Access<DBIMAGE::Image> image( image_tag, transaction);
         return image ? image->get_mdl_file_path() : std::string();
     }
+
     return {};
 }
 
 mi::Size Value_texture::get_memory_consumption() const
 {
     return sizeof( *this)
-        + dynamic_memory_consumption( m_type);
+        + dynamic_memory_consumption( m_type)
+        + dynamic_memory_consumption( m_color_space);
 }
 
 std::string Value_light_profile::get_file_path( DB::Transaction* transaction) const
@@ -692,25 +673,143 @@ IValue_struct* Value_factory::create_struct( const IType_struct* type) const
     return type ? new Value_struct( type, this) : nullptr;
 }
 
+IValue_struct* Value_factory::create_color_space(
+    DB::Transaction* transaction,
+    const mi::Float32_2_struct& red_primary,
+    const mi::Float32_2_struct& green_primary,
+    const mi::Float32_2_struct& blue_primary,
+    const mi::Float32_2_struct& white_point,
+    mi::Float32 gamma,
+    mi::Float32 linear_bias,
+    const mi::Float32_2_struct& adaptation_white_point,
+    const char* origin_identifier) const
+{
+    if( origin_identifier && !origin_identifier[0])
+        return nullptr;
+
+    TEXTURE::Color_space color_space;
+    color_space.origin_identifier.clear();
+    color_space.red_primary      = red_primary;
+    color_space.green_primary    = green_primary;
+    color_space.blue_primary     = blue_primary;
+    color_space.white_point      = white_point;
+    color_space.gamma            = gamma;
+    color_space.linear_bias      = linear_bias;
+    color_space.adaptation_white_point = adaptation_white_point;
+    mi::base::Handle<IValue_struct> result( MDL::convert_color_space( this, color_space));
+    if( !result)
+        return nullptr;
+    if( origin_identifier) {
+        mi::base::Handle<IValue_struct> expected(
+            create_color_space( transaction, origin_identifier));
+        if( !expected || compare_static( result.get(), expected.get(), 0.0) != 0)
+            return nullptr;
+        result->set_origin_identifier( origin_identifier);
+    }
+
+    return result.extract();
+}
+
+IValue_struct* Value_factory::create_color_space(
+    DB::Transaction* transaction, const char* origin_identifier) const
+{
+    if( !transaction || !origin_identifier || !origin_identifier[0])
+        return nullptr;
+
+    std::string name( origin_identifier);
+    if( name.size() < 3 || !is_absolute( name))
+        return nullptr;
+
+    std::string module_name = get_mdl_module_name( name);
+    DB::Tag module_tag = transaction->name_to_tag( get_db_name( module_name).c_str());
+    if( !module_tag)
+        return nullptr;
+
+    DB::Access<Mdl_module> module( module_tag, transaction);
+    if( !module)
+        return nullptr;
+
+    mi::base::Handle<const IValue_list> constants( module->get_constants());
+    mi::base::Handle<const IValue_struct> color_space(
+        constants->get_value<IValue_struct>( origin_identifier));
+    if( !color_space)
+        return nullptr;
+
+    mi::base::Handle<const IType_struct> type( color_space->get_type());
+    if( type->get_predefined_id() != IType_struct::SID_COLOR_SPACE)
+        return nullptr;
+
+    return clone<IValue_struct>( color_space.get());
+}
+
+IValue_struct* Value_factory::create_color_space( mi::Float32 gamma) const
+{
+    return MDL::convert_color_space( this, TEXTURE::Color_space::create_from_gamma( gamma));
+}
+
+IValue_struct* Value_factory::convert_color_space(
+    DB::Transaction* transaction,
+    const mi::neuraylib::IColor_space* color_space) const
+{
+    if( !color_space)
+        return nullptr;
+    return create_color_space(
+        transaction,
+        color_space->get_red_primary(),
+        color_space->get_green_primary(),
+        color_space->get_blue_primary(),
+        color_space->get_white_point(),
+        color_space->get_gamma(),
+        color_space->get_linear_bias(),
+        color_space->get_adaptation_white_point(),
+        color_space->get_origin_identifier());
+}
+
+mi::neuraylib::IColor_space* Value_factory::convert_color_space(
+    const IValue_struct* color_space) const
+{
+    if( !color_space)
+        return nullptr;
+
+    std::optional<TEXTURE::Color_space> result = MDL::convert_color_space( color_space);
+    return result ? result->create_interface() : nullptr;
+}
+
+mi::Float32 Value_factory::project_to_gamma( const IValue_struct* color_space) const
+{
+    std::optional<TEXTURE::Color_space> result = MDL::convert_color_space( color_space);
+    return result ? result->project_to_gamma() : 0.0f;
+}
+
 IValue_texture* Value_factory::create_texture( const IType_texture* type, DB::Tag value) const
 {
-    return type ? new Value_texture( type, value) : nullptr;
+    if( !type)
+        return nullptr;
+
+    mi::base::Handle<IValue_struct> color_space(
+        MDL::convert_color_space( this, TEXTURE::Color_space::create_metadata()));
+    MI_ASSERT( color_space);
+    return new Value_texture( type, value, DEFAULT, nullptr, nullptr, color_space.get(), nullptr);
 }
 
 IValue_texture* Value_factory::create_texture(
     const IType_texture* type,
     DB::Tag value,
+    Resource_mode mode,
     const char* unresolved_file_path,
     const char* owner_module,
-    mi::Float32 gamma,
+    const IValue_struct* color_space,
     const char* selector) const
 {
-    if( !type)
+    if( !type || !color_space)
         return nullptr;
 
-    auto* tex = new Value_texture(
-        type, value, unresolved_file_path, owner_module, gamma, selector);
-    return tex;
+    mi::base::Handle<const IType_struct> color_space_type( color_space->get_type());
+    if( color_space_type->get_predefined_id() != IType_struct::SID_COLOR_SPACE)
+        return nullptr;
+
+    return new Value_texture(
+        type, value, mode, unresolved_file_path, owner_module, color_space, selector);
 }
 
 IValue_light_profile* Value_factory::create_light_profile( DB::Tag value) const
@@ -721,11 +820,12 @@ IValue_light_profile* Value_factory::create_light_profile( DB::Tag value) const
 
 IValue_light_profile* Value_factory::create_light_profile(
     DB::Tag value,
+    Resource_mode mode,
     const char* unresolved_file_path,
     const char* owner_module) const
 {
     mi::base::Handle<const IType_light_profile> type( m_type_factory->create_light_profile());
-    return new Value_light_profile( type.get(), value, unresolved_file_path, owner_module);
+    return new Value_light_profile( type.get(), value, mode, unresolved_file_path, owner_module);
 }
 
 IValue_bsdf_measurement* Value_factory::create_bsdf_measurement( DB::Tag value) const
@@ -736,11 +836,12 @@ IValue_bsdf_measurement* Value_factory::create_bsdf_measurement( DB::Tag value) 
 
 IValue_bsdf_measurement* Value_factory::create_bsdf_measurement(
     DB::Tag value,
+    Resource_mode mode,
     const char* unresolved_file_path,
     const char* owner_module) const
 {
     mi::base::Handle<const IType_bsdf_measurement> type( m_type_factory->create_bsdf_measurement());
-    return new Value_bsdf_measurement( type.get(), value, unresolved_file_path, owner_module);
+    return new Value_bsdf_measurement( type.get(), value, mode, unresolved_file_path, owner_module);
 }
 
 IValue_invalid_df* Value_factory::create_invalid_df( const IType_reference* type) const
@@ -1095,8 +1196,7 @@ IValue* Value_factory::clone( const IValue* value) const
         case IValue::VK_VECTOR:
         case IValue::VK_MATRIX:
         case IValue::VK_COLOR:
-        case IValue::VK_ARRAY:
-        case IValue::VK_STRUCT: {
+        case IValue::VK_ARRAY: {
             mi::base::Handle<const IType_compound> type_compound(
                 value->get_type<IType_compound>());
             mi::base::Handle<const IValue_compound> value_compound(
@@ -1115,17 +1215,38 @@ IValue* Value_factory::clone( const IValue* value) const
             }
             return result;
         }
+        case IValue::VK_STRUCT: {
+            mi::base::Handle<const IType_struct> type_struct(
+                value->get_type<IType_struct>());
+            mi::base::Handle<const IValue_struct> value_struct(
+                value->get_interface<IValue_struct>());
+            mi::base::Handle<IValue_struct> result( create_struct( type_struct.get()));
+            result->set_origin_identifier( value_struct->get_origin_identifier());
+            mi::Size n = value_struct->get_size();
+            for( mi::Size i = 0; i < n; ++i) {
+                mi::base::Handle<const IValue> element( value_struct->get_value( i));
+                mi::base::Handle<IValue> element_clone( clone( element.get()));
+                result->set_value( i, element_clone.get());
+            }
+            return result.extract();
+        }
         case IValue::VK_TEXTURE: {
             mi::base::Handle<const IType_texture> type_texture(
                 value->get_type<IType_texture>());
             mi::base::Handle<const IValue_texture> value_texture(
                 value->get_interface<IValue_texture>());
+            mi::base::Handle<const IValue_struct> color_space(
+                value_texture->get_color_space());
+            mi::base::Handle<IValue> color_space_clone_value( clone( color_space.get()));
+            mi::base::Handle<IValue_struct> color_space_clone(
+                color_space_clone_value->get_interface<IValue_struct>());
             return create_texture(
                 type_texture.get(),
                 value_texture->get_value(),
+                value_texture->get_mode(),
                 value_texture->get_unresolved_file_path(),
                 value_texture->get_owner_module(),
-                value_texture->get_gamma(),
+                color_space_clone.get(),
                 value_texture->get_selector());
         }
         case IValue::VK_LIGHT_PROFILE: {
@@ -1133,6 +1254,7 @@ IValue* Value_factory::clone( const IValue* value) const
                 value->get_interface<IValue_light_profile>());
             return create_light_profile(
                 value_light_profile->get_value(),
+                value_light_profile->get_mode(),
                 value_light_profile->get_unresolved_file_path(),
                 value_light_profile->get_owner_module());
         }
@@ -1141,6 +1263,7 @@ IValue* Value_factory::clone( const IValue* value) const
                 value->get_interface<IValue_bsdf_measurement>());
             return create_bsdf_measurement(
                 value_bsdf_measurement->get_value(),
+                value_bsdf_measurement->get_mode(),
                 value_bsdf_measurement->get_unresolved_file_path(),
                 value_bsdf_measurement->get_owner_module());
         }
@@ -1315,6 +1438,7 @@ mi::Sint32 Value_factory::compare_static( const IValue* lhs, const IValue* rhs, 
         case IValue::VK_COLOR:
         case IValue::VK_ARRAY:
         case IValue::VK_STRUCT: {
+            // The origin identifier of a struct is intentionally not compared.
             mi::base::Handle<const IValue_compound> lhs_compound(
                 lhs->get_interface<IValue_compound>());
             mi::base::Handle<const IValue_compound> rhs_compound(
@@ -1334,7 +1458,21 @@ mi::Sint32 Value_factory::compare_static( const IValue* lhs, const IValue* rhs, 
             }
             return 0;
         }
-        case IValue::VK_TEXTURE:
+        case IValue::VK_TEXTURE: {
+            mi::base::Handle<const IValue_texture> lhs_texture(
+                lhs->get_interface<IValue_texture>());
+            mi::base::Handle<const IValue_texture> rhs_texture(
+                rhs->get_interface<IValue_texture>());
+            DB::Tag lhs_value = lhs_texture->get_value();
+            DB::Tag rhs_value = rhs_texture->get_value();
+            if( lhs_value < rhs_value) return -1;
+            if( lhs_value > rhs_value) return +1;
+            mi::base::Handle<const IValue_struct> lhs_color_space(
+                lhs_texture->get_color_space());
+            mi::base::Handle<const IValue_struct> rhs_color_space(
+                rhs_texture->get_color_space());
+            return compare_static( lhs_color_space.get(), rhs_color_space.get(), epsilon);
+        }
         case IValue::VK_LIGHT_PROFILE:
         case IValue::VK_BSDF_MEASUREMENT: {
             mi::base::Handle<const IValue_resource> lhs_resource(
@@ -1524,9 +1662,39 @@ void Value_factory::dump_static(
                 s << ";\n";
             }
             s << prefix << '}';
+            if( const char* origin_identifier = value_struct->get_origin_identifier())
+                s << " (origin identifier \"" << origin_identifier << "\")";
             return;
         }
-        case IValue::VK_TEXTURE:
+        case IValue::VK_TEXTURE: {
+            mi::base::Handle<const IValue_texture> value_texture(
+                value->get_interface<IValue_texture>());
+            DB::Tag tag = value_texture->get_value();
+            if( !tag) {
+                s << "(unset";
+                const std::string& owner_module = value_texture->get_owner_module();
+                s << ", owner module \"" << owner_module << "\"";
+                const std::string& unresolved_mdl_file_path
+                    = value_texture->get_unresolved_file_path();
+                s << ", unresolved MDL file path \"" << unresolved_mdl_file_path << "\"";
+                s << ", color_space = ";
+                mi::base::Handle<const IValue_struct> color_space(
+                    value_texture->get_color_space());
+                dump_static( transaction, color_space.get(), nullptr, depth+1, s);
+                s << ')';
+                return;
+            }
+            if( transaction)
+                s << '\"' << transaction->tag_to_name( tag) << '\"';
+            else
+                s << "tag " << tag.get_uint();
+            s << " (color_space = ";
+            mi::base::Handle<const IValue_struct> color_space(
+                value_texture->get_color_space());
+            dump_static( transaction, color_space.get(), nullptr, depth+1, s);
+            s << ')';
+            return;
+        }
         case IValue::VK_LIGHT_PROFILE:
         case IValue::VK_BSDF_MEASUREMENT: {
             mi::base::Handle<const IValue_resource> value_resource(
@@ -1692,13 +1860,15 @@ void Value_factory::serialize( SERIAL::Serializer* serializer, const IValue* val
         case IValue::VK_STRUCT: {
             mi::base::Handle<const IType> type( value->get_type());
             m_type_factory->serialize( serializer, type.get());
-            mi::base::Handle<const IValue_compound> value_compound(
-                value->get_interface<IValue_compound>());
-            mi::Size n = value_compound->get_size();
+            mi::base::Handle<const IValue_struct> value_struct(
+                value->get_interface<IValue_struct>());
+            mi::Size n = value_struct->get_size();
             for( mi::Size i = 0; i < n; ++i) {
-                mi::base::Handle<const IValue> element( value_compound->get_value( i));
+                mi::base::Handle<const IValue> element( value_struct->get_value( i));
                 serialize( serializer, element.get());
             }
+            const char* origin_identifier = value_struct->get_origin_identifier();
+            serializer->write( origin_identifier ? origin_identifier : "");
             return;
         }
         case IValue::VK_TEXTURE: {
@@ -1707,9 +1877,12 @@ void Value_factory::serialize( SERIAL::Serializer* serializer, const IValue* val
             mi::base::Handle<const IValue_texture> value_texture(
                 value->get_interface<IValue_texture>());
             SERIAL::write( serializer, value_texture->get_value());
+            SERIAL::write( serializer, value_texture->get_mode());
             serializer->write( value_texture->get_unresolved_file_path());
             serializer->write( value_texture->get_owner_module());
-            serializer->write( value_texture->get_gamma());
+            mi::base::Handle<const IValue_struct> color_space(
+                value_texture->get_color_space());
+            serialize( serializer, color_space.get());
             const char* selector = value_texture->get_selector();
             SERIAL::write( serializer, selector ? std::string( selector) : std::string());
             return;
@@ -1718,6 +1891,7 @@ void Value_factory::serialize( SERIAL::Serializer* serializer, const IValue* val
             mi::base::Handle<const IValue_light_profile> value_light_profile(
                 value->get_interface<IValue_light_profile>());
             SERIAL::write( serializer, value_light_profile->get_value());
+            SERIAL::write( serializer, value_light_profile->get_mode());
             serializer->write( value_light_profile->get_unresolved_file_path());
             serializer->write( value_light_profile->get_owner_module());
             return;
@@ -1726,6 +1900,7 @@ void Value_factory::serialize( SERIAL::Serializer* serializer, const IValue* val
             mi::base::Handle<const IValue_bsdf_measurement> value_bsdf_measurement(
                 value->get_interface<IValue_bsdf_measurement>());
             SERIAL::write( serializer, value_bsdf_measurement->get_value());
+            SERIAL::write( serializer, value_bsdf_measurement->get_mode());
             serializer->write( value_bsdf_measurement->get_unresolved_file_path());
             serializer->write( value_bsdf_measurement->get_owner_module());
             return;
@@ -1841,12 +2016,18 @@ IValue* Value_factory::deserialize( SERIAL::Deserializer* deserializer) const
         case IValue::VK_STRUCT: {
             mi::base::Handle<const IType_struct> type(
                 m_type_factory->deserialize<IType_struct>( deserializer));
-            IValue_struct* result = create_struct( type.get());
             mi::Size n = type->get_size();
+            std::vector<mi::base::Handle<IValue> > elements( n);
             for( mi::Size i = 0; i < n; ++i) {
-                mi::base::Handle<IValue> element( deserialize( deserializer));
-                result->set_value( i, element.get()); //-V522 PVS
+                elements[i] = deserialize( deserializer);
             }
+            std::string origin_identifier;
+            SERIAL::read( deserializer, &origin_identifier);
+            IValue_struct* result = create_struct( type.get());
+            result->set_origin_identifier(
+                origin_identifier.empty() ? nullptr : origin_identifier.c_str());
+            for( mi::Size i = 0; i < n; ++i)
+                result->set_value( i, elements[i].get()); //-V522 PVS
             return result;
         }
         case IValue::VK_TEXTURE: {
@@ -1854,39 +2035,46 @@ IValue* Value_factory::deserialize( SERIAL::Deserializer* deserializer) const
                 m_type_factory->deserialize<IType_texture>( deserializer));
             DB::Tag value;
             SERIAL::read( deserializer, &value);
+            Resource_mode mode;
+            SERIAL::read( deserializer, &mode);
             std::string unresolved_file_path;
             SERIAL::read( deserializer, &unresolved_file_path);
             std::string owner_module;
             SERIAL::read( deserializer, &owner_module);
-            mi::Float32 gamma;
-            SERIAL::read( deserializer, &gamma);
+            mi::base::Handle<IValue> color_space_value( deserialize( deserializer));
+            mi::base::Handle color_space( color_space_value->get_interface<IValue_struct>());
             std::string selector;
             SERIAL::read( deserializer, &selector);
             const char* selector_cstr = !selector.empty() ? selector.c_str() : nullptr;
-            IValue* result = create_texture( type.get(),
-                value, unresolved_file_path.c_str(), owner_module.c_str(), gamma, selector_cstr);
+            IValue* result = create_texture(
+                type.get(), value, mode, unresolved_file_path.c_str(), owner_module.c_str(),
+                color_space.get(), selector_cstr);
             return result;
         }
         case IValue::VK_LIGHT_PROFILE: {
             DB::Tag value;
             SERIAL::read( deserializer, &value);
+            Resource_mode mode;
+            SERIAL::read( deserializer, &mode);
             std::string unresolved_file_path;
             SERIAL::read( deserializer, &unresolved_file_path);
             std::string owner_module;
             SERIAL::read( deserializer, &owner_module);
             IValue* result = create_light_profile(
-                value, unresolved_file_path.c_str(), owner_module.c_str());
+                value, mode, unresolved_file_path.c_str(), owner_module.c_str());
             return result;
         }
         case IValue::VK_BSDF_MEASUREMENT: {
             DB::Tag value;
             SERIAL::read( deserializer, &value);
+            Resource_mode mode;
+            SERIAL::read( deserializer, &mode);
             std::string unresolved_file_path;
             SERIAL::read( deserializer, &unresolved_file_path);
             std::string owner_module;
             SERIAL::read( deserializer, &owner_module);
             IValue* result = create_bsdf_measurement(
-                value, unresolved_file_path.c_str(), owner_module.c_str());
+                value, mode, unresolved_file_path.c_str(), owner_module.c_str());
             return result;
         }
         case IValue::VK_INVALID_DF: {

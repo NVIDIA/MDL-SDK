@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -72,7 +48,7 @@ Mdl_compiled_material::Mdl_compiled_material(
     mi::Float32 mdl_meters_per_scene_unit,
     mi::Float32 mdl_wavelength_min,
     mi::Float32 mdl_wavelength_max,
-    bool resolve_resources)
+    Resource_mode mode)
   : m_tf( get_type_factory()),
     m_vf( get_value_factory()),
     m_ef( get_expression_factory()),
@@ -80,7 +56,7 @@ Mdl_compiled_material::Mdl_compiled_material(
     m_mdl_meters_per_scene_unit( mdl_meters_per_scene_unit),
     m_mdl_wavelength_min( mdl_wavelength_min),
     m_mdl_wavelength_max( mdl_wavelength_max),
-    m_resolve_resources( resolve_resources)
+    m_mode( mode)
 {
     ASSERT( M_SCENE, core_material_instance);
 
@@ -233,17 +209,17 @@ const IValue* Mdl_compiled_material::get_argument(
 
 namespace {
 
-DB::Tag get_next_call(const Mdl_function_call* fc, const std::string& parameter_name)
+DB::Tag get_next_call( const Mdl_function_call* fc, const std::string& parameter_name)
 {
-    mi::Size p_index = fc->get_parameter_index(parameter_name.c_str());
-    if (p_index == static_cast<mi::Size>(-1))
+    mi::Size p_index = fc->get_parameter_index( parameter_name.c_str());
+    if( p_index == static_cast<mi::Size>(-1))
         return {};
 
-    mi::base::Handle<const IExpression_list> arguments(fc->get_arguments());
-    mi::base::Handle<const IExpression> expr(arguments->get_expression(p_index));
+    mi::base::Handle<const IExpression_list> arguments( fc->get_arguments());
+    mi::base::Handle<const IExpression> expr( arguments->get_expression( p_index));
     mi::base::Handle<const IExpression_call> expr_call(
         expr->get_interface<const IExpression_call>());
-    if (!expr_call)
+    if( !expr_call)
         return {};
 
     return expr_call->get_call();
@@ -260,7 +236,7 @@ DB::Tag Mdl_compiled_material::get_connected_function_db_name(
 
     std::vector<std::string> path_tokens;
     std::string parameter_name = get_parameter_name( parameter_index);
-    boost::split( path_tokens, parameter_name, boost::is_any_of("."));
+    boost::split( path_tokens, parameter_name, boost::is_any_of( "."));
 
     // There needs to be at least one item, last one is the param name.
     // For struct constructors attached to the material, there is only one token.
@@ -269,16 +245,16 @@ DB::Tag Mdl_compiled_material::get_connected_function_db_name(
         return {};
 
     DB::Tag call_tag = material_instance_tag;
-    for( auto& path_token : path_tokens)
-    {
-        DB::Access<Mdl_function_call> fc(call_tag, transaction);
-        if (!fc) {
-            ASSERT(M_SCENE, false);
+    for( auto& path_token : path_tokens) {
+
+        DB::Access<Mdl_function_call> fc( call_tag, transaction);
+        if( !fc) {
+            ASSERT( M_SCENE, false);
             return {};
         }
 
-        DB::Tag next_tag = get_next_call(fc.get_ptr(), path_token);
-        if (!next_tag)
+        DB::Tag next_tag = get_next_call( fc.get_ptr(), path_token);
+        if( !next_tag)
             break;
 
         call_tag = next_tag;
@@ -301,12 +277,14 @@ mi::mdl::IMaterial_instance::Opacity Mdl_compiled_material::get_surface_opacity(
 
 bool Mdl_compiled_material::get_cutout_opacity( mi::Float32* cutout_opacity) const
 {
-    const mi::mdl::IValue_float* value = m_core_material_instance->get_cutout_opacity();
-    if( !value)
+    float opacity = 0.0f;
+    if (!m_core_material_instance->get_cutout_opacity(opacity)) {
         return false;
+    }
 
-    if( cutout_opacity)
-        *cutout_opacity = value->get_value();
+    if (cutout_opacity) {
+        *cutout_opacity = opacity;
+    }
     return true;
 }
 
@@ -388,74 +366,12 @@ const IValue_resource* Mdl_compiled_material::get_resource( mi::Size index) cons
         return nullptr;
 
     const Resource_tag_tuple& rtt = m_resources[index];
+    if(    rtt.m_core_kind == mi::mdl::Resource_tag_tuple::RK_BAD
+        || rtt.m_core_kind == mi::mdl::Resource_tag_tuple::RK_INVALID_REF
+        || rtt.m_kind == IType::TK_STRING)
+        return nullptr;
 
-    std::string unresolved_file_path, owner;
-    if( !rtt.m_tag) {
-        unresolved_file_path = strip_resource_owner_prefix( rtt.m_mdl_file_path);
-        owner = get_resource_owner_prefix( rtt.m_mdl_file_path);
-    }
-
-    switch( rtt.m_kind) {
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
-        case mi::mdl::Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_GGX_SMITH_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_GGX_VC_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
-        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER: {
-
-            const IType_texture::Shape shape = convert_rtt_kind_to_texture_shape( rtt.m_kind);
-            mi::base::Handle<const IType_texture> type(
-                m_tf->create_texture( shape));
-
-            if( rtt.m_tag)
-                return m_vf->create_texture( type.get(), rtt.m_tag);
-
-            ASSERT( M_SCENE, !unresolved_file_path.empty());
-            const mi::Float32 gamma = shape == IType_texture::TS_BSDF_DATA
-                ? 0.0f
-                : convert_rtt_kind_to_gamma( rtt.m_kind);
-            return m_vf->create_texture(
-                type.get(),
-                /*value*/ {},
-                unresolved_file_path.c_str(),
-                owner.c_str(),
-                gamma,
-                rtt.m_selector.c_str());
-        }
-
-        case mi::mdl::Resource_tag_tuple::RK_LIGHT_PROFILE:
-
-            if( rtt.m_tag)
-                return m_vf->create_light_profile( rtt.m_tag);
-
-            ASSERT( M_SCENE, !unresolved_file_path.empty());
-            return m_vf->create_light_profile(
-                {}, unresolved_file_path.c_str(), owner.c_str());
-
-        case mi::mdl::Resource_tag_tuple::RK_BSDF_MEASUREMENT:
-
-            if( rtt.m_tag)
-                return m_vf->create_bsdf_measurement( rtt.m_tag);
-
-            ASSERT( M_SCENE, !unresolved_file_path.empty());
-            return m_vf->create_bsdf_measurement(
-                {}, unresolved_file_path.c_str(), owner.c_str());
-
-        case mi::mdl::Resource_tag_tuple::RK_BAD:
-        case mi::mdl::Resource_tag_tuple::RK_INVALID_REF:
-        case mi::mdl::Resource_tag_tuple::RK_STRING:
-            return nullptr;
-    }
-
-    ASSERT( M_SCENE, false);
-    return nullptr;
+    return resource_tag_tuple_to_value( m_tf.get(), m_vf.get(), rtt, m_mode);
 }
 
 const Resource_tag_tuple* Mdl_compiled_material::get_resource_tag_tuple( mi::Size index) const
@@ -495,7 +411,7 @@ void Mdl_compiled_material::swap( Mdl_compiled_material& other)
     std::swap( m_mdl_meters_per_scene_unit, other.m_mdl_meters_per_scene_unit);
     std::swap( m_mdl_wavelength_min, other.m_mdl_wavelength_min);
     std::swap( m_mdl_wavelength_max, other.m_mdl_wavelength_max);
-    std::swap( m_resolve_resources, other.m_resolve_resources);
+    std::swap( m_mode, other.m_mode);
 
     std::swap( m_tags, other.m_tags);
     std::swap( m_module_idents, other.m_module_idents);
@@ -514,7 +430,7 @@ const SERIAL::Serializable* Mdl_compiled_material::serialize(
     SERIAL::write( serializer, m_mdl_meters_per_scene_unit);
     SERIAL::write( serializer, m_mdl_wavelength_min);
     SERIAL::write( serializer, m_mdl_wavelength_max);
-    SERIAL::write( serializer, m_resolve_resources);
+    SERIAL::write( serializer, m_mode);
 
     SERIAL::write( serializer, m_tags);
     SERIAL::write( serializer, m_module_idents);
@@ -534,7 +450,7 @@ SERIAL::Serializable* Mdl_compiled_material::deserialize(
     SERIAL::read( deserializer, &m_mdl_meters_per_scene_unit);
     SERIAL::read( deserializer, &m_mdl_wavelength_min);
     SERIAL::read( deserializer, &m_mdl_wavelength_max);
-    SERIAL::read( deserializer, &m_resolve_resources);
+    SERIAL::read( deserializer, &m_mode);
 
     SERIAL::read( deserializer, &m_tags);
     SERIAL::read( deserializer, &m_module_idents);
@@ -554,9 +470,12 @@ void Mdl_compiled_material::dump() const
     s << "Resource table size: " <<  m_resources.size() << std::endl;
     for( mi::Size i = 0, n = m_resources.size(); i < n; ++i) {
         const Resource_tag_tuple& tuple = m_resources[i];
-        s << "Resource " << i << ": kind " << tuple.m_kind
-          << ",  MDL file path \"" << tuple.m_mdl_file_path
-          << "\", selector \"" << tuple.m_selector
+        s << "Resource " << i << ": type kind " << tuple.m_kind
+          << ", core kind " << tuple.m_core_kind
+          << ", MDL file path \"" << tuple.m_mdl_file_path
+          << "\", texture shape " << tuple.m_tex_shape
+          << ", texture color_space \"" << tuple.m_tex_color_space.dump()
+          << "\", texture selector \"" << tuple.m_tex_selector
           << "\", tag " << tuple.m_tag.get_uint() << std::endl;
     }
 
@@ -611,7 +530,7 @@ std::unique_ptr<Mdl_dag_converter> Mdl_compiled_material::get_dag_converter(
         /*create_direct_calls*/ true,
         /*module_name*/ nullptr,
         /*prototype_tag*/ DB::Tag(),
-        m_resolve_resources,
+        m_mode,
         /*user_modules_seen*/ nullptr);
 }
 

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_SCENE_MDL_ELEMENTS_I_MDL_ELEMENTS_FUNCTION_DEFINITION_H
@@ -90,8 +66,7 @@ public:
     /// \param function_index         The index of this definition in the module.
     /// \param module_filename        The filename of the module.
     /// \param module_mdl_name        The MDL module name.
-    /// \param resolve_resources      \c  true, if resources are supposed to be loaded into the DB
-    ///                               (if referenced in the parameter defaults).
+    /// \param mode                   The resource mode to be used.
     Mdl_function_definition(
         DB::Transaction* transaction,
         DB::Tag function_tag,
@@ -102,7 +77,7 @@ public:
         mi::Size function_index,
         const char* module_filename,
         const char* module_mdl_name,
-        bool resolve_resources);
+        Resource_mode mode);
 
     /// Copy constructor.
     Mdl_function_definition( const Mdl_function_definition&) = default;
@@ -338,7 +313,7 @@ public:
     bool is_valid( DB::Transaction* transaction, Execution_context* context) const;
 
     /// Checks if this definition is compatible to the given definition.
-    bool is_compatible(const Mdl_function_definition& other) const;
+    bool is_compatible( const Mdl_function_definition& other) const;
 
     /// Returns the identifier of this function definition.
     Mdl_ident get_ident() const;
@@ -489,8 +464,8 @@ private:
 
     mi::base::Uuid m_function_hash;               ///< The function hash if any.
 
-    /// Indicates whether resources are supposed to be loaded into the DB.
-    bool m_resolve_resources;
+    /// The resource mode to be used.
+    Resource_mode m_mode;
 };
 
 } // namespace MDL

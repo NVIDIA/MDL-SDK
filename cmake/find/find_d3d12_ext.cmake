@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 function(FIND_D3D12_EXT)
@@ -64,14 +40,14 @@ function(FIND_D3D12_EXT)
         message(STATUS "Using Windows 10 Kit version ${_SDK_VERSION_STRING}.")
     endif()
 
-    # to get the IDxcCompiler3 we can not rely on the DXC delivered with windows
+    # Prefer the directx-dxc package when available. Otherwise use the DXC headers,
+    # import library, and runtime that ship with current Windows SDKs below.
     if(EXISTS ${MDL_BASE_FOLDER}/cmake/find/find_dxc_ext.cmake)
         include(${MDL_BASE_FOLDER}/cmake/find/find_dxc_ext.cmake)
         find_dxc_ext()
-        if(NOT ${MDL_DXC_FOUND})
-            message(FATAL_ERROR "Additional dependency for 'DirectX Shader Compiler' was not found.")
-            return()
-        endif()
+    endif()
+    if(NOT MDL_DXC_FOUND)
+        message(STATUS "Using the DirectX Shader Compiler from the Windows SDK.")
     endif()
 
     # to get experimental d3d features or features that have not been released for older windows versions
@@ -134,18 +110,27 @@ function(FIND_D3D12_EXT)
     string(REPLACE "Windows Kits/10/lib" "Windows Kits/10/bin" _D3D12_BIN_DIR ${_D3D12_LIBRARY_DIR})
     string(REPLACE "/um/x64" "/x64" _D3D12_BIN_DIR ${_D3D12_BIN_DIR})
 
-    # use the options explicitly defined dxc
-    if(${MDL_DXC_FOUND})
+    # use DXC from the package when available
+    if(MDL_DXC_FOUND)
         set(_D3D12_INCLUDE_DIR   ${MDL_DEPENDENCY_DXC_INCLUDE} ${_D3D12_INCLUDE_DIR})
         set(_D3D12_SHARED   ${MDL_DEPENDENCY_DXC_SHARED})
         set(_D3D12_LIBS   ${MDL_DEPENDENCY_DXC_LIBS} ${_D3D12_LIBS})
     else()
-        find_file(_DX_COMPILER_DLL "dxcompiler.dll" PATHS ${_D3D12_BIN_DIR} $ENV{WINDIR}/System32)
-        find_file(_DX_IL_DLL "dxil.dll" PATHS ${_D3D12_BIN_DIR} $ENV{WINDIR}/System32)
-        set(_D3D12_SHARED
-            ${_DX_COMPILER_DLL}
-            ${_DX_IL_DLL}
-        )
+        # Keep the runtime paired with the Windows SDK import library. Without
+        # NO_DEFAULT_PATH, CMake may accidentally select a different DXC from
+        # another SDK on PATH (for example Vulkan).
+        find_file(_DX_COMPILER_DLL "dxcompiler.dll"
+            PATHS ${_D3D12_BIN_DIR} $ENV{WINDIR}/System32
+            NO_DEFAULT_PATH)
+        find_file(_DX_IL_DLL "dxil.dll"
+            PATHS ${_D3D12_BIN_DIR} $ENV{WINDIR}/System32
+            NO_DEFAULT_PATH)
+        set(_D3D12_SHARED ${_DX_COMPILER_DLL})
+        # In newer Windows SDKs, dxil.dll does not exist anymore, because the
+        # validator is now included in dxcompiler.dll.
+        if(_DX_IL_DLL)
+            list(APPEND _D3D12_SHARED ${_DX_IL_DLL})
+        endif()
         set(_D3D12_LIBS ${_D3D12_LIBS} ${_D3D12_LIBRARY_DIR}/dxcompiler.lib)
     endif()
 

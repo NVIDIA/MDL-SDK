@@ -1,0 +1,7 @@
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+/* Syntax-only: these node and variable names deliberately need not resolve. */
+rules Literals bottomup {
+    node() --> result(0, 077, 0x2a, .5, 1., 2.5e-3, "text\n")
+        if (a <= b && c != d) || !flag
+        where value = (1 << 2) + (8 >> 1) * -3;
+}

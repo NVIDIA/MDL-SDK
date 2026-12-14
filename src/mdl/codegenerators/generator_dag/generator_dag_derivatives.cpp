@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -519,6 +495,18 @@ public:
                 // all arguments already visited
                 return false;
 
+            case IDefinition::DS_INTRINSIC_MATH_MAKE_DUAL:
+                {
+                    // no derivatives for the arguments
+                    Flag_scope flag_scope(m_want_derivatives, false);
+                    for (int i = 0, n = call->get_argument_count(); i < n; ++i) {
+                        visit(call->get_argument(i));
+                    }
+                }
+
+                // all arguments already visited
+                return false;
+
             case IDefinition::DS_INTRINSIC_STATE_TRANSFORM_POINT:
             case IDefinition::DS_INTRINSIC_STATE_TRANSFORM_VECTOR:
             case IDefinition::DS_INTRINSIC_STATE_TRANSFORM_NORMAL:
@@ -704,6 +692,10 @@ void set_known_function_argument_derivs(
     case IDefinition::DS_MATRIX_DIAG_CONSTRUCTOR:
         // when derivatives should be returned, all arguments should provide them
         arg_derivs.set_bits();
+        return;
+
+    case IDefinition::DS_INTRINSIC_MATH_MAKE_DUAL:
+        // make_dual does not want any derivative arguments
         return;
 
     case IDefinition::DS_INTRINSIC_STATE_TRANSFORM_POINT:
@@ -948,8 +940,14 @@ Func_deriv_info *Derivative_infos::alloc_function_derivative_infos(size_t num_pa
 /// Determine which spectral conversion intrinsic should be applied to a color field of a struct.
 IDefinition::Semantics get_spectral_conversion_type(
     IType_struct const *struct_type,
-    char const         *param_name)
+    char const         *param_name,
+    bool               *clamp_negative)
 {
+    if (clamp_negative != NULL) {
+        // none of the struct fields is clamped by the RGB implementation
+        *clamp_negative = false;
+    }
+
     char const *type_name = struct_type->get_symbol()->get_name();
 
     // Check predefined material struct types
@@ -1005,8 +1003,13 @@ IDefinition::Semantics get_spectral_conversion_type(
 IDefinition::Semantics get_spectral_conversion_type(
     DAG_call const *call,
     char const     *param_name,
-    IType const    *param_type)
+    IType const    *param_type,
+    bool           *clamp_negative)
 {
+    if (clamp_negative != NULL) {
+        *clamp_negative = false;
+    }
+
     // Only convert color-typed parameters
     param_type = param_type->skip_type_alias();
     if (param_type->get_kind() != IType::TK_COLOR) {
@@ -1018,7 +1021,7 @@ IDefinition::Semantics get_spectral_conversion_type(
     // Check for struct constructors: delegate to the struct-type overload
     if (call_semantic == IDefinition::DS_ELEM_CONSTRUCTOR) {
         if (IType_struct const *call_type = as<IType_struct>(call->get_type())) {
-            return get_spectral_conversion_type(call_type, param_name);
+            return get_spectral_conversion_type(call_type, param_name, clamp_negative);
         }
     }
 
@@ -1032,8 +1035,17 @@ IDefinition::Semantics get_spectral_conversion_type(
 
         // For absorption and extinction coefficients, use IOR conversion to have smooth spectra
         // without limiting to [0, 1] range
-        if (strcmp(param_name, "absorption_coefficient") == 0 ||
-                strcmp(param_name, "extinction_coefficient") == 0) {
+        if (strcmp(param_name, "absorption_coefficient") == 0) {
+            // The DF implementations clamp negative absorption coefficients to zero. The IOR
+            // conversion blends the RGB channels per wavelength, so clamping the resulting
+            // spectrum would not match the RGB behavior: the clamping has to happen on the RGB
+            // value before the conversion.
+            if (clamp_negative != NULL) {
+                *clamp_negative = true;
+            }
+            return IDefinition::DS_INTRINSIC_DAG_RGB_TO_SPECTRAL_IOR;
+        }
+        if (strcmp(param_name, "extinction_coefficient") == 0) {
             return IDefinition::DS_INTRINSIC_DAG_RGB_TO_SPECTRAL_IOR;
         }
 
@@ -1172,13 +1184,69 @@ IValue const *DAG_rebuilder::create_dual_comp_zero(IType const *type)
     return NULL;
 }
 
+// Clamp the negative components of a color valued node to zero.
+DAG_node const *DAG_rebuilder::clamp_color_to_non_negative(DAG_node const *arg)
+{
+    // Fold the clamping into constants, so the shortcuts for color(0) and color(1) below still
+    // trigger and no extra nodes are created for the (common) constant case.
+    if (DAG_constant const *c = as<DAG_constant>(arg)) {
+        if (IValue_rgb_color const *rgb = as<IValue_rgb_color>(c->get_value())) {
+            float comps[3];
+            bool  changed = false;
+
+            for (int i = 0; i < 3; ++i) {
+                comps[i] = rgb->get_value(i)->get_value();
+
+                // note: the negated condition also catches NaN, which matches the max() used by
+                // the RGB implementations
+                if (!(comps[i] >= 0.0f)) {
+                    comps[i] = 0.0f;
+                    changed  = true;
+                }
+            }
+
+            if (!changed) {
+                return arg;
+            }
+
+            return m_lambda.create_constant(
+                m_vf.create_rgb_color(
+                    m_vf.create_float(comps[0]),
+                    m_vf.create_float(comps[1]),
+                    m_vf.create_float(comps[2])),
+                arg->get_dbg_info());
+        }
+    }
+
+    DAG_call::Call_argument max_args[2] = {
+        DAG_call::Call_argument(arg, "a"),
+        DAG_call::Call_argument(
+            m_lambda.create_constant(m_vf.create_float(0.0f), arg->get_dbg_info()), "b")
+    };
+
+    return m_lambda.create_call(
+        "::math::max(color,float)",
+        IDefinition::DS_INTRINSIC_MATH_MAX,
+        max_args, 2,
+        m_tf.create_color(),
+        arg->get_dbg_info());
+}
+
 // Apply spectral conversion to an argument using a known conversion semantic.
 DAG_node const *DAG_rebuilder::apply_spectral_conversion(
     IDefinition::Semantics  conv_semantic,
-    DAG_node const         *arg)
+    DAG_node const         *arg,
+    bool                    clamp_negative)
 {
     if (conv_semantic == IDefinition::DS_UNKNOWN) {
         return arg;
+    }
+
+    if (clamp_negative) {
+        // The clamping has to happen on the RGB value: the spectral upsampling functions blend
+        // the RGB channels per wavelength, so clamping the upsampled spectrum (as the DF
+        // implementations do) is not equivalent to clamping the RGB value.
+        arg = clamp_color_to_non_negative(arg);
     }
 
     // Check for constant color values. We can optimize these cases, which are independent
@@ -1240,9 +1308,11 @@ DAG_node const *DAG_rebuilder::apply_spectral_conversion(
     DAG_node const *arg,
     char const     *param_name)
 {
-    return apply_spectral_conversion(
-        get_spectral_conversion_type(call, param_name, arg->get_type()),
-        arg);
+    bool clamp_negative = false;
+    IDefinition::Semantics conv_semantic =
+        get_spectral_conversion_type(call, param_name, arg->get_type(), &clamp_negative);
+
+    return apply_spectral_conversion(conv_semantic, arg, clamp_negative);
 }
 
 // Rebuild an expression with derivative information applied.

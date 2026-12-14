@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Public and module-internal utilities related to MDL scene
@@ -39,8 +15,10 @@
 #include "i_mdl_elements_function_definition.h"
 #include "i_mdl_elements_module.h"
 #include "i_mdl_elements_type.h"
+#include "i_mdl_elements_value.h"
 #include "mdl_elements_detail.h"
 #include "mdl_elements_type.h"
+#include "mdl_elements_value.h"
 
 #include <filesystem>
 #include <random>
@@ -56,6 +34,7 @@
 #include <mi/base/condition.h>
 #include <mi/neuraylib/ibuffer.h>
 #include <mi/neuraylib/icanvas.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/imap.h>
 #include <mi/neuraylib/imdl_execution_context.h>
 #include <mi/neuraylib/imdl_impexp_api.h>
@@ -81,9 +60,11 @@
 #include <base/data/db/i_db_transaction.h>
 #include <base/data/serial/i_serializer.h>
 #include <mdl/compiler/compilercore/compilercore_tools.h>
+#include <mdl/compiler/compilercore/compilercore_memory_arena.h>
 #include <mdl/compiler/compilercore/compilercore_visitor.h>
 #include <mdl/codegenerators/generator_code/generator_code.h>
 #include <mdl/codegenerators/generator_dag/generator_dag_tools.h>
+#include <mdl/codegenerators/generator_dag/generator_dag_unit.h>
 #include <mdl/jit/generator_jit/generator_jit_libbsdf_data.h>
 #include <mdl/integration/i18n/i_i18n.h>
 #include <mdl/integration/mdlnr/i_mdlnr.h>
@@ -258,6 +239,7 @@ mi::neuraylib::IFunction_definition::Semantics core_semantics_to_ext_semantics(
         CASE_DS( INTRINSIC_MATH_ROUND_AWAY_FROM_ZERO);
         CASE_DS( INTRINSIC_MATH_DX);
         CASE_DS( INTRINSIC_MATH_DY);
+        CASE_DS( INTRINSIC_MATH_MAKE_DUAL);
         CASE_DS( INTRINSIC_STATE_POSITION);
         CASE_DS( INTRINSIC_STATE_NORMAL);
         CASE_DS( INTRINSIC_STATE_GEOMETRY_NORMAL);
@@ -627,6 +609,7 @@ mi::mdl::IDefinition::Semantics ext_semantics_to_core_semantics(
         CASE_DS( INTRINSIC_MATH_ROUND_AWAY_FROM_ZERO);
         CASE_DS( INTRINSIC_MATH_DX);
         CASE_DS( INTRINSIC_MATH_DY);
+        CASE_DS( INTRINSIC_MATH_MAKE_DUAL);
         CASE_DS( INTRINSIC_STATE_POSITION);
         CASE_DS( INTRINSIC_STATE_NORMAL);
         CASE_DS( INTRINSIC_STATE_GEOMETRY_NORMAL);
@@ -2637,6 +2620,8 @@ void get_texture_attributes(
         return;
     if( !db_image->is_valid())
         return;
+    if( !db_image->is_loaded())
+        return;
 
     valid  = true;
 
@@ -2674,6 +2659,8 @@ void get_texture_attributes(
     if( !db_image)
         return;
     if( !db_image->is_valid())
+        return;
+    if( !db_image->is_loaded())
         return;
 
     mi::Size frame_id = db_image->get_frame_id( frame_number);
@@ -2716,6 +2703,8 @@ void get_light_profile_attributes(
         return;
     if( !db_lightprofile->is_valid())
         return;
+    if( !db_lightprofile->is_loaded())
+        return;
 
     valid   = true;
     power   = db_lightprofile->get_power();
@@ -2734,20 +2723,37 @@ void get_bsdf_measurement_attributes(
         return;
     if( !db_bsdf_measurement->is_valid())
         return;
+    if( !db_bsdf_measurement->is_loaded())
+        return;
 
     valid = true;
 }
 
 // ********** Dag_cloner ***************************************************************************
 
-Dag_importer::Dag_importer( mi::mdl::IDag_builder* dag_builder)
+Dag_importer::Dag_importer(
+    mi::mdl::IDag_builder* dag_builder, const mi::mdl::DAG_unit* source_unit)
   : m_dag_builder( dag_builder),
     m_type_factory( dag_builder->get_type_factory()),
     m_value_factory( dag_builder->get_value_factory()),
-    m_enable_opt( dag_builder->enable_opt( true))
+    m_enable_opt( dag_builder->enable_opt( true)),
+    m_dbg_info_importer()
 {
     // reset the flag of the builder
     dag_builder->enable_opt( m_enable_opt);
+
+    // No translation is needed (or possible) without a source unit.
+    if( !source_unit) {
+        return;
+    }
+
+    m_dbg_info_importer = std::make_unique<mi::mdl::DAG_dbg_info_importer>(
+        dag_builder->get_dag_unit(), *source_unit);
+}
+
+Dag_importer::~Dag_importer()
+{
+    m_dag_builder->enable_opt( m_enable_opt);
 }
 
 const mi::mdl::DAG_node* Dag_importer::import( const mi::mdl::DAG_node* node)
@@ -2819,10 +2825,13 @@ const mi::mdl::IType* Dag_importer::import( const mi::mdl::IType* type)
     return m_type_factory->import( type);
 }
 
-mi::mdl::DAG_DbgInfo Dag_importer::import( mi::mdl::DAG_DbgInfo dbg)
+mi::mdl::DAG_DbgInfo Dag_importer::import( mi::mdl::DAG_DbgInfo source_dbg_info) const
 {
-    // FIXME: This is wrong, as two different DAG_units might have different file tables.
-    return dbg;
+    if( !m_dbg_info_importer) {
+        return mi::mdl::DAG_DbgInfo();
+    }
+
+    return m_dbg_info_importer->import( source_dbg_info);
 }
 
 const mi::mdl::DAG_node* Dag_importer::error_node()
@@ -2832,11 +2841,25 @@ const mi::mdl::DAG_node* Dag_importer::error_node()
 
 // ********** Mdl_dag_builder **********************************************************************
 
+namespace {
+
+/// Returns the DAG unit of the core material instance of the compiled material, or \c nullptr if
+/// there is no compiled material.
+const mi::mdl::DAG_unit* get_dag_unit( const Mdl_compiled_material* compiled_material)
+{
+    if( !compiled_material) {
+        return nullptr;
+    }
+    return &compiled_material->get_core_material_instance()->get_dag_unit();
+}
+
+} // namespace
+
 Mdl_dag_builder::Mdl_dag_builder(
     DB::Transaction* transaction,
     mi::mdl::IDag_builder* dag_builder,
     const Mdl_compiled_material* compiled_material)
-  : Dag_importer( dag_builder),
+  : Dag_importer( dag_builder, get_dag_unit( compiled_material)),
     m_transaction( transaction)
 {
     if( !compiled_material)
@@ -3281,7 +3304,7 @@ const IStruct_category* create_struct_category(
         /*create_direct_calls*/ false,
         /*module_mdl_name*/ nullptr,
         /*prototype_tag*/ DB::Tag(),
-        /*resolve_resources*/ false,
+        /*mode*/ DEFAULT,
         /*user_modules_seen*/ nullptr);
 
     mi::base::Handle<const IAnnotation_block> annotations_int(
@@ -3349,7 +3372,7 @@ const IType_enum* create_enum(
         /*create_direct_calls*/ false,
         /*module_mdl_name*/ nullptr,
         /*prototype_tag*/ DB::Tag(),
-        /*resolve_resources*/ false,
+        /*mode*/ DEFAULT,
         /*user_modules_seen*/ nullptr);
 
     mi::base::Handle<const IAnnotation_block> annotations_int(
@@ -3409,7 +3432,7 @@ const IType_struct* create_struct(
         /*create_direct_calls*/ false,
         /*module_mdl_name*/ nullptr,
         /*prototype_tag*/ DB::Tag(),
-        /*resolve_resources*/ false,
+        /*mode*/ DEFAULT,
         /*user_modules_seen*/ nullptr);
 
     mi::base::Handle<const IAnnotation_block> annotations_int(
@@ -3547,6 +3570,14 @@ const IType* core_type_to_int_type(
         }
 
         case mi::mdl::IType::TK_ARRAY: {
+            // Core arrays carry modifiers on their elements; SDK arrays use an outer alias.
+            mi::Uint32 modifiers_int
+                = DETAIL::core_modifiers_to_int_modifiers( type->get_type_modifiers());
+            if( modifiers_int != IType::MK_NONE) {
+                mi::base::Handle<const IType> array_type_int(
+                    core_type_to_int_type( tf, type->skip_type_alias()));
+                return tf->create_alias( array_type_int.get(), modifiers_int, nullptr);
+            }
             const auto* type_array = as<mi::mdl::IType_array>( type);
             const mi::mdl::IType* element_type = type_array->get_element_type();
             mi::base::Handle<const IType> element_type_int(
@@ -3609,7 +3640,7 @@ Mdl_dag_converter::Mdl_dag_converter(
     bool create_direct_calls,
     const char* module_mdl_name,
     DB::Tag prototype_tag,
-    bool resolve_resources,
+    Resource_mode mode,
     std::set<Mdl_tag_ident>* user_modules_seen)
   : m_ef( ef, mi::base::DUP_INTERFACE),
     m_vf( m_ef->get_value_factory()),
@@ -3621,7 +3652,7 @@ Mdl_dag_converter::Mdl_dag_converter(
     m_create_direct_calls( create_direct_calls),
     m_loc_module_mdl_name( module_mdl_name),
     m_loc_prototype_tag( prototype_tag),
-    m_resolve_resources( resolve_resources),
+    m_mode( mode),
     m_user_modules_seen( user_modules_seen)
 {
 }
@@ -3777,6 +3808,7 @@ IValue* Mdl_dag_converter::core_value_to_int_value(
                 type_struct_int = core_type_to_int_type<IType_struct>( type_struct);
             }
             IValue_struct* value_struct_int = m_vf->create_struct( type_struct_int.get());
+            value_struct_int->set_origin_identifier( value_struct->get_origin_identifier());
             mi::Size n = value_struct->get_component_count();
             for( mi::Size i = 0; i < n; ++i) {
                 const mi::mdl::IValue* component
@@ -3822,44 +3854,69 @@ IValue* Mdl_dag_converter::core_value_to_int_value(
                 core_type_to_int_type<IType_texture>( type_texture));
 
             DB::Tag tag;
-            Float32 gamma = 0.0f;
+            const char* unresolved_mdl_file_path = nullptr;
+            const char* owner_module = nullptr;
+
+            const mi::mdl::IValue_struct* color_space = value_texture->get_color_space();
+            ASSERT( M_SCENE, color_space);
+            mi::base::Handle<IValue> color_space_value_int(
+                core_value_to_int_value( /*type_int*/ nullptr, color_space));
+            mi::base::Handle<IValue_struct> color_space_int;
+            if( color_space_value_int)
+                color_space_int = color_space_value_int->get_interface<IValue_struct>();
+
             const char* selector = nullptr;
-            std::string selector_buf;
-            std::string string_value_buf;
-            std::string owner;
+            std::string s1;
+            std::string s2;
+            std::string s3;
 
-            if( m_resolve_resources) {
+            switch( m_mode) {
+                case DEFAULT:
+                case NOT_LOADED:
+                    // take data from DB element
+                    tag = find_resource_tag( value_texture);
 
-                // take data from DB element
-                tag = find_resource_tag( value_texture);
-                DB::Access<TEXTURE::Texture> texture( tag, m_transaction);
-                if( texture) {
-                    // TODO add uvtile/animated texture support
-                    gamma = texture->get_effective_gamma( m_transaction, 0, 0);
-                    selector_buf = texture->get_selector( m_transaction);
-                    selector = !selector_buf.empty() ? selector_buf.c_str() : nullptr;
-                }
-
-            }  else {
-
-                // take data from core value_texture
-                tag = DB::Tag( value_texture->get_tag_value());
-                mi::mdl::IValue_texture::gamma_mode gamma_mode = value_texture->get_gamma_mode();
-                gamma = convert_gamma_enum_to_float( gamma_mode);
-                selector = value_texture->get_selector();
-                if( selector && (selector[0] == '\0'))
-                    selector = nullptr;
-                const char* string_value = value_texture->get_string_value();
-                string_value_buf = strip_resource_owner_prefix( string_value);
-                owner = encode_module_name( get_resource_owner_prefix( string_value));
+                    {
+                       // TODO add uvtile/animated texture support
+                        DB::Access<TEXTURE::Texture> texture( tag, m_transaction);
+                        if( texture) {
+                            TEXTURE::Color_space color_space_pod;
+                            if( m_mode == DEFAULT) {
+                                // potentially needs access to not loaded data
+                                color_space_pod = texture->get_effective_color_space(
+                                    m_transaction, 0, 0);
+                            } else
+                                color_space_pod = texture->get_color_space();
+                            color_space_int = convert_color_space( m_vf.get(), color_space_pod);
+                            s3 = texture->get_selector( m_transaction);
+                            selector = !s3.empty() ? s3.c_str() : nullptr;
+                        }
+                    }
+                    break;
+                case NOT_RESOLVED:
+                    // take data from core value, decode string value
+                    tag = DB::Tag( value_texture->get_tag_value());
+                    const char* string_value = value_texture->get_string_value();
+                    s1 = strip_resource_owner_prefix( string_value);
+                    s2 = encode_module_name( get_resource_owner_prefix( string_value));
+                    unresolved_mdl_file_path = s1.c_str();
+                    owner_module = !s2.empty() ? s2.c_str() : nullptr;
+                    selector = value_texture->get_selector();
+                    if( selector && (selector[0] == '\0'))
+                        selector = nullptr;
+                    break;
             }
+
+            if( !color_space_int)
+                return nullptr;
 
             return m_vf->create_texture(
                 type_texture_int.get(),
                 tag,
-                string_value_buf.c_str(),
-                !owner.empty() ? owner.c_str() : nullptr,
-                gamma,
+                m_mode,
+                unresolved_mdl_file_path,
+                owner_module,
+                color_space_int.get(),
                 selector);
         }
 
@@ -3868,25 +3925,33 @@ IValue* Mdl_dag_converter::core_value_to_int_value(
             const auto* value_light_profile = cast<mi::mdl::IValue_light_profile>( value);
 
             DB::Tag tag;
-            std::string string_value_buf;
-            std::string owner;
+            const char* unresolved_mdl_file_path = nullptr;
+            const char* owner_module = nullptr;
+            std::string s1;
+            std::string s2;
 
-            if( m_resolve_resources) {
-
-                // take data from DB element
-                tag = find_resource_tag( value_light_profile);
-
-            } else {
-
-                // take data from core value_light_profile
-                tag = DB::Tag( value_light_profile->get_tag_value());
-                const char* string_value = value_light_profile->get_string_value();
-                string_value_buf = strip_resource_owner_prefix( string_value);
-                owner = encode_module_name( get_resource_owner_prefix( string_value));
+            switch( m_mode) {
+                case DEFAULT:
+                case NOT_LOADED:
+                    // take data from DB element
+                    tag = find_resource_tag( value_light_profile);
+                    break;
+                case NOT_RESOLVED:
+                    // take data from core value, decode string value
+                    tag = DB::Tag( value_light_profile->get_tag_value());
+                    const char* string_value = value_light_profile->get_string_value();
+                    s1 = strip_resource_owner_prefix( string_value);
+                    s2 = encode_module_name( get_resource_owner_prefix( string_value));
+                    unresolved_mdl_file_path = s1.c_str();
+                    owner_module = !s2.empty() ? s2.c_str() : nullptr;
+                    break;
             }
 
             return m_vf->create_light_profile(
-                tag, string_value_buf.c_str(), !owner.empty() ? owner.c_str() : nullptr);
+                tag,
+                m_mode,
+                unresolved_mdl_file_path,
+                owner_module);
         }
 
         case mi::mdl::IValue::VK_BSDF_MEASUREMENT: {
@@ -3894,25 +3959,33 @@ IValue* Mdl_dag_converter::core_value_to_int_value(
             const auto* value_bsdf_measurement = cast<mi::mdl::IValue_bsdf_measurement>( value);
 
             DB::Tag tag;
-            std::string string_value_buf;
-            std::string owner;
+            const char* unresolved_mdl_file_path = nullptr;
+            const char* owner_module = nullptr;
+            std::string s1;
+            std::string s2;
 
-            if( m_resolve_resources) {
-
-                // take data from DB element
-                tag = find_resource_tag( value_bsdf_measurement);
-
-            } else {
-
-                // take data from core value_bsdf_measurement
-                tag = DB::Tag( value_bsdf_measurement->get_tag_value());
-                const char* string_value = value_bsdf_measurement->get_string_value();
-                string_value_buf = strip_resource_owner_prefix( string_value);
-                owner = encode_module_name( get_resource_owner_prefix( string_value));
+            switch( m_mode) {
+                case DEFAULT:
+                case NOT_LOADED:
+                    // take data from DB element
+                    tag = find_resource_tag( value_bsdf_measurement);
+                    break;
+                case NOT_RESOLVED:
+                    // take data from core value, decode string value
+                    tag = DB::Tag( value_bsdf_measurement->get_tag_value());
+                    const char* string_value = value_bsdf_measurement->get_string_value();
+                    s1 = strip_resource_owner_prefix( string_value);
+                    s2 = encode_module_name( get_resource_owner_prefix( string_value));
+                    unresolved_mdl_file_path = s1.c_str();
+                    owner_module = !s2.empty() ? s2.c_str() : nullptr;
+                    break;
             }
 
             return m_vf->create_bsdf_measurement(
-                tag, string_value_buf.c_str(), !owner.empty() ? owner.c_str() : nullptr);
+                tag,
+                m_mode,
+                unresolved_mdl_file_path,
+                owner_module);
         }
     }
 
@@ -4685,9 +4758,20 @@ const mi::mdl::IValue* int_value_texture_to_core_value(
     const mi::mdl::IType_texture* core_type,
     const IValue_texture* texture)
 {
+    mi::base::Handle<const IValue_struct> color_space( texture->get_color_space());
+    const mi::mdl::IType_struct* core_color_space_type
+        = vf->get_type_factory()->get_predefined_struct( mi::mdl::IType_struct::SID_COLOR_SPACE);
+    const mi::mdl::IValue* core_color_space_value = int_value_to_core_value(
+        transaction, vf, core_color_space_type, color_space.get());
+    const auto* core_color_space = as<mi::mdl::IValue_struct>( core_color_space_value);
+    if( !core_color_space)
+        return nullptr;
+    std::optional<TEXTURE::Color_space> hash_color_space = convert_color_space( core_color_space);
+    if( !hash_color_space)
+        return nullptr;
+
     std::string resource_name;
     DB::Tag_version tag_version, image_volume_tag_version;
-    mi::Float32 gamma = 0.0f;
     const char* selector = "";
     std::string selector_buf;
 
@@ -4701,6 +4785,7 @@ const mi::mdl::IValue* int_value_texture_to_core_value(
                 "Incorrect type for texture resource \"%s\".", name ? name : "");
             return vf->create_invalid_ref( core_type);
         }
+        hash_color_space = db_texture->get_color_space();
         DB::Tag image_tag = db_texture->get_image();
         if( image_tag) {
             DB::Access<DBIMAGE::Image> image( image_tag, transaction);
@@ -4713,7 +4798,6 @@ const mi::mdl::IValue* int_value_texture_to_core_value(
             resource_name = image->get_mdl_file_path();
             tag_version = transaction->get_tag_version( tag);
             image_volume_tag_version = transaction->get_tag_version( image_tag);
-            gamma = db_texture->get_gamma();
             selector_buf = image->get_selector();
             selector = selector_buf.c_str();
         }
@@ -4733,15 +4817,17 @@ const mi::mdl::IValue* int_value_texture_to_core_value(
         else
             resource_name = unresolved_file_path;
 
-        gamma = texture->get_gamma();
     }
 
-    // convert gamma value
-    mi::mdl::IValue_texture::gamma_mode core_gamma = convert_gamma_float_to_enum( gamma);
-
-    mi::Uint32 hash = get_hash( resource_name, gamma, tag_version, image_volume_tag_version);
+    mi::Uint32 hash = get_hash(
+        resource_name, hash_color_space.value(), tag_version, image_volume_tag_version);
     return vf->create_texture(
-        core_type, resource_name.c_str(), core_gamma, selector, tag.get_uint(), hash);
+        core_type,
+        resource_name.c_str(),
+        core_color_space,
+        selector,
+        tag.get_uint(),
+        hash);
 }
 
 /// Converts MI::MDL::IValue_light_profile to mi::mdl::IValue_light_profile or IValue_invalid_ref.
@@ -4900,8 +4986,7 @@ const mi::mdl::IValue* int_value_to_core_value(
         case IValue::VK_VECTOR:
         case IValue::VK_MATRIX:
         case IValue::VK_COLOR:
-        case IValue::VK_ARRAY:
-        case IValue::VK_STRUCT: {
+        case IValue::VK_ARRAY: {
             mi::base::Handle<const IValue_compound> value_compound(
                 value->get_interface<IValue_compound>());
             const mi::mdl::IType_compound* core_type_compound
@@ -4928,6 +5013,31 @@ const mi::mdl::IValue* int_value_to_core_value(
                 vf->get_type_factory()->import( core_type_compound));
             return vf->create_compound(
                 core_type_compound, core_element_values.data(), n);
+        }
+        case IValue::VK_STRUCT: {
+            mi::base::Handle<const IValue_struct> value_struct(
+                value->get_interface<IValue_struct>());
+            const auto* core_type_struct = as<mi::mdl::IType_struct>( stripped_core_type);
+            if( !core_type_struct)
+                return nullptr;
+            mi::Size n = value_struct->get_size();
+            if( core_type_struct->get_compound_size() != n)
+                return nullptr;
+            std::vector<const mi::mdl::IValue*> core_element_values( n);
+            for( mi::Size i = 0; i < n; ++i) {
+                mi::base::Handle<const IValue> element_value( value_struct->get_value( i));
+                const mi::mdl::IType* core_element_type
+                    = core_type_struct->get_compound_type( static_cast<mi::Uint32>( i));
+                core_element_values[i] = int_value_to_core_value(
+                    transaction, vf, core_element_type, element_value.get());
+            }
+            core_type_struct = cast<mi::mdl::IType_struct>(
+                vf->get_type_factory()->import( core_type_struct));
+            return vf->create_struct(
+                core_type_struct,
+                core_element_values.data(),
+                n,
+                value_struct->get_origin_identifier());
         }
         case IValue::VK_TEXTURE: {
             mi::base::Handle<const IValue_texture> value_texture(
@@ -5007,147 +5117,151 @@ const mi::mdl::IType* int_type_to_core_type( const IType* type, mi::mdl::IType_f
     ASSERT( M_SCENE, symtab && "type factory has no valid symbol table");
 
     switch( type->get_kind()) {
-    case IType::TK_ALIAS: {
-        mi::base::Handle<const IType_alias> int_alias_type(
-            type->get_interface<IType_alias>());
-        mi::base::Handle<const IType> int_aliased_type(int_alias_type->skip_all_type_aliases());
-        return int_type_to_core_type(int_aliased_type.get(), tf);
-    }
-    case IType::TK_ENUM: {
-        mi::base::Handle<const IType_enum> int_enum_type(
-            type->get_interface<IType_enum>());
-
-        // Map the the predefined enum types.
-        IType_enum::Predefined_id int_id = int_enum_type->get_predefined_id();
-        mi::mdl::IType_enum::Predefined_id core_id
-            = DETAIL::int_enum_id_to_core_enum_id( int_id);
-        if( core_id != mi::mdl::IType_enum::EID_USER)
-            return tf.get_predefined_enum( core_id);
-
-        // If an enum with this name already exists, assume it is the right one.
-        const char* int_type_name = int_enum_type->get_symbol();
-        std::string core_type_name = decode_name_without_signature( int_type_name);
-        core_type_name = remove_prefix_for_builtin_type_name( core_type_name.c_str());
-        if( const mi::mdl::IType_enum* te = tf.lookup_enum( core_type_name.c_str()))
-            return te;
-
-        // Otherwise create it.
-        mi::Size n = int_enum_type->get_size();
-        MDL::Small_VLA<mi::mdl::IType_enum::Value, 8> values( n);
-        for( mi::Size i = 0; i < n; ++i) {
-            const mi::mdl::ISymbol* evs = symtab->create_symbol( int_enum_type->get_value_name( i));
-            values[i] = mi::mdl::IType_enum::Value( evs, int_enum_type->get_value_code( i));
+        case IType::TK_ALIAS: {
+            mi::base::Handle<const IType_alias> int_alias_type(
+                type->get_interface<IType_alias>());
+            mi::base::Handle<const IType> int_aliased_type( int_alias_type->skip_all_type_aliases());
+            const mi::mdl::IType* core_aliased_type = int_type_to_core_type( int_aliased_type.get(), tf);
+            mi::Uint32 modifiers = int_alias_type->get_all_type_modifiers();
+            auto core_modifiers = static_cast<mi::mdl::IType::Modifiers>(
+                DETAIL::int_modifiers_to_core_modifiers( modifiers));
+            return tf.create_alias( core_aliased_type, nullptr, core_modifiers);
         }
-        const mi::mdl::ISymbol* s = symtab->create_symbol( core_type_name.c_str());
-        return tf.create_enum( s, values.data(), values.size());
-    }
-    case IType::TK_ARRAY: {
-        mi::base::Handle<const IType_array> int_array_type(
-            type->get_interface<IType_array>());
-        if( !int_array_type->is_immediate_sized()) {
-            // deferred size arrays are not supported here
-            return tf.create_error();
+        case IType::TK_ENUM: {
+            mi::base::Handle<const IType_enum> int_enum_type(
+                type->get_interface<IType_enum>());
+
+            // Map the the predefined enum types.
+            IType_enum::Predefined_id int_id = int_enum_type->get_predefined_id();
+            mi::mdl::IType_enum::Predefined_id core_id
+                = DETAIL::int_enum_id_to_core_enum_id( int_id);
+            if( core_id != mi::mdl::IType_enum::EID_USER)
+                return tf.get_predefined_enum( core_id);
+
+            // If an enum with this name already exists, assume it is the right one.
+            const char* int_type_name = int_enum_type->get_symbol();
+            std::string core_type_name = decode_name_without_signature( int_type_name);
+            core_type_name = remove_prefix_for_builtin_type_name( core_type_name.c_str());
+            if( const mi::mdl::IType_enum* te = tf.lookup_enum( core_type_name.c_str()))
+                return te;
+
+            // Otherwise create it.
+            mi::Size n = int_enum_type->get_size();
+            MDL::Small_VLA<mi::mdl::IType_enum::Value, 8> values( n);
+            for( mi::Size i = 0; i < n; ++i) {
+                const mi::mdl::ISymbol* evs = symtab->create_symbol( int_enum_type->get_value_name( i));
+                values[i] = mi::mdl::IType_enum::Value( evs, int_enum_type->get_value_code( i));
+            }
+            const mi::mdl::ISymbol* s = symtab->create_symbol( core_type_name.c_str());
+            return tf.create_enum( s, values.data(), values.size());
         }
-        mi::base::Handle<const IType> int_elem_type(
-            int_array_type->get_element_type());
-        const mi::mdl::IType* element_type = int_type_to_core_type( int_elem_type.get(), tf);
-        return tf.create_array( element_type, int_array_type->get_size());
-    }
-    case IType::TK_STRUCT: {
-        mi::base::Handle<const IType_struct> int_struct_type(
-            type->get_interface<IType_struct>());
-
-        // Map the the predefined struct types.
-        IType_struct::Predefined_id int_id = int_struct_type->get_predefined_id();
-        mi::mdl::IType_struct::Predefined_id core_id
-            = DETAIL::int_struct_id_to_core_struct_id( int_id);
-        if( core_id != mi::mdl::IType_struct::SID_USER)
-            return tf.get_predefined_struct( core_id);
-
-        // If a struct with this name already exists, assume it is the right one.
-        const char* int_type_name = int_struct_type->get_symbol();
-        std::string core_type_name = decode_name_without_signature( int_type_name);
-        core_type_name = remove_prefix_for_builtin_type_name( core_type_name.c_str());
-        if( const mi::mdl::IType_struct* ts = tf.lookup_struct( core_type_name.c_str()))
-            return ts;
-
-        // Otherwise create it.
-        mi::Size n = int_struct_type->get_size();
-        MDL::Small_VLA<mi::mdl::IType_struct::Field, 8> fields( n);
-        for( mi::Size i = 0; i < n; ++i) {
-            mi::base::Handle<const IType> field( int_struct_type->get_field_type( i));
-            const mi::mdl::ISymbol* fs
-                = symtab->create_symbol( int_struct_type->get_field_name( i));
-            fields[i] = mi::mdl::IType_struct::Field( int_type_to_core_type( field.get(), tf), fs);
+        case IType::TK_ARRAY: {
+            mi::base::Handle<const IType_array> int_array_type(
+                type->get_interface<IType_array>());
+            if( !int_array_type->is_immediate_sized()) {
+                // deferred size arrays are not supported here
+                return tf.create_error();
+            }
+            mi::base::Handle<const IType> int_elem_type(
+                int_array_type->get_element_type());
+            const mi::mdl::IType* element_type = int_type_to_core_type( int_elem_type.get(), tf);
+            return tf.create_array( element_type, int_array_type->get_size());
         }
+        case IType::TK_STRUCT: {
+            mi::base::Handle<const IType_struct> int_struct_type(
+                type->get_interface<IType_struct>());
 
-        bool is_declarative = int_struct_type->is_declarative();
-        const mi::mdl::ISymbol* symbol = symtab->create_symbol( core_type_name.c_str());
-        mi::base::Handle<const IStruct_category> int_struct_category(
-            int_struct_type->get_struct_category());
-        const mi::mdl::IStruct_category* core_struct_category
-            = int_struct_category_to_core_struct_category( int_struct_category.get(), tf);
+            // Map the the predefined struct types.
+            IType_struct::Predefined_id int_id = int_struct_type->get_predefined_id();
+            mi::mdl::IType_struct::Predefined_id core_id
+                = DETAIL::int_struct_id_to_core_struct_id( int_id);
+            if( core_id != mi::mdl::IType_struct::SID_USER)
+                return tf.get_predefined_struct( core_id);
 
-        return tf.create_struct(
-            is_declarative, symbol, core_struct_category, fields.data(), fields.size());
-    }
-    case IType::TK_BOOL:
-        return tf.create_bool();
-    case IType::TK_INT:
-        return tf.create_int();
-    case IType::TK_FLOAT:
-        return tf.create_float();
-    case IType::TK_DOUBLE:
-        return tf.create_double();
-    case IType::TK_STRING:
-        return tf.create_string();
-    case IType::TK_VECTOR: {
-        mi::base::Handle<IType_vector const> v_tp(type->get_interface<IType_vector>());
-        mi::base::Handle<IType const>        e_tp(v_tp->get_element_type());
+            // If a struct with this name already exists, assume it is the right one.
+            const char* int_type_name = int_struct_type->get_symbol();
+            std::string core_type_name = decode_name_without_signature( int_type_name);
+            core_type_name = remove_prefix_for_builtin_type_name( core_type_name.c_str());
+            if( const mi::mdl::IType_struct* ts = tf.lookup_struct( core_type_name.c_str()))
+                return ts;
 
-        auto const *a_tp = cast<mi::mdl::IType_atomic>(int_type_to_core_type(e_tp.get(), tf));
-        return tf.create_vector(a_tp, int(v_tp->get_size()));
-    }
-    case IType::TK_MATRIX: {
-        mi::base::Handle<IType_matrix const> m_tp(type->get_interface<IType_matrix>());
-        mi::base::Handle<IType const>        e_tp(m_tp->get_element_type());
+            // Otherwise create it.
+            mi::Size n = int_struct_type->get_size();
+            MDL::Small_VLA<mi::mdl::IType_struct::Field, 8> fields( n);
+            for( mi::Size i = 0; i < n; ++i) {
+                mi::base::Handle<const IType> field( int_struct_type->get_field_type( i));
+                const mi::mdl::ISymbol* fs
+                    = symtab->create_symbol( int_struct_type->get_field_name( i));
+                fields[i] = mi::mdl::IType_struct::Field( int_type_to_core_type( field.get(), tf), fs);
+            }
 
-        auto const *v_tp = cast<mi::mdl::IType_vector>(int_type_to_core_type(e_tp.get(), tf));
-        return tf.create_matrix(v_tp, int(m_tp->get_size()));
-    }
-    case IType::TK_COLOR:
-        return tf.create_color();
-    case IType::TK_TEXTURE: {
-        mi::base::Handle<IType_texture const> t_tp(type->get_interface<IType_texture>());
+            bool is_declarative = int_struct_type->is_declarative();
+            const mi::mdl::ISymbol* symbol = symtab->create_symbol( core_type_name.c_str());
+            mi::base::Handle<const IStruct_category> int_struct_category(
+                int_struct_type->get_struct_category());
+            const mi::mdl::IStruct_category* core_struct_category
+                = int_struct_category_to_core_struct_category( int_struct_category.get(), tf);
 
-        switch (t_tp->get_shape()) {
-        case IType_texture::TS_2D:
-            return tf.create_texture(mi::mdl::IType_texture::TS_2D);
-        case IType_texture::TS_3D:
-            return tf.create_texture(mi::mdl::IType_texture::TS_3D);
-        case IType_texture::TS_CUBE:
-            return tf.create_texture(mi::mdl::IType_texture::TS_CUBE);
-        case IType_texture::TS_PTEX:
-            return tf.create_texture(mi::mdl::IType_texture::TS_PTEX);
-        case IType_texture::TS_BSDF_DATA:
-            return tf.create_texture(mi::mdl::IType_texture::TS_BSDF_DATA);
+            return tf.create_struct(
+                is_declarative, symbol, core_struct_category, fields.data(), fields.size());
         }
-        break;
+        case IType::TK_BOOL:
+            return tf.create_bool();
+        case IType::TK_INT:
+            return tf.create_int();
+        case IType::TK_FLOAT:
+            return tf.create_float();
+        case IType::TK_DOUBLE:
+            return tf.create_double();
+        case IType::TK_STRING:
+            return tf.create_string();
+        case IType::TK_VECTOR: {
+            mi::base::Handle<const IType_vector> v_tp( type->get_interface<IType_vector>());
+            mi::base::Handle<const IType> e_tp( v_tp->get_element_type());
+
+            const auto* a_tp = cast<mi::mdl::IType_atomic>( int_type_to_core_type( e_tp.get(), tf));
+            return tf.create_vector( a_tp, int( v_tp->get_size()));
+        }
+        case IType::TK_MATRIX: {
+            mi::base::Handle<const IType_matrix> m_tp( type->get_interface<IType_matrix>());
+            mi::base::Handle<const IType> e_tp( m_tp->get_element_type());
+
+            const auto* v_tp = cast<mi::mdl::IType_vector>( int_type_to_core_type( e_tp.get(), tf));
+            return tf.create_matrix( v_tp, int( m_tp->get_size()));
+        }
+        case IType::TK_COLOR:
+            return tf.create_color();
+        case IType::TK_TEXTURE: {
+            mi::base::Handle<const IType_texture> t_tp( type->get_interface<IType_texture>());
+
+            switch( t_tp->get_shape()) {
+                case IType_texture::TS_2D:
+                    return tf.create_texture( mi::mdl::IType_texture::TS_2D);
+                case IType_texture::TS_3D:
+                    return tf.create_texture( mi::mdl::IType_texture::TS_3D);
+                case IType_texture::TS_CUBE:
+                    return tf.create_texture( mi::mdl::IType_texture::TS_CUBE);
+                case IType_texture::TS_PTEX:
+                    return tf.create_texture( mi::mdl::IType_texture::TS_PTEX);
+                case IType_texture::TS_BSDF_DATA:
+                    return tf.create_texture( mi::mdl::IType_texture::TS_BSDF_DATA);
+            }
+            break;
+        }
+        case IType::TK_LIGHT_PROFILE:
+            return tf.create_light_profile();
+        case IType::TK_BSDF_MEASUREMENT:
+            return tf.create_bsdf_measurement();
+        case IType::TK_BSDF:
+            return tf.create_bsdf();
+        case IType::TK_HAIR_BSDF:
+            return tf.create_hair_bsdf();
+        case IType::TK_EDF:
+            return tf.create_edf();
+        case IType::TK_VDF:
+            return tf.create_vdf();
     }
-    case IType::TK_LIGHT_PROFILE:
-        return tf.create_light_profile();
-    case IType::TK_BSDF_MEASUREMENT:
-        return tf.create_bsdf_measurement();
-    case IType::TK_BSDF:
-        return tf.create_bsdf();
-    case IType::TK_HAIR_BSDF:
-        return tf.create_hair_bsdf();
-    case IType::TK_EDF:
-        return tf.create_edf();
-    case IType::TK_VDF:
-        return tf.create_vdf();
-    }
-    ASSERT(M_SCENE, !"unsupported type kind");
+    ASSERT( M_SCENE, !"unsupported type kind");
     return tf.create_error();
 }
 
@@ -5586,7 +5700,7 @@ mi::Uint32 get_hash( const char* mdl_file_path, const DB::Tag_version& tv)
 
 mi::Uint32 get_hash(
     const std::string& mdl_file_path,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const DB::Tag_version& tv1,
     const DB::Tag_version& tv2)
 {
@@ -5594,7 +5708,7 @@ mi::Uint32 get_hash(
         const char* begin = mdl_file_path.c_str();
         const char* end   = begin + mdl_file_path.size();
         size_t hash = boost::hash_range( begin, end);
-        boost::hash_combine( hash, gamma);
+        boost::hash_combine( hash, color_space.hash());
         return hash_size_t_as_uint32( hash);
     }
 
@@ -5605,17 +5719,19 @@ mi::Uint32 get_hash(
     v.push_back( tv2.m_transaction_id.get_uint());
     v.push_back( tv2.m_tag.get_uint());
     v.push_back( tv2.m_version);
-    return hash_size_t_as_uint32( boost::hash_range( v.begin(), v.end()));
+    size_t hash = boost::hash_range( v.begin(), v.end());
+    boost::hash_combine( hash, color_space.hash());
+    return hash_size_t_as_uint32( hash);
 }
 
 mi::Uint32 get_hash(
     const char* mdl_file_path,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const DB::Tag_version& tv1,
     const DB::Tag_version& tv2)
 {
     std::string s( mdl_file_path ? mdl_file_path : "");
-    return get_hash( s, gamma, tv1, tv2);
+    return get_hash( s, color_space, tv1, tv2);
 }
 
 namespace {
@@ -5670,6 +5786,14 @@ mi::neuraylib::Mdl_version get_min_required_mdl_version(
             DB::Tag tag = texture->get_value();
             DB::Access<TEXTURE::Texture> db_texture( tag, transaction);
             if( db_texture) {
+                const TEXTURE::Color_space& color_space = db_texture->get_color_space();
+                if( !color_space.is_legacy()
+                    && !color_space.is_lin_rec709()
+                    && !color_space.is_srgb_rec709()) {
+                    mi::neuraylib::Mdl_version v = mi::neuraylib::MDL_VERSION_1_12;
+                    if( v > version)
+                        version = v;
+                }
                 std::string selector = db_texture->get_selector( transaction);
                 if( !selector.empty()) {
                     mi::neuraylib::Mdl_version v = mi::neuraylib::MDL_VERSION_1_7;
@@ -6019,7 +6143,7 @@ Resource_updater::Resource_updater(
     m_module_filename( module_filename),
     m_module_mdl_name( module_mdl_name),
     m_context( context),
-    m_resolve_resources( context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES))
+    m_mode( convert_context_options_to_mode( context))
 {
 }
 
@@ -6205,7 +6329,7 @@ void Resource_updater::update_resource_literals( const mi::mdl::IValue_resource*
     if( !resource)
         return;
 
-    if( !m_resolve_resources) {
+    if( m_mode == NOT_RESOLVED) {
         // We still need to populate the resource tag map in the code DAG.
         m_code_dag->set_resource_tag( resource, 0);
         return;
@@ -6720,6 +6844,7 @@ public:
     {
         const mi::mdl::IValue* value = literal->get_value();
         handle_type( value->get_type());
+        handle_origin_identifiers( value);
         return literal;
     }
 
@@ -6743,6 +6868,22 @@ public:
     mi::mdl::IModule* get_module() { return m_module; }
 
 private:
+    /// Adds imports for origin identifiers on struct values, including nested values.
+    void handle_origin_identifiers( const mi::mdl::IValue* value)
+    {
+        if( const auto* struct_value = as<mi::mdl::IValue_struct>( value)) {
+            if( const char* origin_identifier = struct_value->get_origin_identifier())
+                insert( origin_identifier);
+        }
+
+        if( const auto* texture = as<mi::mdl::IValue_texture>( value))
+            handle_origin_identifiers( texture->get_color_space());
+
+        if( const auto* compound = as<mi::mdl::IValue_compound>( value))
+            for( size_t i = 0, n = compound->get_component_count(); i < n; ++i)
+                handle_origin_identifiers( compound->get_value( i));
+    }
+
     /// Handle all necessary imports of a struct type.
     void handle_struct_types( const mi::mdl::IType_struct* struct_type)
     {
@@ -6920,9 +7061,6 @@ Mdl_module_wait_queue::Entry::Entry(
         cache->get_wait_handle_factory());
 
     m_handle = factory->create_wait_handle();
-
-    // printf_s(" created entry: %s on context: %d\n",
-    //          m_core_name.c_str(), int(m_cache_context_id));
 }
 
 Mdl_module_wait_queue::Entry::~Entry()
@@ -6930,7 +7068,6 @@ Mdl_module_wait_queue::Entry::~Entry()
     m_handle = nullptr;
 }
 
-// Called when the module is currently loaded by another threads.
 mi::Sint32 Mdl_module_wait_queue::Entry::wait(const Module_cache* cache)
 {
     assert(!processed_in_current_context(cache) &&
@@ -6938,24 +7075,12 @@ mi::Sint32 Mdl_module_wait_queue::Entry::wait(const Module_cache* cache)
 
     m_handle->wait();
 
-    // printf_s(" waited for entry: %s on context: %d\n",
-    //          m_core_name.c_str(), int(cache->get_loading_context_id()));
-
-    size_t res = m_handle->get_result_code();
-
-    bool do_cleanup = false;
-    {
-        std::unique_lock<std::mutex> lck(m_usage_count_mutex);
-        m_usage_count--;
-        do_cleanup = (m_usage_count == 0);
-    }
-    if (do_cleanup)
-        cleanup();
+    mi::Sint32 res = m_handle->get_result_code();
+    release();
 
     return res;
 }
 
-// Called by the loading thread after loading is done to wake the waiting threads.
 void Mdl_module_wait_queue::Entry::notify(
     const Module_cache* cache,
     mi::Sint32 result_code)
@@ -6965,53 +7090,36 @@ void Mdl_module_wait_queue::Entry::notify(
 
     m_handle->notify(result_code);
 
-    // printf_s(" notified entry: %s on context: %d\n",
-    //          m_core_name.c_str(), int(cache->get_loading_context_id()));
-
-    // also cleanup because it is possible that no one waited at all
-    bool do_cleanup = false;
-    {
-        std::unique_lock<std::mutex> lck(m_usage_count_mutex);
-        m_usage_count--;
-        do_cleanup = (m_usage_count == 0);
-    }
-    if (do_cleanup)
-        cleanup();
+    // Release the creator reference even if no one waited at all.
+    release();
 }
 
-// Check if this module is loaded by the current thread.
 bool Mdl_module_wait_queue::Entry::processed_in_current_context(const Module_cache* cache) const
 {
     return m_cache_context_id == cache->get_loading_context_id();
 }
 
-// Increments the usage counter of the entry.
-void Mdl_module_wait_queue::Entry::increment_usage_count()
+void Mdl_module_wait_queue::Entry::release()
 {
-    std::unique_lock<std::mutex> lck(m_usage_count_mutex);
-    m_usage_count++;
-}
-
-// Erases this entry from the parent table and self-destructs.
-void Mdl_module_wait_queue::Entry::cleanup()
-{
-    m_parent_table->erase(m_core_name);
-
-    // printf_s(" delete entry: %s\n", m_core_name.c_str());
-
-    delete this;
+    if (m_parent_table->release_entry(this))
+        delete this;
 }
 
 //---------------------------------------------------------------------------------------------
 
-// Removes an entry from the table.
-void Mdl_module_wait_queue::Table::erase(const std::string& name)
+bool Mdl_module_wait_queue::Table::release_entry(Entry* entry)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    m_elements.erase(name);
+    auto found = m_elements.find(entry->m_core_name);
+    assert(found != m_elements.end() && found->second == entry);
+    assert(entry->m_usage_count > 0);
+    if (--entry->m_usage_count != 0)
+        return false;
+
+    m_elements.erase(found);
+    return true;
 }
 
-// Get or create a waiting entry for a module to load.
 Mdl_module_wait_queue::Entry* Mdl_module_wait_queue::Table::get_waiting_entry(
     const Module_cache* cache,
     const std::string& name,
@@ -7024,7 +7132,10 @@ Mdl_module_wait_queue::Entry* Mdl_module_wait_queue::Table::get_waiting_entry(
     if (found_entry != m_elements.end())
     {
         out_created = false;
-        return found_entry->second;
+        Entry* entry = found_entry->second;
+        if (!entry->processed_in_current_context(cache))
+            ++entry->m_usage_count;
+        return entry;
     }
 
     out_created = true;
@@ -7033,13 +7144,12 @@ Mdl_module_wait_queue::Entry* Mdl_module_wait_queue::Table::get_waiting_entry(
     return entry;
 }
 
-// Get the number of entries in the table.
-mi::Size Mdl_module_wait_queue::Table::size() const
+mi::Size Mdl_module_wait_queue::Table::size()
 {
+    std::unique_lock<std::mutex> lock(m_mutex);
     return m_elements.size();
 }
 
-// Check if this module is loaded by the current thread.
 bool Mdl_module_wait_queue::Table::processed_in_current_context(
     const Module_cache* cache,
     const std::string& module_name)
@@ -7055,14 +7165,13 @@ bool Mdl_module_wait_queue::Table::processed_in_current_context(
 
 //---------------------------------------------------------------------------------------------
 
-// Wraps the cache lookup_db and creates a waiting entry for a module to load.
-Mdl_module_wait_queue::Queue_lockup Mdl_module_wait_queue::lookup(
+Mdl_module_wait_queue::Queue_lookup Mdl_module_wait_queue::lookup(
     const Module_cache* cache,
     size_t transaction,
     const std::string& name)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    Queue_lockup result{nullptr, nullptr};
+    Queue_lookup result{nullptr, nullptr};
 
     // check if the module is already in the cache
     result.cached_module = cache->lookup_db(name.c_str());
@@ -7091,9 +7200,6 @@ Mdl_module_wait_queue::Queue_lockup Mdl_module_wait_queue::lookup(
     if (created_entry || result.queue_entry->processed_in_current_context(cache))
         result.queue_entry = nullptr;
 
-    if (result.queue_entry != nullptr)
-        result.queue_entry->increment_usage_count();
-
     return result;
 }
 
@@ -7112,7 +7218,6 @@ bool Mdl_module_wait_queue::processed_in_current_context(
     return found_table->second->processed_in_current_context(cache, module_name);
 }
 
-// Notify waiting threads about the finishing of the loading process of module.
 void Mdl_module_wait_queue::notify(
     Module_cache* cache,
     size_t transaction,
@@ -7135,17 +7240,15 @@ void Mdl_module_wait_queue::notify(
     entry->notify(cache, result_code);
 }
 
-// Try free this table when the transaction is not used anymore
 void Mdl_module_wait_queue::cleanup_table(size_t transaction)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
 
     // look for the table to clean up. we have been working with this before
-    // note, size() is save here, since the m_mutex above is required to add elements
+    // size() synchronizes with entry removal; the queue lock prevents adding new entries.
     auto found_table = m_tables.find(transaction);
     if (found_table != m_tables.end() && found_table->second->size() == 0)
     {
-        // printf_s(" delete table: %d\n", static_cast<int>(transaction));
         delete found_table->second;
         m_tables.erase(found_table);
     }
@@ -7186,14 +7289,12 @@ Module_cache::Wait_handle::Wait_handle()
 {
 }
 
-// Called when the module is currently loaded by another threads.
 void Module_cache::Wait_handle::wait()
 {
     std::unique_lock<std::mutex> lck(m_conditional_mutex);
     while (!m_processed) m_conditional.wait(lck);
 }
 
-// Called by the loading thread after loading is done to wake the waiting threads.
 void Module_cache::Wait_handle::notify(mi::Sint32 result_code)
 {
     std::unique_lock<std::mutex> lck(m_conditional_mutex);
@@ -7202,13 +7303,11 @@ void Module_cache::Wait_handle::notify(mi::Sint32 result_code)
     m_conditional.notify_all();
 }
 
-// Gets the result code that was passed to \c notify.
 mi::Sint32 Module_cache::Wait_handle::get_result_code() const
 {
     return m_result_code;
 }
 
-// Creates a module cache wait handle.
 mi::neuraylib::IMdl_loading_wait_handle*
 Module_cache::Wait_handle_factory::create_wait_handle() const
 {
@@ -7274,7 +7373,7 @@ const mi::mdl::IModule* Module_cache::lookup(
     // if the module is not in the cache, get a wait entry to wait until the (other)
     // loading thread is finished. If the module is not currently loaded, this thread is
     // responsible for loading
-    Mdl_module_wait_queue::Queue_lockup lookup =
+    Mdl_module_wait_queue::Queue_lookup lookup =
         m_queue->lookup(this, transaction_id, module_name);
 
     // pass out information about the lookup to make sure reporting about success and failure
@@ -7334,30 +7433,26 @@ const mi::mdl::IModule* Module_cache::lookup_db(DB::Tag tag) const
         return nullptr;
 
     DB::Access<Mdl_module> module(tag, m_transaction);
-    return module->get_core_module();
+    return module ? module->get_core_module() : nullptr;
 }
 
-/// Check if this module is loaded by the current thread.
 bool Module_cache::loading_process_started_in_current_context(const char* module_name) const
 {
     size_t transaction_id = m_transaction->get_id().get_uint();
     return m_queue->processed_in_current_context(this, transaction_id, module_name);
 }
 
-/// Notify waiting threads about the finishing of the loading process of module.
 void Module_cache::notify( const char* module_name, int result_code)
 {
     size_t transaction_id = m_transaction->get_id().get_uint();
     m_queue->notify(this, transaction_id, module_name, result_code);
 }
 
-/// Get the module loading callback
 mi::mdl::IModule_loaded_callback* Module_cache::get_module_loading_callback() const
 {
     return m_module_load_callback;
 }
 
-/// Set the module loading callback.
 void Module_cache::set_module_loading_callback(mi::mdl::IModule_loaded_callback* callback)
 {
     m_module_load_callback = callback;
@@ -7374,7 +7469,6 @@ const mi::neuraylib::IMdl_loading_wait_handle_factory* Module_cache::get_wait_ha
     return factory;
 }
 
-/// Set the module cache wait handle factory.
 void Module_cache::set_wait_handle_factory(
     const mi::neuraylib::IMdl_loading_wait_handle_factory* factory)
 {
@@ -7382,6 +7476,17 @@ void Module_cache::set_wait_handle_factory(
 }
 
 // ********** Call_evaluator ***********************************************************************
+
+template<typename T>
+Call_evaluator<T>::Call_evaluator(
+    const T* owner,
+    DB::Transaction* transaction,
+    Resource_mode mode)
+  : m_owner( owner),
+    m_transaction( transaction),
+    m_has_resource_attributes( mode == DEFAULT)
+{
+}
 
 template<typename T>
 bool Call_evaluator<T>::is_evaluate_intrinsic_function_enabled(
@@ -8206,6 +8311,7 @@ Execution_context::Execution_context( bool add_defaults)
     ADD3( MDL_CTX_OPTION_MDL_NEXT, false, false);
     ADD3( MDL_CTX_OPTION_EXPERIMENTAL, false, false);
     ADD3( MDL_CTX_OPTION_RESOLVE_RESOURCES, true, false);
+    ADD3( MDL_CTX_OPTION_LOAD_RESOURCES, true, false);
     ADD3( MDL_CTX_OPTION_FOLD_TERNARY_ON_DF, false, false);
     ADD3( MDL_CTX_OPTION_IGNORE_NOINLINE, false, false);
     ADD3( MDL_CTX_OPTION_REMOVE_DEAD_PARAMETERS, true, false);
@@ -8390,19 +8496,19 @@ mi::base::Uuid get_hash( const mi::mdl::IMDL_resource_set* set)
     size_t elem_count = set->get_count();
     size_t overall_hash = 0;
 
-    for (size_t i = 0; i < elem_count; ++i) {
+    for( size_t i = 0; i < elem_count; ++i) {
         unsigned char core_hash[16];
-        mi::base::Handle<mi::mdl::IMDL_resource_element const> elem(set->get_element(i));
-        size_t n_entries = elem->get_count();
-        for (size_t j = 0; j < n_entries; ++j) {
-            bool valid_hash = elem->get_resource_hash(j, core_hash);
-            if (!valid_hash) {
+        mi::base::Handle<const mi::mdl::IMDL_resource_element> element( set->get_element( i));
+        size_t n_entries = element->get_count();
+        for( size_t j = 0; j < n_entries; ++j) {
+            bool valid_hash = element->get_resource_hash( j, core_hash);
+            if( !valid_hash) {
                 // Assume no partially hashed set: either all entries have one, or none
                 ASSERT( M_SCENE, i == 0 && j == 0);
                 return mi::base::Uuid{ 0,0,0,0 };
             }
-            size_t hash = boost::hash_range(core_hash, core_hash + 16);
-            boost::hash_combine(overall_hash, hash);
+            size_t hash = boost::hash_range( core_hash, core_hash + 16);
+            boost::hash_combine( overall_hash, hash);
         }
     }
 
@@ -8432,6 +8538,7 @@ mi::neuraylib::Mdl_version convert_mdl_version( mi::mdl::IMDL::MDL_version versi
         case mi::mdl::IMDL::MDL_VERSION_1_9:  return mi::neuraylib::MDL_VERSION_1_9;
         case mi::mdl::IMDL::MDL_VERSION_1_10: return mi::neuraylib::MDL_VERSION_1_10;
         case mi::mdl::IMDL::MDL_VERSION_1_11: return mi::neuraylib::MDL_VERSION_1_11;
+        case mi::mdl::IMDL::MDL_VERSION_1_12: return mi::neuraylib::MDL_VERSION_1_12;
         case mi::mdl::IMDL::MDL_VERSION_EXP:  return mi::neuraylib::MDL_VERSION_EXP;
             // Adapt check in strip_deprecated_suffix() when new versions are added.
     }
@@ -8463,6 +8570,7 @@ mi::mdl::IMDL::MDL_version convert_mdl_version( mi::neuraylib::Mdl_version versi
         case mi::neuraylib::MDL_VERSION_1_9:     return mi::mdl::IMDL::MDL_VERSION_1_9;
         case mi::neuraylib::MDL_VERSION_1_10:    return mi::mdl::IMDL::MDL_VERSION_1_10;
         case mi::neuraylib::MDL_VERSION_1_11:    return mi::mdl::IMDL::MDL_VERSION_1_11;
+        case mi::neuraylib::MDL_VERSION_1_12:    return mi::mdl::IMDL::MDL_VERSION_1_12;
         case mi::neuraylib::MDL_VERSION_EXP:     return mi::mdl::IMDL::MDL_VERSION_EXP;
         case mi::neuraylib::MDL_VERSION_INVALID: ASSERT( M_SCENE, false);
                                                  return mi_mdl_IMDL_MDL_VERSION_INVALID;
@@ -8487,6 +8595,7 @@ const char* stringify_mdl_version( mi::mdl::IMDL::MDL_version version)
         case mi::mdl::IMDL::MDL_VERSION_1_9:  return "1.9";
         case mi::mdl::IMDL::MDL_VERSION_1_10: return "1.10";
         case mi::mdl::IMDL::MDL_VERSION_1_11: return "1.11";
+        case mi::mdl::IMDL::MDL_VERSION_1_12: return "1.12";
         case mi::mdl::IMDL::MDL_VERSION_EXP:  return "99.99";
     }
 
@@ -8521,47 +8630,142 @@ mi::mdl::IMDL::MDL_version combine_mdl_version( int major, int minor)
         case  9: return mi::mdl::IMDL::MDL_VERSION_1_9;
         case 10: return mi::mdl::IMDL::MDL_VERSION_1_10;
         case 11: return mi::mdl::IMDL::MDL_VERSION_1_11;
+        case 12: return mi::mdl::IMDL::MDL_VERSION_1_12;
         default:
             ASSERT( M_SCENE, false);
             return mi_mdl_IMDL_MDL_VERSION_INVALID;
     }
 }
 
-mi::Float32 convert_gamma_enum_to_float( mi::mdl::IValue_texture::gamma_mode gamma)
+TEXTURE::Color_space convert_color_space(
+    const mi::mdl::Resource_texture_color_space& color_space)
 {
-    switch( gamma) {
-        case mi::mdl::IValue_texture::gamma_default: return 0.0f;
-        case mi::mdl::IValue_texture::gamma_linear:  return 1.0f;
-        case mi::mdl::IValue_texture::gamma_srgb:    return 2.2f;
+    TEXTURE::Color_space result;
+    result.origin_identifier.clear();
+    result.red_primary      = { color_space.red_primary[0], color_space.red_primary[1] };
+    result.green_primary    = { color_space.green_primary[0], color_space.green_primary[1] };
+    result.blue_primary     = { color_space.blue_primary[0], color_space.blue_primary[1] };
+    result.white_point      = { color_space.white_point[0], color_space.white_point[1] };
+    result.gamma            = color_space.gamma;
+    result.linear_bias      = color_space.linear_bias;
+    result.adaptation_white_point = {
+        color_space.adaptation_white_point[0], color_space.adaptation_white_point[1] };
+    if( color_space.origin_identifier)
+        result.origin_identifier = color_space.origin_identifier;
+    return result;
+}
+
+std::optional<TEXTURE::Color_space> convert_color_space(
+    const mi::mdl::IValue_struct* color_space)
+{
+    if( !color_space)
+        return std::nullopt;
+
+    mi::mdl::Resource_texture_color_space snapshot;
+    if( !mi::mdl::Resource_texture_color_space::for_lookup( color_space, snapshot))
+        return std::nullopt;
+    TEXTURE::Color_space result = convert_color_space( snapshot);
+    const char* origin_identifier = color_space->get_origin_identifier();
+    if( origin_identifier)
+        result.origin_identifier = origin_identifier;
+    return result;
+}
+
+mi::mdl::Resource_texture_color_space convert_color_space(
+    mi::mdl::Memory_arena& arena, const TEXTURE::Color_space& color_space)
+{
+    mi::mdl::Resource_texture_color_space result = convert_color_space_for_lookup(
+        mi::mdl::Resource_tag_tuple::RK_TEXTURE, color_space);
+    if( result.origin_identifier)
+        result.origin_identifier = mi::mdl::Arena_strdup( arena, result.origin_identifier);
+    return result;
+}
+
+mi::mdl::Resource_texture_color_space convert_color_space_for_lookup(
+    mi::mdl::Resource_tag_tuple::Kind kind, const TEXTURE::Color_space& color_space)
+{
+    if( kind != mi::mdl::Resource_tag_tuple::RK_TEXTURE)
+        return {};
+
+    mi::mdl::Resource_texture_color_space result;
+    result.red_primary[0]            = color_space.red_primary.x;
+    result.red_primary[1]            = color_space.red_primary.y;
+    result.green_primary[0]          = color_space.green_primary.x;
+    result.green_primary[1]          = color_space.green_primary.y;
+    result.blue_primary[0]           = color_space.blue_primary.x;
+    result.blue_primary[1]           = color_space.blue_primary.y;
+    result.white_point[0]            = color_space.white_point.x;
+    result.white_point[1]            = color_space.white_point.y;
+    result.gamma                     = color_space.gamma;
+    result.linear_bias               = color_space.linear_bias;
+    result.adaptation_white_point[0] = color_space.adaptation_white_point.x;
+    result.adaptation_white_point[1] = color_space.adaptation_white_point.y;
+    if( !color_space.origin_identifier.empty())
+        result.origin_identifier = color_space.origin_identifier.c_str();
+    return result;
+}
+
+std::optional<TEXTURE::Color_space> convert_color_space( const IValue_struct* color_space)
+{
+    if( !color_space)
+        return std::nullopt;
+
+    mi::base::Handle<const IType_struct> type( color_space->get_type());
+    if( !type || type->get_predefined_id() != IType_struct::SID_COLOR_SPACE)
+        return std::nullopt;
+
+    TEXTURE::Color_space result;
+    result.origin_identifier.clear();
+    mi::Float32* vectors[5] = {
+        mi::math::vector_base_ptr( result.red_primary),
+        mi::math::vector_base_ptr( result.green_primary),
+        mi::math::vector_base_ptr( result.blue_primary),
+        mi::math::vector_base_ptr( result.white_point),
+        mi::math::vector_base_ptr( result.adaptation_white_point) };
+
+    for( mi::Size i = 0; i < 5; ++i) {
+
+        mi::base::Handle<const IValue_vector> vector(
+            color_space->get_value<const IValue_vector>( i == 4 ? 6 : i));
+        if( !vector || vector->get_size() != 2)
+            return std::nullopt;
+
+        for( mi::Size j = 0; j < 2; ++j) {
+            mi::base::Handle<const IValue_float> component(
+                vector->get_value<const IValue_float>( j));
+            if( !component)
+                return std::nullopt;
+            vectors[i][j] = component->get_value();
+        }
     }
 
-    ASSERT( M_SCENE, false);
-    return 0.0f;
+    mi::base::Handle<const IValue_float> gamma(
+        color_space->get_field<const IValue_float>( "gamma"));
+    if( !gamma)
+        return std::nullopt;
+    result.gamma = gamma->get_value();
+
+    mi::base::Handle<const IValue_float> linear_bias(
+        color_space->get_field<const IValue_float>( "linear_bias"));
+    if( !linear_bias)
+        return std::nullopt;
+    result.linear_bias = linear_bias->get_value();
+
+    const char* origin_identifier = color_space->get_origin_identifier();
+    result.origin_identifier = origin_identifier ? origin_identifier : "";
+
+    return result;
 }
 
-mi::mdl::IValue_texture::gamma_mode convert_gamma_float_to_enum( mi::Float32 gamma)
+const IValue_resource* resource_tag_tuple_to_value(
+    IType_factory* tf,
+    IValue_factory* vf,
+    const Resource_tag_tuple& rtt,
+    Resource_mode mode)
 {
-   if( gamma == 1.0f)
-       return  mi::mdl::IValue_texture::gamma_linear;
-   if( gamma == 2.2f)
-       return mi::mdl::IValue_texture::gamma_srgb;
-   return mi::mdl::IValue_texture::gamma_default;
-}
-
-mi::Float32 convert_rtt_kind_to_gamma( mi::mdl::Resource_tag_tuple::Kind kind)
-{
-    switch( kind) {
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT: return 0.0f;
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:  return 1.0f;
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:    return 2.2f;
-
-        case mi::mdl::Resource_tag_tuple::RK_BSDF_MEASUREMENT:
-        case mi::mdl::Resource_tag_tuple::RK_LIGHT_PROFILE:
-            return 0.0f;
-
-        case mi::mdl::Resource_tag_tuple::RK_BAD:
-        case mi::mdl::Resource_tag_tuple::RK_INVALID_REF:
-        case mi::mdl::Resource_tag_tuple::RK_STRING:
+    IType::Kind expected_kind;
+    switch( rtt.m_core_kind) {
+        case mi::mdl::Resource_tag_tuple::RK_TEXTURE:
         case mi::mdl::Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
         case mi::mdl::Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
         case mi::mdl::Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
@@ -8572,47 +8776,220 @@ mi::Float32 convert_rtt_kind_to_gamma( mi::mdl::Resource_tag_tuple::Kind kind)
         case mi::mdl::Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
         case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
         case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
-            ASSERT( M_SCENE, false);
-            return 0.0f;
-    }
-
-    ASSERT( M_SCENE, false);
-    return 0.0f;
-}
-
-IType_texture::Shape convert_rtt_kind_to_texture_shape( mi::mdl::Resource_tag_tuple::Kind kind)
-{
-    switch( kind) {
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-        case mi::mdl::Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
-            // Always return TS_2D independent of the actual shape due to technical limitation of
-            // Resource_tag_tuple::Kind.
-            return IType_texture::TS_2D;
-
-        case mi::mdl::Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_GGX_SMITH_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_GGX_VC_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
-        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
-        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
-            return IType_texture::TS_BSDF_DATA;
-
-        case mi::mdl::Resource_tag_tuple::RK_BSDF_MEASUREMENT:
+            expected_kind = IType::TK_TEXTURE;
+            break;
         case mi::mdl::Resource_tag_tuple::RK_LIGHT_PROFILE:
+            expected_kind = IType::TK_LIGHT_PROFILE;
+            break;
+        case mi::mdl::Resource_tag_tuple::RK_BSDF_MEASUREMENT:
+            expected_kind = IType::TK_BSDF_MEASUREMENT;
+            break;
         case mi::mdl::Resource_tag_tuple::RK_BAD:
         case mi::mdl::Resource_tag_tuple::RK_INVALID_REF:
         case mi::mdl::Resource_tag_tuple::RK_STRING:
+        default:
             ASSERT( M_SCENE, false);
-            return IType_texture::TS_2D;
+            return nullptr;
+    }
+
+    ASSERT( M_SCENE, rtt.m_kind == expected_kind);
+    if( rtt.m_kind != expected_kind)
+        return nullptr;
+
+    std::string unresolved_file_path, owner;
+    if( !rtt.m_tag) {
+        unresolved_file_path = strip_resource_owner_prefix( rtt.m_mdl_file_path);
+        owner = get_resource_owner_prefix( rtt.m_mdl_file_path);
+    }
+
+    switch( rtt.m_kind) {
+
+        case IType::TK_TEXTURE: {
+
+            mi::base::Handle<const IType_texture> type(
+                tf->create_texture( rtt.m_tex_shape));
+            mi::base::Handle<IValue_struct> color_space;
+            if( rtt.m_core_kind == mi::mdl::Resource_tag_tuple::RK_TEXTURE)
+                color_space = convert_color_space( vf, rtt.m_tex_color_space);
+            const char* selector = rtt.m_tex_selector.c_str();
+
+            if( rtt.m_tag)
+                return vf->create_texture(
+                    type.get(),
+                    rtt.m_tag,
+                    mode,
+                    /*unresolved_file_path*/ nullptr,
+                    /*owner_module*/ nullptr,
+                    color_space.get(),
+                    selector);
+
+            ASSERT( M_SCENE, !unresolved_file_path.empty());
+            return vf->create_texture(
+                type.get(),
+                /*tag*/ {},
+                mode,
+                unresolved_file_path.c_str(),
+                owner.c_str(),
+                color_space.get(),
+                selector);
+        }
+
+        case IType::TK_LIGHT_PROFILE:
+
+            if( rtt.m_tag)
+                return vf->create_light_profile( rtt.m_tag);
+
+            ASSERT( M_SCENE, !unresolved_file_path.empty());
+            return vf->create_light_profile(
+                /*tag*/ {},
+                mode,
+                unresolved_file_path.c_str(),
+                owner.c_str());
+
+        case IType::TK_BSDF_MEASUREMENT:
+
+            if( rtt.m_tag)
+                return vf->create_bsdf_measurement( rtt.m_tag);
+
+            ASSERT( M_SCENE, !unresolved_file_path.empty());
+            return vf->create_bsdf_measurement(
+                /*tag*/ {},
+                mode,
+                unresolved_file_path.c_str(),
+                owner.c_str());
+
+        case IType::TK_ALIAS:
+        case IType::TK_BOOL:
+        case IType::TK_INT:
+        case IType::TK_ENUM:
+        case IType::TK_FLOAT:
+        case IType::TK_DOUBLE:
+        case IType::TK_STRING:
+        case IType::TK_VECTOR:
+        case IType::TK_MATRIX:
+        case IType::TK_COLOR:
+        case IType::TK_ARRAY:
+        case IType::TK_STRUCT:
+        case IType::TK_BSDF:
+        case IType::TK_HAIR_BSDF:
+        case IType::TK_EDF:
+        case IType::TK_VDF:
+            ASSERT( M_SCENE, false);
+            return nullptr;
     }
 
     ASSERT( M_SCENE, false);
-    return IType_texture::TS_2D;
+    return nullptr;
+}
+
+IValue_struct* convert_color_space(
+    const IValue_factory* value_factory, const TEXTURE::Color_space& color_space)
+{
+    ASSERT( M_SCENE, value_factory);
+    if( !value_factory)
+        return nullptr;
+
+    mi::base::Handle<IType_factory> type_factory( value_factory->get_type_factory());
+    mi::base::Handle<const IType_struct> type(
+        type_factory->get_predefined_struct( IType_struct::SID_COLOR_SPACE));
+    if( !type) {
+        // test_values.cpp uses this function without setting up the type factory.
+        mi::base::Handle<const IType_float> type_float( type_factory->create_float());
+        mi::base::Handle<const IType_vector> type_float2(
+            type_factory->create_vector( type_float.get(), 2));
+
+        IType_struct::Fields fields;
+        fields.emplace_back( type_float2, "red_primary");
+        fields.emplace_back( type_float2, "green_primary");
+        fields.emplace_back( type_float2, "blue_primary");
+        fields.emplace_back( type_float2, "white_point");
+        fields.emplace_back( type_float, "gamma");
+        fields.emplace_back( type_float, "linear_bias");
+        fields.emplace_back( type_float2, "adaptation_white_point");
+
+        mi::base::Handle<const IAnnotation_block> annotations;
+        IType_struct::Field_annotations field_annotations;
+        mi::Sint32 errors = 0;
+        type = static_cast<Type_factory*>( type_factory.get())->create_struct(
+            "::color_space::color_space",
+            IType_struct::SID_COLOR_SPACE,
+            fields,
+            annotations,
+            field_annotations,
+            /*is_declarative*/ false,
+            /*struct_category*/ nullptr,
+            &errors);
+        if( !type)
+            return nullptr;
+    }
+
+    mi::base::Handle<IValue_struct> result( value_factory->create_struct( type.get()));
+
+    const mi::Float32* vectors[4] = {
+        mi::math::vector_base_ptr( color_space.red_primary),
+        mi::math::vector_base_ptr( color_space.green_primary),
+        mi::math::vector_base_ptr( color_space.blue_primary),
+        mi::math::vector_base_ptr( color_space.white_point) };
+
+    for( mi::Size i = 0; i < 4; ++i) {
+
+        mi::base::Handle<IValue_vector> vector( result->get_value<IValue_vector>( i));
+        ASSERT( M_SCENE, vector && vector->get_size() == 2);
+        if( !vector || vector->get_size() != 2)
+            return nullptr;
+
+        for( mi::Size j = 0; j < 2; ++j) {
+            mi::base::Handle<IValue_float> component( vector->get_value<IValue_float>( j));
+            ASSERT( M_SCENE, component);
+            if( !component)
+                return nullptr;
+            component->set_value( vectors[i][j]);
+        }
+    }
+
+    mi::base::Handle<IValue_float> gamma( result->get_field<IValue_float>( "gamma"));
+    ASSERT( M_SCENE, gamma);
+    if( !gamma)
+        return nullptr;
+    gamma->set_value( color_space.gamma);
+
+    mi::base::Handle<IValue_float> linear_bias( result->get_field<IValue_float>( "linear_bias"));
+    ASSERT( M_SCENE, linear_bias);
+    if( !linear_bias)
+        return nullptr;
+    linear_bias->set_value( color_space.linear_bias);
+
+    mi::base::Handle<IValue_vector> adaptation_white(
+        result->get_field<IValue_vector>( "adaptation_white_point"));
+    if( !adaptation_white || adaptation_white->get_size() != 2)
+        return nullptr;
+    for( mi::Size i = 0; i < 2; ++i) {
+        mi::base::Handle<IValue_float> component(
+            adaptation_white->get_value<IValue_float>( i));
+        if( !component)
+            return nullptr;
+        component->set_value( i == 0
+            ? color_space.adaptation_white_point.x : color_space.adaptation_white_point.y);
+    }
+
+    result->set_origin_identifier( color_space.origin_identifier.c_str());
+    return result.extract();
+}
+
+Resource_mode convert_context_options_to_mode( Execution_context* context)
+{
+    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    bool load_resources    = context->get_option<bool>( MDL_CTX_OPTION_LOAD_RESOURCES);
+
+    if( resolve_resources && load_resources)
+        return DEFAULT;
+    if( resolve_resources && !load_resources)
+        return NOT_LOADED;
+    if( !resolve_resources && load_resources)
+        return NOT_RESOLVED;
+
+    ASSERT( M_SCENE, !"load_resource and resolved_resources must not be both false");
+    return DEFAULT;
 }
 
 // ********** Name parsing/splitting ***************************************************************
@@ -9010,7 +9387,7 @@ bool is_absolute_mdl_file_path( const std::string& name)
     return name[0] == '/';
 }
 
-bool has_mdl_suffix(const std::string& filename)
+bool has_mdl_suffix( const std::string& filename)
 {
     size_t n = filename.size();
     return n >= 4 && filename.substr(n - 4) == ".mdl";
@@ -9210,7 +9587,7 @@ IValue_texture* create_texture(
     DB::Transaction* transaction,
     const char* file_path,
     IType_texture::Shape shape,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const char* selector,
     bool shared,
     Execution_context* context)
@@ -9226,8 +9603,8 @@ IValue_texture* create_texture(
     mi::base::Handle<IValue_factory> vf( get_value_factory());
     mi::base::Handle<const IType_texture> t( tf->create_texture( shape));
 
-    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
-    if( !resolve_resources) {
+    Resource_mode mode = convert_context_options_to_mode( context);
+    if( mode == NOT_RESOLVED) {
 
         std::string owner_prefix = get_resource_owner_prefix( file_path);
         if( !owner_prefix.empty()
@@ -9237,12 +9614,15 @@ IValue_texture* create_texture(
         }
 
         std::string file_path_suffix = strip_resource_owner_prefix( file_path);
+        mi::base::Handle<IValue_struct> color_space_value(
+            convert_color_space( vf.get(), color_space));
         return vf->create_texture(
             t.get(),
             DB::Tag(),
+            mode,
             file_path_suffix.c_str(),
             owner_prefix.empty() ? nullptr : owner_prefix.c_str(),
-            gamma,
+            color_space_value.get(),
             selector);
     }
 
@@ -9258,7 +9638,7 @@ IValue_texture* create_texture(
         /*module_name*/ nullptr,
         /*errors_are_warnings*/ false,
         DETAIL::int_shape_to_core_shape( shape),
-        gamma,
+        color_space,
         selector,
         shared,
         context);
@@ -9278,8 +9658,8 @@ IValue_light_profile* create_light_profile(
 
     mi::base::Handle<IValue_factory> vf( get_value_factory());
 
-    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
-    if( !resolve_resources) {
+    Resource_mode mode = convert_context_options_to_mode( context);
+    if( mode == NOT_RESOLVED) {
 
         std::string owner_prefix = get_resource_owner_prefix( file_path);
         if( !owner_prefix.empty()
@@ -9291,6 +9671,7 @@ IValue_light_profile* create_light_profile(
         std::string file_path_suffix = strip_resource_owner_prefix( file_path);
         return vf->create_light_profile(
             DB::Tag(),
+            mode,
             file_path_suffix.c_str(),
             owner_prefix.empty() ? nullptr : owner_prefix.c_str());
     }
@@ -9324,8 +9705,8 @@ IValue_bsdf_measurement* create_bsdf_measurement(
 
     mi::base::Handle<IValue_factory> vf( get_value_factory());
 
-    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
-    if( !resolve_resources) {
+    Resource_mode mode = convert_context_options_to_mode( context);
+    if( mode == NOT_RESOLVED) {
 
         std::string owner_prefix = get_resource_owner_prefix( file_path);
         if( !owner_prefix.empty()
@@ -9337,6 +9718,7 @@ IValue_bsdf_measurement* create_bsdf_measurement(
         std::string file_path_suffix = strip_resource_owner_prefix( file_path);
         return vf->create_bsdf_measurement(
             DB::Tag(),
+            mode,
             file_path_suffix.c_str(),
             owner_prefix.empty() ? nullptr : owner_prefix.c_str());
     }

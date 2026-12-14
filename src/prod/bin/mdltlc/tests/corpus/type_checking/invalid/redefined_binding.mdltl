@@ -1,0 +1,5 @@
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+rules Redefined topdown {
+    diffuse_reflection_bsdf(tint, roughness) --> diffuse_reflection_bsdf(tint, roughness)
+        where tint = color(0.5); // expect-error: cannot be redefined
+}

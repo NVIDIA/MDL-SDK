@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      API component that gives access to the MDL distiller
@@ -53,16 +29,21 @@ class ICompiled_material;
 ///
 /// The GPU baker is based on CUDA. An NVIDIA GPU with compute capability \c sm_50 or higher is
 /// needed. \if MDL_SOURCE_RELEASE Support for it needs to be enabled via the CMake option
-/// \c MDL_ENABLE_GPU_BAKER. \endif
+/// \c MDL_ENABLE_GPU_BAKER. The CUDA driver is loaded on the first GPU baker request. The SDK can
+/// be loaded and used for CPU baking without a CUDA driver. \endif
 ///
 /// \see #mi::neuraylib::IMdl_distiller_api::create_baker()
 enum Baker_resource : Uint32 {
 
-    /// Use only the CPU for texture baking.
+    /// Use only the CPU for texture baking. Always available.
     BAKE_ON_CPU,
-    /// Use only the GPU for texture baking.
+    /// Use only the GPU for texture baking. If GPU baking is unavailable, for example, because the
+    /// GPU baker was not enabled at build time, or the CUDA driver cannot be loaded or
+    /// initialized, then #mi::neuraylib::IMdl_distiller_api::create_baker() returns \c nullptr.
     BAKE_ON_GPU,
-    /// Prefer using the GPU for texture baking, use the CPU as fallback.
+    /// Prefer using the GPU for texture baking, use the CPU as fallback. If GPU baking is
+    /// unavailable, for example because the CPU baker was not enabled at build time, or the CUDA
+    /// driver cannot be loaded or initialized, then the baker uses the CPU.
     BAKE_ON_GPU_WITH_CPU_FALLBACK
     MI_NEURAYLIB_DEPRECATED_ENUM_VALUE(BAKER_RESOURCE_FORCE_32_BIT, 0xffffffffU)
 };
@@ -394,6 +375,8 @@ public:
     /// This pixel type can be used with #mi::neuraylib::IImage_api::create_canvas() to create an
     /// instance of #mi::neuraylib::ICanvas that matches the expression to be baked best.
     ///
+    /// Never returns \c nullptr.
+    ///
     /// \see \ref mi_neuray_baker_types
     virtual const char* get_pixel_type() const = 0;
 
@@ -401,6 +384,8 @@ public:
     ///
     /// This type name can be used with #mi::neuraylib::IFactory::create() or
     /// #mi::neuraylib::ITransaction::create() to create the instance of #mi::IData.
+    ///
+    /// Never returns \c nullptr.
     ///
     /// \see \ref mi_neuray_baker_types
     virtual const char* get_type_name() const = 0;
@@ -420,7 +405,7 @@ public:
     /// \param texture   The baked texture will be stored in this canvas. If the pixel type of \p
     ///                  canvas does not match the pixel type of the expression to be baked (as
     ///                  indicated by #get_pixel_type()), then the pixel data is converted as
-    ///                  described in #mi::neuraylib::IImage_api::convert().
+    ///                  described in #mi::neuraylib::IImage_api::convert_pixel_type().
     /// \param samples   The number of samples (per pixel).
     /// \return
     ///                  -  0: Success.
@@ -434,7 +419,8 @@ public:
     /// \param texture          The baked texture will be stored in this canvas. If the pixel type
     ///                         of \p canvas does not match the pixel type of the expression to be
     ///                         baked (as indicated by #get_pixel_type()), then the pixel data is
-    ///                         converted as described in #mi::neuraylib::IImage_api::convert().
+    ///                         converted as described in
+    ///                         #mi::neuraylib::IImage_api::convert_pixel_type().
     /// \param min_u            The lower value of the U range used for baking.
     /// \param max_u            The higher value of the U range used for baking.
     /// \param min_v            The lower value of the V range used for baking.
@@ -482,7 +468,8 @@ public:
     /// \param texture          The baked texture will be stored in this canvas. If the pixel type
     ///                         of \p canvas does not match the pixel type of the expression to be
     ///                         baked (as indicated by #get_pixel_type()), then the pixel data is
-    ///                         converted as described in #mi::neuraylib::IImage_api::convert().
+    ///                         converted as described in
+    ///                         #mi::neuraylib::IImage_api::convert_pixel_type().
     /// \param constant         An instance of #mi::IData of suitable type such that the baked
     ///                         constant can be stored in this argument. See #get_type_name()
     ///                         for the required type name.
@@ -517,7 +504,8 @@ public:
     /// \param texture          The baked texture will be stored in this canvas. If the pixel type
     ///                         of \p canvas does not match the pixel type of the expression to be
     ///                         baked (as indicated by #get_pixel_type()), then the pixel data is
-    ///                         converted as described in #mi::neuraylib::IImage_api::convert().
+    ///                         converted as described in
+    ///                         #mi::neuraylib::IImage_api::convert_pixel_type().
     /// \param constant         An instance of #mi::IData of suitable type such that the baked
     ///                         constant can be stored in this argument.  See #get_type_name()
     ///                         for the required type name.

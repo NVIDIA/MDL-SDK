@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // These functions should map to the latest version and issue a warning.
@@ -47,6 +23,215 @@
             return False
         return value.get_interface(type).is_valid_interface()  # Type is compatible (usually derived from)
 %}
+
+// Gamma/color-space compatibility
+// ----------------------------------------------------------------------------
+// Keep these methods independent of their deprecated native API counterparts. In particular, this
+// allows the native methods to be renamed or removed without also removing them from the Python API.
+
+%ignore mi::neuraylib::IValue_texture::deprecated_get_gamma() const;
+%ignore mi::neuraylib::IMdl_factory::deprecated_create_texture(
+    ITransaction*, const char*, IType_texture::Shape, Float32, const char*, bool,
+    IMdl_execution_context*);
+%rename(_create_texture) mi::neuraylib::IMdl_factory::create_texture;
+%ignore mi::neuraylib::IImage_api::deprecated_create_canvas(
+    const char*, Uint32, Uint32, Uint32, bool, Float32) const;
+%ignore mi::neuraylib::IImage_api::convert;
+%rename(_create_canvas) mi::neuraylib::IImage_api::create_canvas;
+%ignore mi::neuraylib::IImage_api::deprecated_adjust_gamma(ITile*, Float32, Float32) const;
+%ignore mi::neuraylib::IImage_api::deprecated_adjust_gamma(ICanvas*, Float32) const;
+%ignore mi::neuraylib::ITexture::deprecated_set_gamma(Float32);
+%ignore mi::neuraylib::ITexture::deprecated_get_gamma() const;
+%ignore mi::neuraylib::ITexture::deprecated_get_effective_gamma(Size, Size) const;
+%ignore mi::neuraylib::ITarget_code::deprecated_get_texture_gamma(Size) const;
+
+%extend SmartPtr<mi::neuraylib::IValue_texture> {
+    mi::Float32 get_gamma() const
+    {
+        mi::base::Handle<const mi::neuraylib::IValue_struct> color_space(
+            $self->get()->get_color_space());
+        if (!color_space)
+            return 0.0f;
+
+        mi::base::Handle<const mi::neuraylib::IValue> gamma_value(
+            color_space->get_field("gamma"));
+        mi::base::Handle<const mi::neuraylib::IValue> linear_bias_value(
+            color_space->get_field("linear_bias"));
+        if (!gamma_value || !linear_bias_value)
+            return 0.0f;
+
+        mi::base::Handle<const mi::neuraylib::IValue_float> gamma(
+            gamma_value->get_interface<mi::neuraylib::IValue_float>());
+        mi::base::Handle<const mi::neuraylib::IValue_float> linear_bias(
+            linear_bias_value->get_interface<mi::neuraylib::IValue_float>());
+        if (!gamma || !linear_bias)
+            return 0.0f;
+
+        mi::Float32 gamma_value_float = gamma->get_value();
+        if (gamma_value_float == -2.0f || gamma_value_float == -1.0f)
+            return 0.0f;
+        if (linear_bias->get_value() != 0.0f)
+            return 2.2f;
+        return gamma_value_float;
+    }
+}
+
+%extend SmartPtr<mi::neuraylib::IMdl_factory> {
+    mi::neuraylib::IValue_texture* _deprecated_create_texture(
+        mi::neuraylib::ITransaction* transaction,
+        const char* file_path,
+        mi::neuraylib::IType_texture::Shape shape,
+        mi::Float32 gamma,
+        const char* selector,
+        bool shared,
+        mi::neuraylib::IMdl_execution_context* context)
+    {
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            g_neuray->get_api_component<mi::neuraylib::IImage_api>());
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            image_api->create_color_space(gamma));
+        return $self->get()->create_texture(
+            transaction, file_path, shape, color_space.get(), selector, shared, context);
+    }
+
+    %pythoncode %{
+        @_post_swig_move_to_end_of_class
+        @_copy_docs_from(_create_texture)
+        def create_texture(
+                self,
+                transaction: "ITransaction",
+                file_path: str,
+                shape: "IType_texture.Shape",
+                color_space_or_gamma,
+                selector: str,
+                shared: bool,
+                context: "IMdl_execution_context") -> "IValue_texture":
+            try:
+                return self._create_texture(
+                    transaction,
+                    file_path,
+                    shape,
+                    color_space_or_gamma,
+                    selector,
+                    shared,
+                    context)
+            except TypeError:
+                return self._deprecated_create_texture(
+                    transaction,
+                    file_path,
+                    shape.value,
+                    color_space_or_gamma,
+                    selector,
+                    shared,
+                    context)
+    %}
+}
+
+%extend SmartPtr<mi::neuraylib::IImage_api> {
+    mi::neuraylib::ITile* convert(
+        const mi::neuraylib::ITile* tile, const char* pixel_type) const
+    {
+        return $self->get()->convert_pixel_type(tile, pixel_type);
+    }
+
+    mi::neuraylib::ICanvas* convert(
+        const mi::neuraylib::ICanvas* canvas, const char* pixel_type) const
+    {
+        return $self->get()->convert_pixel_type(canvas, pixel_type);
+    }
+
+    mi::neuraylib::ICanvas* _deprecated_create_canvas(
+        const char* pixel_type,
+        mi::Uint32 width,
+        mi::Uint32 height,
+        mi::Uint32 layers,
+        bool is_cubemap,
+        mi::Float32 gamma) const
+    {
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            $self->get()->create_color_space(gamma));
+        return $self->get()->create_canvas(
+            pixel_type, width, height, layers, is_cubemap, color_space.get());
+    }
+
+    %pythoncode %{
+        @_post_swig_move_to_end_of_class
+        @_copy_docs_from(_create_canvas)
+        def create_canvas(self, *args):
+            try:
+                return self._create_canvas(*args)
+            except TypeError:
+                return self._deprecated_create_canvas(*args)
+    %}
+
+    void adjust_gamma(
+        mi::neuraylib::ITile* tile, mi::Float32 old_gamma, mi::Float32 new_gamma) const
+    {
+        mi::base::Handle<mi::neuraylib::IColor_space> old_color_space(
+            $self->get()->create_color_space(old_gamma));
+        mi::base::Handle<mi::neuraylib::IColor_space> new_color_space(
+            $self->get()->create_color_space(new_gamma));
+        $self->get()->convert_color_space(
+            tile, old_color_space.get(), new_color_space.get());
+    }
+
+    void adjust_gamma(mi::neuraylib::ICanvas* canvas, mi::Float32 new_gamma) const
+    {
+        mi::base::Handle<mi::neuraylib::IColor_space> new_color_space(
+            $self->get()->create_color_space(new_gamma));
+        $self->get()->convert_color_space(canvas, new_color_space.get());
+    }
+}
+
+%extend SmartPtr<mi::neuraylib::ITexture> {
+    void set_gamma(mi::Float32 gamma)
+    {
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            g_neuray->get_api_component<mi::neuraylib::IImage_api>());
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            image_api->create_color_space(gamma));
+        $self->get()->set_color_space(color_space.get());
+    }
+
+    mi::Float32 get_gamma() const
+    {
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            g_neuray->get_api_component<mi::neuraylib::IImage_api>());
+        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+            $self->get()->get_color_space());
+        return image_api->project_to_gamma(color_space.get());
+    }
+
+    mi::Float32 get_effective_gamma(mi::Size frame_id, mi::Size uvtile_id) const
+    {
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            g_neuray->get_api_component<mi::neuraylib::IImage_api>());
+        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+            $self->get()->get_effective_color_space(frame_id, uvtile_id));
+        return image_api->project_to_gamma(color_space.get());
+    }
+}
+
+%extend SmartPtr<mi::neuraylib::ITarget_code> {
+    mi::neuraylib::ITarget_code::Gamma_mode get_texture_gamma(mi::Size index) const
+    {
+        if (index == 0)
+            return mi::neuraylib::ITarget_code::GM_GAMMA_DEFAULT;
+
+        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+            $self->get()->get_texture_color_space(index));
+        if (!color_space)
+            return mi::neuraylib::ITarget_code::GM_GAMMA_UNKNOWN;
+
+        mi::Float32 gamma = color_space->get_gamma();
+        mi::Float32 linear_bias = color_space->get_linear_bias();
+        if ((gamma == 0.0f || gamma == 1.0f) && linear_bias == 0.0f)
+            return mi::neuraylib::ITarget_code::GM_GAMMA_LINEAR;
+        if (gamma == 2.2f || linear_bias != 0.0f)
+            return mi::neuraylib::ITarget_code::GM_GAMMA_SRGB;
+        return mi::neuraylib::ITarget_code::GM_GAMMA_DEFAULT;
+    }
+}
 
 // MI_NEURAYLIB_DEPRECATED_15_1
 // ----------------------------------------------------------------------------
@@ -192,18 +377,18 @@
         const char* filename,
         const mi::neuraylib::ICanvas* canvas,
         mi::Uint32 quality = 100,
-        bool force_default_gamma = false)
+        bool force_default_color_space = false)
     {
         mi::base::Handle<mi::neuraylib::IFactory> factory(g_neuray->get_api_component<mi::neuraylib::IFactory>());
 
         mi::base::Handle<mi::IUint32> option_jpg_quality(factory->create<mi::IUint32>());
         option_jpg_quality->set_value(quality);
-        mi::base::Handle<mi::IBoolean> option_force_default_gamma(factory->create<mi::IBoolean>());
-        option_force_default_gamma->set_value(force_default_gamma);
+        mi::base::Handle<mi::IBoolean> option_force_default_color_space(factory->create<mi::IBoolean>());
+        option_force_default_color_space->set_value(force_default_color_space);
 
         mi::base::Handle export_options(factory->create<mi::IMap>("Map<Interface>"));
         export_options->insert("jpg:quality", option_jpg_quality.get());
-        export_options->insert("force_default_gamma", option_force_default_gamma.get());
+        export_options->insert("force_default_color_space", option_force_default_color_space.get());
 
         return $self->get()->export_canvas(filename, canvas, export_options.get());
     }

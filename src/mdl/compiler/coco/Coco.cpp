@@ -52,7 +52,7 @@ using namespace Coco;
 
 int main(int argc, char *argv[]) {
 
-	printf("Coco/R (May 02, 2023, NVidia modified)\n");
+	printf("Coco/R (October 19, 2026, NVidia modified)\n");
 
 	std::string srcName;
 	std::string nsName;
@@ -63,6 +63,7 @@ int main(int argc, char *argv[]) {
 	std::string outDir;
 	bool emitLines = false;
 	bool suppressRslvWarning = false;
+	bool commentHook = false;
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "-namespace") == 0 && i < argc - 1) nsName = argv[++i];
@@ -72,6 +73,7 @@ int main(int argc, char *argv[]) {
 		else if (strcmp(argv[i], "-o") == 0 && i < argc - 1) outDir = std::string(argv[++i]) + "/";
 		else if (strcmp(argv[i], "-lines") == 0) emitLines = true;
 		else if (strcmp(argv[i], "-no_misplaced_resolver") == 0) suppressRslvWarning = true;
+		else if (strcmp(argv[i], "-comment_hook") == 0) commentHook = true;
 		else srcName = argv[i];
 	}
 
@@ -95,7 +97,7 @@ int main(int argc, char *argv[]) {
 
 		parser.tab  = new Coco::Tab(
 			parser, srcName, srcDir, nsName, tokenPrefix, frameDir,
-			!outDir.empty() ? outDir : srcDir, emitLines, suppressRslvWarning);
+			!outDir.empty() ? outDir : srcDir, emitLines, suppressRslvWarning, commentHook);
 		parser.dfa  = new Coco::DFA(parser);
 		parser.pgen = new Coco::ParserGen(parser);
 
@@ -137,6 +139,8 @@ int main(int argc, char *argv[]) {
 			"  -trace     <traceString>\n"
 			"  -o         <outputDirectory>\n"
 			"  -lines\n"
+			"  -no_misplaced_resolver\n"
+			"  -comment_hook   generated scanner calls Scanner::CommentFound() for each comment\n"
 			"Valid characters in the trace string:\n"
 			"  A  trace automaton\n"
 			"  F  list first/follow sets\n"

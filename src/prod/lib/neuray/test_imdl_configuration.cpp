@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -44,6 +20,7 @@
 #include <mi/neuraylib/idebug_configuration.h>
 #include <mi/neuraylib/ineuray.h>
 #include <mi/neuraylib/imdl_configuration.h>
+#include <mi/neuraylib/imdl_entity_resolver.h>
 #include <mi/neuraylib/istring.h>
 #include <mi/neuraylib/idatabase.h>
 #include <mi/neuraylib/iscope.h>
@@ -158,7 +135,27 @@ MI_TEST_AUTO_FUNCTION( test_imdl_configuration )
 
         // start neuray
 
+        mi::base::Handle<mi::neuraylib::IMdl_entity_resolver> resolver(
+            mdl_configuration->get_entity_resolver());
+        MI_CHECK( !resolver);
+
         MI_CHECK_EQUAL( 0, neuray->start());
+
+        resolver = mdl_configuration->get_entity_resolver();
+        MI_CHECK( resolver);
+
+        mi::base::Handle<mi::neuraylib::IMdl_entity_resolver> builtin_resolver(
+            mdl_configuration->get_builtin_entity_resolver());
+        MI_CHECK( builtin_resolver);
+        mi::neuraylib::IMdl_entity_resolver* builtin_resolver_pointer = builtin_resolver.get();
+        mdl_configuration->set_entity_resolver( builtin_resolver.get());
+        builtin_resolver.reset();
+        resolver = mdl_configuration->get_entity_resolver();
+        MI_CHECK_EQUAL( resolver.get(), builtin_resolver_pointer);
+
+        mdl_configuration->set_entity_resolver( nullptr);
+        resolver = mdl_configuration->get_entity_resolver();
+        MI_CHECK( resolver);
 
         mi::base::Handle<mi::neuraylib::IDatabase> database(
             neuray->get_api_component<mi::neuraylib::IDatabase>());

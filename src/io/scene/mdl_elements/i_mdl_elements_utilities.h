@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Public utilities related to MDL scene elements.
@@ -35,6 +11,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -67,6 +44,7 @@ class ISerialized_function_name;
 } }
 
 namespace mi { namespace mdl {
+class DAG_dbg_info_importer;
 class IGenerated_code_dag;
 class IInput_stream;
 class IMDL;
@@ -84,6 +62,7 @@ namespace MI {
 
 namespace DB { class Transaction; }
 namespace IMAGE { class IMdl_container_callback; }
+namespace TEXTURE { struct Color_space; }
 
 namespace MDL {
 
@@ -108,6 +87,7 @@ class IValue_list;
 class Mdl_compiled_material;
 class Mdl_function_definition;
 class Mdl_module;
+enum Resource_mode : mi::Uint32;
 
 // ********** Computation of references to other DB element ****************************************
 
@@ -600,6 +580,7 @@ private:
 #define MDL_CTX_OPTION_MDL_NEXT                            "mdl_next"
 #define MDL_CTX_OPTION_EXPERIMENTAL                        "experimental"
 #define MDL_CTX_OPTION_RESOLVE_RESOURCES                   "resolve_resources"
+#define MDL_CTX_OPTION_LOAD_RESOURCES                      "load_resources"
 #define MDL_CTX_OPTION_FOLD_TERNARY_ON_DF                  "fold_ternary_on_df"
 #define MDL_CTX_OPTION_IGNORE_NOINLINE                     "ignore_noinline"
 #define MDL_CTX_OPTION_REMOVE_DEAD_PARAMETERS              "remove_dead_parameters"
@@ -1010,12 +991,20 @@ public:
     /// Constructor.
     ///
     /// \param dag_builder   The DAG builder used to construct the DAG nodes.
-    Dag_importer( mi::mdl::IDag_builder* dag_builder);
+    /// \param source_unit   The DAG unit that owns the DAG nodes to be imported via
+    ///                      #import(const mi::mdl::DAG_node*). Can be \c nullptr if no DAG nodes
+    ///                      are imported (only values or types). The file names of the source unit
+    ///                      that are unknown to the DAG unit of \p dag_builder are registered in
+    ///                      the latter.
+    Dag_importer( mi::mdl::IDag_builder* dag_builder, const mi::mdl::DAG_unit* source_unit);
+
+    Dag_importer( const Dag_importer&) = delete;
+    Dag_importer& operator=( const Dag_importer&) = delete;
 
     /// Destructor.
-    ~Dag_importer() { m_dag_builder->enable_opt( m_enable_opt); }
+    ~Dag_importer();
 
-    /// Imports a DAG node from a different DAG factory into this DAG builder.
+    /// Imports a DAG node from the source unit into this DAG builder.
     const mi::mdl::DAG_node* import( const mi::mdl::DAG_node* node);
 
     /// Imports a value from a different value factory into this DAG builder.
@@ -1024,8 +1013,16 @@ public:
     /// Imports a type from a different value factory into this DAG builder.
     const mi::mdl::IType* import( const mi::mdl::IType* value);
 
-    /// Imports a debug info from a different DAG_unit into this DAG builder.
-    mi::mdl::DAG_DbgInfo import(mi::mdl::DAG_DbgInfo dbg);
+    /// Imports a debug info from the source unit into this DAG builder.
+    ///
+    /// The file ID of a debug info is only meaningful in the file name table of the DAG unit that
+    /// owns the debug info. This method translates the file ID of the source unit into the
+    /// corresponding file ID of the DAG unit of this DAG builder. Line and column are unchanged.
+    /// The special debug infos (empty, generated, builtin) are returned unchanged.
+    ///
+    /// \return   The translated debug info, or the empty debug info if the source unit is
+    ///           \c nullptr, or if either DAG unit has debug info disabled.
+    mi::mdl::DAG_DbgInfo import( mi::mdl::DAG_DbgInfo source_dbg_info) const;
 
     /// Disable optimizations on DAG_node construction and return the old value.
     bool enable_opt( bool flag) { return m_dag_builder->enable_opt( flag); }
@@ -1050,6 +1047,12 @@ protected:
 
     /// The converted temporaries.
     std::vector<const mi::mdl::DAG_node*> m_temporaries;
+
+private:
+    /// Translates the debug infos of the source unit into debug infos of the DAG unit of the DAG
+    /// builder. \c nullptr if there is no source unit, the debug infos of imported nodes are
+    /// empty then.
+    std::unique_ptr<mi::mdl::DAG_dbg_info_importer> m_dbg_info_importer;
 };
 
 // ********** Mdl_dag_builder **********************************************************************
@@ -1261,18 +1264,17 @@ public:
         /// \return                     True when the provided cache has the same context id.
         bool processed_in_current_context(const Module_cache* cache) const;
 
-        /// Increments the usage counter of the entry.
-        void increment_usage_count();
-
     private:
-        /// Erases this entry from the parent table and self-destructs.
-        void cleanup();
+        friend class Table;
+
+        /// Releases a usage reference and self-destructs after removal from the table if last.
+        void release();
 
         std::string m_core_name;
         size_t m_cache_context_id;
         mi::base::Handle<mi::neuraylib::IMdl_loading_wait_handle> m_handle;
         Table* m_parent_table;
-        std::mutex m_usage_count_mutex;
+        /// Protected by the parent table's mutex together with table membership.
         size_t m_usage_count;
     };
 
@@ -1285,25 +1287,28 @@ private:
         /// Constructor.
         explicit Table() = default;
 
-        /// Removes an entry from the table.
+        /// Releases a usage reference, removing the entry atomically if it was the last one.
         ///
-        /// \param name             The name of the entry (module to load).
-        void erase(const std::string& name);
+        /// Returns true if the caller must destroy the removed entry, outside the table lock.
+        bool release_entry(Entry* entry);
 
         /// Get or create a waiting entry for a module to load.
-        /// Assumes that the table is already locked by the current thread.
+        ///
+        /// Acquires a usage reference for an existing entry from another loading context while
+        /// holding the table lock. The caller must consume that reference with Entry::wait().
+        /// The creating context uses its original reference, consumed by Entry::notify().
         ///
         /// \param cache        The current module cache.
         /// \param name         The name of the module to load.
         /// \param out_created  Will be true after calling when the a new entry was created.
-        /// \return             The entry to call wait on, in case it existed (outside the lock).
+        /// \return             The entry, protected by the acquired or original creator reference.
         Entry* get_waiting_entry(
             const Module_cache* cache,
             const std::string& name,
             bool& out_created);
 
         /// Get the number of entries in the table.
-        mi::Size size() const;
+        mi::Size size();
 
         /// Check if this module is loaded by the current thread.
         bool processed_in_current_context(
@@ -1319,8 +1324,8 @@ private:
 public:
     //---------------------------------------------------------------------------------------------
 
-    /// Return structure for the \c lockup method
-    struct Queue_lockup
+    /// Return structure for the \c lookup method
+    struct Queue_lookup
     {
         /// If the module is already in the cache, \c nullptr otherwise
         mi::mdl::IModule const* cached_module;
@@ -1340,7 +1345,7 @@ public:
     /// \param name             The name of the module to load.
     /// \return                 The module, a waiting entry, or both \c nullptr which means the
     ///                         module has to be loaded on this thread.
-    Queue_lockup lookup(
+    Queue_lookup lookup(
         const Module_cache* cache,
         size_t transaction,
         const std::string& name);
@@ -1376,6 +1381,7 @@ public:
 
 private:
     ankerl::unordered_dense::map<size_t, Table*> m_tables;
+    /// Lock order: queue mutex, then table mutex. Entry release takes only the table mutex.
     std::mutex m_mutex;
 };
 
@@ -1534,17 +1540,13 @@ class Call_evaluator : public mi::mdl::ICall_evaluator
 public:
     /// Constructor.
     ///
-    /// \param owner                    the owner of a resource
-    /// \param transaction              the current transaction
-    /// \param has_resource_attributes  true, if resource attributes can be folded
+    /// \param owner         The owner of a resource.
+    /// \param transaction   The current transaction.
+    /// \param mode          The resource mode to be used.
     Call_evaluator(
         const T* owner,
         DB::Transaction* transaction,
-        bool has_resource_attributes)
-      : m_owner( owner),
-        m_transaction( transaction),
-        m_has_resource_attributes( has_resource_attributes)
-    {}
+        Resource_mode mode);
 
     /// Destructor.
     virtual ~Call_evaluator() {}
@@ -1722,12 +1724,8 @@ std::string frame_uvtile_marker_to_string( std::string s, mi::Size f, mi::Sint32
 std::string get_file_path(
     std::string filename, mi::neuraylib::IMdl_impexp_api::Search_option option);
 
-/// Converts the mi::mdl enum for gamma mode into a float (using 0.0f for gamma_default).
-mi::Float32 convert_gamma_enum_to_float( mi::mdl::IValue_texture::gamma_mode gamma);
-
-/// Converts a gamma value as float to the mi::mdl enum (using gamma_default for all values
-/// different from 1.0f and 2.2f).
-mi::mdl::IValue_texture::gamma_mode convert_gamma_float_to_enum( mi::Float32 gamma);
+/// Converts the context options "resolve_resources" and "load_resources" to a resource mode value.
+Resource_mode convert_context_options_to_mode( Execution_context* context);
 
 /// Functions in the core use the special value 0xffffffffU, although it is not part of the
 /// corresponding enum.
@@ -1761,8 +1759,8 @@ mi::mdl::IMDL::MDL_version combine_mdl_version( int major, int minor);
 ///                      [\ref MDLLS] for details.
 /// \param shape         The value that is returned by #IType_texture::get_shape() on the type
 ///                      corresponding to the return value.
-/// \param gamma         The value that is returned by #TEXTURE::Texture::get_gamma()
-///                      on the DB element referenced by the return value.
+/// \param color_space   The color space that is returned by #TEXTURE::Texture::get_color_space() on
+///                      the DB element referenced by the return value.
 /// \param selector      The selector (or \c nullptr).
 /// \param shared        Indicates whether you want to re-use the DB elements for that texture
 ///                      if it has already been loaded, or if you want to create new DB elements
@@ -1781,7 +1779,7 @@ IValue_texture* create_texture(
     DB::Transaction* transaction,
     const char* file_path,
     IType_texture::Shape shape,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const char* selector,
     bool shared,
     Execution_context* context);

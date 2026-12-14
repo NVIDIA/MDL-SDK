@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 # name of the target and the resulting library
@@ -32,8 +8,11 @@ set(PROJECT_NAME base-lib-libzip)
 # collect sources
 set(PROJECT_HEADERS
     "compat.h"
+    "siphash.h"
     "config.h"
     "zip.h"
+    "zip_crypto.h"
+    "zip_random.h"
     "zip_source_file.h"
     "zip_source_file_stdio.h"
     "zip_source_file_win32.h"
@@ -43,12 +22,14 @@ set(PROJECT_HEADERS
     )
 
 set(PROJECT_SOURCES 
+    "siphash.c"
     "zip_add.c"
     "zip_add_dir.c"
     "zip_add_entry.c"
     "zip_algorithm_deflate.c"
     "zip_buffer.c"
     "zip_close.c"
+    "zip_crypto.c"
     "zip_delete.c"
     "zip_dir_add.c"
     "zip_dirent.c"
@@ -101,6 +82,7 @@ set(PROJECT_SOURCES
     "zip_open.c"
     "zip_pkware.c"
     "zip_progress.c"
+    "zip_realloc.c"
     "zip_rename.c"
     "zip_replace.c"
     "zip_set_archive_comment.c"
@@ -110,6 +92,7 @@ set(PROJECT_SOURCES
     "zip_set_file_compression.c"
     "zip_set_name.c"
     "zip_source_accept_empty.c"
+    "zip_source_at_eof.c"
     "zip_source_begin_write.c"
     "zip_source_begin_write_cloning.c"
     "zip_source_buffer.c"
@@ -124,10 +107,12 @@ set(PROJECT_SOURCES
     "zip_source_get_file_attributes.c"
     "zip_source_free.c"
     "zip_source_function.c"
+    "zip_source_get_dostime.c"
     "zip_source_get_file_attributes.c"
     "zip_source_is_deleted.c"
     "zip_source_layered.c"
     "zip_source_open.c"
+    "zip_source_pass_to_lower_layer.c"
     "zip_source_pkware_decode.c"
     "zip_source_pkware_encode.c"
     "zip_source_read.c"
@@ -168,7 +153,6 @@ if(WIN32)
         )
 else()
     list(APPEND PROJECT_SOURCES
-         "zip_mkstempm.c"
          "zip_source_file_stdio_named.c"
          "zip_random_unix.c"
         )
@@ -180,6 +164,8 @@ create_from_base_preset(
     SOURCES ${PROJECT_SOURCES}
     ADDITIONAL_INCLUDE_DIRS 
         ${CMAKE_CURRENT_SOURCE_DIR}/../zlib
+    # Exclude third-party sources from standalone header checks.
+    NO_HEADER_CHECK
     )
 
 # add dependencies

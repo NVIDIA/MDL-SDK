@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -38,6 +14,8 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LegacyPassManager.h>
 
+#include <mdl/compiler/compilercore/compilercore_modules.h>
+#include <mdl/compiler/compilercore/compilercore_memory_arena.h>
 #include <mdl/compiler/compilercore/compilercore_tools.h>
 #include <mi/mdl/mdl_definitions.h>
 #include <mi/mdl/mdl_positions.h>
@@ -280,6 +258,7 @@ Function_context::Function_context(
 , m_prev_ctx(NULL)
 {
     if (llvm::DISubprogram *subprogram = func->getSubprogram()) {
+        // the function has debug info, use it
         m_di_file     = subprogram->getFile();
         m_di_function = subprogram;
     } else if (m_di_builder != nullptr) {
@@ -2433,12 +2412,13 @@ size_t Function_context::get_resource_index(mi::mdl::IValue_resource const *reso
 
     if (m_res_manager != NULL) {
         IType_texture::Shape shape            = IType_texture::TS_2D;
-        IValue_texture::gamma_mode gamma_mode = IValue_texture::gamma_default;
+        IValue_struct const *color_space      = NULL;
         char const *selector                  = "";
 
         if (IValue_texture const *tex = as<IValue_texture>(resource)) {
             shape      = tex->get_type()->get_shape();
-            gamma_mode = tex->get_gamma_mode();
+            color_space = tex->get_color_space();
+            MDL_ASSERT(color_space != NULL);
             selector   = tex->get_selector();
             if (selector == nullptr)
                 selector = "";
@@ -2449,7 +2429,7 @@ size_t Function_context::get_resource_index(mi::mdl::IValue_resource const *reso
             resource->get_string_value(),
             tag_value,
             shape,
-            gamma_mode,
+            color_space,
             selector);
     }
 
@@ -3027,6 +3007,27 @@ int Function_context::instantiate_type_size(
 llvm::DIFile *Function_context::Create_debug_file(char const *fname)
 {
     string filename(fname, get_allocator());
+
+    // Sentinel file names that get_dbg_curr_filename() emits for modules
+    // without an on-disk file ("::abs_name" for compiler-owned modules,
+    // "<string>/<id>" for string-loaded ones) must be returned verbatim
+    // by LLVM's AbsoluteFilePath resolver -- otherwise it helpfully
+    // joins them with the DICompileUnit's comp_dir (which, when the
+    // PC's CU is the linked-in libbsdf bitcode, leaks the libbsdf
+    // build-machine path and produces nonsense like
+    // "<libbsdf_build_dir>\::math").
+    //
+    // The resolver short-circuits whenever the filename itself looks
+    // absolute on POSIX or Windows (see
+    // llvm::DWARFDebugLine::Prologue::getFileNameByIndex), so we make
+    // the sentinel POSIX-absolute by prepending a single '/'. The
+    // downstream native disassembler strips the leading '/' on read
+    // before display / dispatch.
+    if (fname[0] == ':' || fname[0] == '<') {
+        filename = "/" + filename;
+        return m_di_builder->createFile(filename.c_str(), "");
+    }
+
     string directory(get_allocator());
 
     size_t p = filename.rfind('/');
@@ -3838,66 +3839,30 @@ char const *Function_context::get_dbg_curr_filename()
         fname = NULL;
     }
 
-    if (fname == NULL /* && is_compilerowned */) {
-        // built-in modules and string modules have no file name, which is bad
-        // especially for base, try to fix that.
-        char const *mod_name = mod->get_name();
-
-        if (mod_name[0] == ':' && mod_name[1] == ':') {
-            mod_name += 2;
-        }
-
-        switch (mod_name[0]) {
-        case 'a':
-            if (strcmp("anno", mod_name) == 0) {
-                fname = "anno.mdl";
-            }
-            break;
-        case 'b':
-            if (strcmp("base", mod_name) == 0) {
-                fname = "base.mdl";
-            }
-            break;
-        case 'd':
-            if (strcmp("df", mod_name) == 0) {
-                fname = "df.mdl";
-            } else if (strcmp("debug", mod_name) == 0) {
-                fname = "debug.mdl";
-            }
-            break;
-        case 'l':
-            if (strcmp("limits", mod_name) == 0) {
-                fname = "limits.mdl";
-            }
-            break;
-        case 'm':
-            if (strcmp("math", mod_name) == 0) {
-                fname = "math.mdl";
-            }
-            break;
-        case 'n':
-            if (strcmp("nvidia::OSL", mod_name) == 0) {
-                fname = "nvidia/OSL.mdl";
-            } else if (strcmp("nvidia::baking", mod_name) == 0) {
-                fname = "nvidia/baking.mdl";
-            } else if (strcmp("nvidia::df", mod_name) == 0) {
-                fname = "nvidia/df.mdl";
-            }
-            break;
-        case 's':
-            if (strcmp("scene", mod_name) == 0) {
-                fname = "scene.mdl";
-            } else if (strcmp("state", mod_name) == 0) {
-                fname = "state.mdl";
-            } else if (strcmp("std", mod_name) == 0) {
-                fname = "std.mdl";
-            }
-            break;
-        case 't':
-            if (strcmp("tex", mod_name) == 0) {
-                fname = "tex.mdl";
-            }
-            break;
+    if (fname == nullptr) {
+        // Built-in modules and string-loaded modules have no on-disk
+        // file name. Synthesize a sentinel one so downstream consumers
+        // (e.g. the native disassembler) can recognise the kind:
+        //
+        //   - compiler-owned modules (stdlib + ::base + ::nvidia::baking
+        //     + ::<builtins>): use the absolute module name (e.g.
+        //     "::math") verbatim -- it matches MDL::get_builtin_file()
+        //     and the leading "::" is itself a distinct marker since no
+        //     on-disk path starts with it.
+        //
+        //   - string modules: their names are user-supplied and
+        //     arbitrary, and we cannot recover their text at runtime.
+        //     Emit "<string>/<unique-id>" so they are visually distinct
+        //     from builtins in the listing.
+        Module const *mod_impl = impl_cast<Module>(mod);
+        if (mod_impl->is_compiler_owned()) {
+            fname = mod->get_name();
+        } else {
+            char buf[64];
+            std::snprintf(
+                buf, sizeof(buf),
+                "<string>/%zu", mod_impl->get_unique_id());
+            fname = Arena_strdup(m_arena, buf);
         }
     }
 

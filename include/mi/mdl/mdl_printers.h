@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_printers.h
 /// \brief Interfaces for printing various MDL entities to streams
@@ -309,6 +285,14 @@ public:
 /// The MDL exporter.
 ///
 /// Exports a valid MDL module into MDL syntax.
+///
+/// If the module was loaded with the option #MDL_OPTION_SYNTAX_ONLY, the exporter prints the
+/// comments of the module again, verbatim, at the place where they were: in front of a
+/// declaration, a struct field, an enum value or a statement, behind it on its line, before the
+/// closing brace of a block, and at the end of the module. Blank lines between comments are
+/// kept. A comment inside a declaration or inside the header of a statement, for example inside
+/// an expression, a parameter list or an annotation, is not printed. Modules that were not
+/// loaded in syntax-only mode have no comments, the output is the same as without this feature.
 class IMDL_exporter : public
     mi::base::Interface_declare<0x4fe47e94,0x71ce,0x4eb7,0xa3,0x89,0x98,0x92,0x2b,0xef,0x48,0xfa,
     ISyntax_coloring>

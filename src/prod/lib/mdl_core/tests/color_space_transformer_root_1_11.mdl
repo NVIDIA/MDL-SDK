@@ -1,0 +1,6 @@
+mdl 1.11;
+
+import ::color_space_transformer_imported_1_11::*;
+
+export texture_2d call_passthrough(uniform texture_2d tex) =
+    color_space_transformer_imported_1_11::passthrough(tex);

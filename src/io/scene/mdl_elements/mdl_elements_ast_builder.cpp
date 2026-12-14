@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2016-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Source for building MDL AST from integration expressions/types
@@ -1303,15 +1279,10 @@ const mi::mdl::IExpression* Mdl_ast_builder::transform_expr( const IExpression* 
 namespace {
 
 /// Get the texture resource name of a tag.
-std::string get_texture_resource_name_gamma_selector(
+std::string get_texture_resource_name(
     DB::Transaction* trans,
-    DB::Tag tag,
-    mi::mdl::IValue_texture::gamma_mode &gamma_mode,
-    std::string& selector)
+    DB::Tag tag)
 {
-    gamma_mode = mi::mdl::IValue_texture::gamma_default;
-    selector = "";
-
     DB::Access<TEXTURE::Texture> texture( tag, trans);
     if( !texture) {
         const char* name = trans->tag_to_name( tag);
@@ -1331,10 +1302,6 @@ std::string get_texture_resource_name_gamma_selector(
             return {};
         }
 
-        // try to convert gamma value into the MDL enum
-        gamma_mode = convert_gamma_float_to_enum( texture->get_gamma());
-        selector = image->get_selector();
-
         const std::string& s1 = image->get_mdl_file_path();
         if( !s1.empty())
             return s1;
@@ -1350,6 +1317,26 @@ std::string get_texture_resource_name_gamma_selector(
         return {};
     }
     return {};
+}
+
+/// Creates a Core color space value from a texture DB element color space.
+const mi::mdl::IValue_struct* create_color_space_value(
+    DB::Transaction* transaction,
+    mi::mdl::IValue_factory& vf,
+    mi::mdl::IType_factory& tf,
+    const TEXTURE::Color_space& color_space)
+{
+    Handle<IValue_factory> int_vf( get_value_factory());
+    Handle<IValue_struct> int_color_space( convert_color_space( int_vf.get(), color_space));
+    ASSERT( M_SCENE, int_color_space);
+    if( !int_color_space)
+        return nullptr;
+
+    const mi::mdl::IType_struct* color_space_type
+        = tf.get_predefined_struct( mi::mdl::IType_struct::SID_COLOR_SPACE);
+    const mi::mdl::IValue* core_color_space = int_value_to_core_value(
+        transaction, &vf, color_space_type, int_color_space.get());
+    return as<mi::mdl::IValue_struct>( core_color_space);
 }
 
 /// Get the light_profile resource name of a tag.
@@ -1561,23 +1548,38 @@ mi::mdl::IExpression const *Mdl_ast_builder::transform_value( const IValue* valu
                 return m_ef.create_literal(vv);
             }
 
-            mi::mdl::IValue_texture::gamma_mode gamma = mi::mdl::IValue_texture::gamma_default;
-            std::string selector;
-            std::string url = get_texture_resource_name_gamma_selector(
-                m_trans, tag, gamma, selector);
+            DB::Access<TEXTURE::Texture> texture( tag, m_trans);
+            ASSERT( M_SCENE, texture);
+            if( !texture)
+                return m_ef.create_invalid();
+            const TEXTURE::Color_space& color_space = texture->get_color_space();
+
+            const char* value_selector = v->get_selector();
+            std::string selector = value_selector ? value_selector : "";
+            std::string url = get_texture_resource_name( m_trans, tag);
             if (m_avoid_resource_urls || url.empty()) {
                 // map to IValue with tag
-                DB::Access<TEXTURE::Texture> texture(tag, m_trans);
                 DB::Tag image_volume_tag(
                      texture->get_image() ? texture->get_image() : texture->get_volume_data());
                 DB::Tag_version image_volume_tag_version
                     = m_trans->get_tag_version(image_volume_tag);
                 auto const *t_tp = cast<mi::mdl::IType_texture>(transform_type(type.get()));
                 DB::Tag_version tag_version = m_trans->get_tag_version(tag);
+
+                const mi::mdl::IValue_struct* core_color_space
+                    = create_color_space_value( m_trans, m_vf, m_tf, color_space);
+                ASSERT( M_SCENE, core_color_space);
+                if( !core_color_space)
+                    return m_ef.create_invalid();
+
                 mi::mdl::IValue_texture const *vv = m_vf.create_texture(
-                    t_tp, "", gamma, selector.c_str(), tag.get_uint(),
-                    get_hash(/*mdl_file_path*/ nullptr, 0.0f, tag_version,
-                    image_volume_tag_version));
+                    t_tp,
+                    "",
+                    core_color_space,
+                    selector.c_str(),
+                    tag.get_uint(),
+                    get_hash(/*mdl_file_path*/ nullptr, color_space, tag_version,
+                        image_volume_tag_version));
                 return m_ef.create_literal(vv);
             }
 
@@ -1589,24 +1591,19 @@ mi::mdl::IExpression const *Mdl_ast_builder::transform_value( const IValue* valu
                 call->add_argument(m_ef.create_positional_argument(lit));
             }
 
-            // create arg1: gamma
-            {
+            // create arg1: color space/gamma
+            if( m_owner_version <= mi::mdl::IMDL::MDL_VERSION_1_11) {
+
+                // create arg1: gamma (for MDL <= 1.11)
+                const mi::Float32 gamma = color_space.project_to_gamma();
+
                 mi::mdl::ISymbol const *sym = nullptr;
-                switch (gamma) {
-                case mi::mdl::IValue_texture::gamma_default:
-                    sym = m_st.create_symbol("gamma_default");
-                    break;
-                case mi::mdl::IValue_texture::gamma_linear:
+                if( gamma == 1.0f)
                     sym = m_st.create_symbol("gamma_linear");
-                    break;
-                case mi::mdl::IValue_texture::gamma_srgb:
+                else if( gamma == 2.2f)
                     sym = m_st.create_symbol("gamma_srgb");
-                    break;
-                }
-                if (!sym) {
-                    ASSERT( M_SCENE, !"unexpected gamma mode");
-                    sym = m_st.get_error_symbol();
-                }
+                else
+                    sym = m_st.create_symbol("gamma_default");
 
                 mi::mdl::ISymbol const      *t_sym   = m_st.create_symbol("tex");
                 mi::mdl::ISimple_name const *t_sname = m_nf.create_simple_name(t_sym);
@@ -1624,6 +1621,47 @@ mi::mdl::IExpression const *Mdl_ast_builder::transform_value( const IValue* valu
                 mi::mdl::IExpression_reference *ref  = to_reference(qname, e_tp);
 
                 call->add_argument(m_ef.create_positional_argument(ref));
+
+            } else {
+
+                // create arg1: color space (for MDL >= 1.12)
+                if( !color_space.origin_identifier.empty()) {
+
+                    // create reference to qualified name based on origin identifier
+                    std::vector<std::string> components
+                        = get_mdl_package_component_names( color_space.origin_identifier);
+                    std::string symbol_name
+                        = get_mdl_simple_definition_name( color_space.origin_identifier);
+
+                    mi::mdl::IQualified_name* qname = m_nf.create_qualified_name();
+                    for( const std::string& component: components) {
+                        const mi::mdl::ISymbol* component_symbol = m_st.create_symbol(
+                            m_name_mangler.mangle( component.c_str()));
+                        qname->add_component( m_nf.create_simple_name( component_symbol));
+                    }
+
+                    const mi::mdl::ISymbol* symbol = m_st.create_symbol( symbol_name.c_str());
+                    qname->add_component( m_nf.create_simple_name( symbol));
+                    qname->set_absolute();
+
+                    const mi::mdl::IType_struct* color_space_type = m_tf.get_predefined_struct(
+                        mi::mdl::IType_struct::SID_COLOR_SPACE);
+                    mi::mdl::IExpression_reference* ref
+                        = to_reference( qname, color_space_type);
+                    call->add_argument( m_ef.create_positional_argument( ref));
+
+                } else {
+
+                    // create literal based on the values
+                    const mi::mdl::IValue_struct* core_color_space
+                        = create_color_space_value( m_trans, m_vf, m_tf, color_space);
+                    ASSERT( M_SCENE, core_color_space);
+                    if( !core_color_space)
+                        return m_ef.create_invalid();
+                    call->add_argument(
+                        m_ef.create_positional_argument( m_ef.create_literal( core_color_space)));
+                }
+
             }
 
             // optionally create arg2: selector

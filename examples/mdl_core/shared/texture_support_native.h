@@ -1,35 +1,17 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // This file contains the implementations and the vtable of the texture access functions.
 
 #ifndef TEXTURE_SUPPORT_NATIVE_H
 #define TEXTURE_SUPPORT_NATIVE_H
+
+#include <memory>
+
+#include <OpenImageIO/imageio.h>
+
+#include "example_shared_color_space.h"
 
 #include "example_shared.h"
 
@@ -54,9 +36,14 @@ struct Texture
     // Loading texture from file
     Texture(
         std::shared_ptr<OIIO::ImageInput> image,
-        mi::mdl::IValue_texture::gamma_mode gamma_mode)
-    : ncomp(4)
+        Example_color_space const& color_space)
+    : data(nullptr)
+    , ncomp(4)
+    , m_is_valid(false)
     {
+        if (!image)
+            return;
+
         const OIIO::ImageSpec& spec = image->spec();
         size.x = spec.width;
         size.y = spec.height;
@@ -65,7 +52,7 @@ struct Texture
         image_data.resize(ncomp * size.x * size.y);
         mi::Sint32 bytes_per_row = ncomp * size.x * sizeof(float);
 
-        image->read_image(
+        if (!image->read_image(
             /*subimage*/ 0,
             /*miplevel*/ 0,
             /*chbegin*/ 0,
@@ -74,7 +61,8 @@ struct Texture
             image_data.data() + (size.y - 1) * ncomp * size.x,
             /*xstride*/ ncomp * sizeof(float),
             /*ystride*/ -bytes_per_row,
-            /*zstride*/ OIIO::AutoStride);
+            /*zstride*/ OIIO::AutoStride))
+            return;
 
         if (spec.nchannels <= 3) {
             for (size_t i = 0, n = image_data.size(); i < n; i += ncomp) {
@@ -82,22 +70,19 @@ struct Texture
             }
         }
 
-        // Convert to linear color space if necessary
-        if (gamma_mode != mi::mdl::IValue_texture::gamma_linear) {
-            for (size_t i = 0, n = image_data.size(); i < n; i += 4) {
-                // Only adjust r, g and b, not alpha
-                image_data[i    ] = std::pow(image_data[i    ], 2.2f);
-                image_data[i + 1] = std::pow(image_data[i + 1], 2.2f);
-                image_data[i + 2] = std::pow(image_data[i + 2], 2.2f);
-            }
-        }
+        if (!convert_pixels_to_linear_rec709(
+                color_space, image_data.data(), image_data.size() / ncomp, ncomp))
+            return;
 
         data = reinterpret_cast<mi::Float32*>(image_data.data());
+        m_is_valid = true;
     }
 
     // Loading texture from BSDF meta data
     Texture(unsigned char const* bsdf_data, mi::Uint32 width, mi::Uint32 height, mi::Uint32 depth, const char* pixel_type)
-        : ncomp(1)
+        : data(nullptr)
+        , ncomp(1)
+        , m_is_valid(false)
     {
         size.x = width;
         size.y = height;
@@ -106,12 +91,18 @@ struct Texture
         const mi::Float32* float_ptr = reinterpret_cast<const mi::Float32*>(bsdf_data);
         image_data = std::vector<mi::Float32>(float_ptr, float_ptr + width*height*depth);
         data = reinterpret_cast<mi::Float32*>(image_data.data());
+        m_is_valid = true;
     }
+
+    bool is_valid() const { return m_is_valid; }
 
     std::vector<mi::Float32> image_data; // texture data
     mi::Float32 const        *data;      // texture data for fast access
     mi::Uint32_3             size;       // size of the texture
     mi::Uint32               ncomp;      // components per pixel
+
+private:
+    bool m_is_valid;
 };
 
 // The texture handler structure required by the MDL SDK with custom additional fields.

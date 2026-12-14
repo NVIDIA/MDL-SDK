@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_IMAGE_IMAGE_IMAGE_MODULE_IMPL_H
@@ -69,7 +45,7 @@ public:
         mi::Uint32 height,
         mi::Uint32 layers,
         bool is_cubemap,
-        mi::Float32 gamma) const;
+        const mi::neuraylib::IColor_space* color_space) const;
 
     IMipmap* create_mipmap(
         File_based,
@@ -99,11 +75,12 @@ public:
     void create_mipmap(
         std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& mipmaps,
         const mi::neuraylib::ICanvas* base_canvas,
-        mi::Float32 gamma) const;
+        mi::Float32 gamma_override) const;
 
     IMipmap* create_mipmap(
         std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases,
-        bool is_cubemap) const;
+        bool is_cubemap,
+        mi::Float32 legacy_gamma = 0.0f) const;
 
     IMipmap* create_dummy_mipmap();
 
@@ -116,6 +93,14 @@ public:
         mi::Uint32 layers,
         bool is_cubemap,
         mi::Float32 gamma) const;
+
+    mi::neuraylib::ICanvas* create_canvas(
+        Pixel_type pixel_type,
+        mi::Uint32 width,
+        mi::Uint32 height,
+        mi::Uint32 layers,
+        bool is_cubemap,
+        const mi::neuraylib::IColor_space* color_space) const;
 
     mi::neuraylib::ICanvas* create_canvas(
         File_based,
@@ -144,18 +129,42 @@ public:
 
     mi::neuraylib::ICanvas* create_canvas(
         const std::vector<mi::base::Handle<mi::neuraylib::ITile>>& tiles,
-        mi::Float32 gamma = 0.0f) const;
+        const mi::neuraylib::IColor_space* color_space = nullptr) const;
 
     mi::neuraylib::ITile* create_tile(
         Pixel_type pixel_type,
         mi::Uint32 width,
         mi::Uint32 height) const;
 
-    IMipmap* copy_mipmap( const IMipmap* other, bool only_first_level) const;
+    mi::neuraylib::IColor_space* create_color_space(
+        const mi::Float32_2_struct& red_primary,
+        const mi::Float32_2_struct& green_primary,
+        const mi::Float32_2_struct& blue_primary,
+        const mi::Float32_2_struct& white_point,
+        mi::Float32 gamma,
+        mi::Float32 linear_bias,
+        const mi::Float32_2_struct& adaptation_white_point,
+        const char* origin_identifier) const;
 
-    mi::neuraylib::ICanvas* copy_canvas( const mi::neuraylib::ICanvas* other) const;
+    mi::neuraylib::IColor_space* create_color_space( const char* origin_identifier) const;
 
-    mi::neuraylib::ITile* copy_tile( const mi::neuraylib::ITile* other) const;
+    mi::neuraylib::IColor_space* create_color_space( mi::Float32 gamma) const;
+
+    mi::Float32 project_to_gamma( const mi::neuraylib::IColor_space* color_space) const;
+
+    IMipmap* clone_mipmap( const IMipmap* other, bool only_first_level) const;
+
+    mi::neuraylib::ICanvas* clone_canvas( const mi::neuraylib::ICanvas* other) const;
+
+    mi::neuraylib::ITile* clone_tile( const mi::neuraylib::ITile* other) const;
+
+    mi::neuraylib::IColor_space* clone_color_space(
+        const mi::neuraylib::IColor_space* color_space) const;
+
+    mi::Sint32 compare_color_spaces(
+        const mi::neuraylib::IColor_space* lhs,
+        const mi::neuraylib::IColor_space* rhs,
+        mi::Float32 epsilon = 0.0f) const;
 
     mi::Sint32 copy_mipmap_data(
         const IMipmap* source, IMipmap* dest) const;
@@ -179,6 +188,32 @@ public:
         mi::neuraylib::ITile* tile, mi::Float32 old_gamma, mi::Float32 new_gamma) const;
 
     void adjust_gamma( mi::neuraylib::ICanvas* canvas, mi::Float32 new_gamma) const;
+
+    mi::Sint32 convert_color_space(
+        mi::neuraylib::ITile* tile,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const;
+
+    mi::Sint32 convert_color_space(
+        mi::neuraylib::ICanvas* canvas,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const;
+
+    mi::Sint32 convert_color_space(
+        mi::neuraylib::ICanvas* canvas,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const;
+
+    mi::Sint32 convert_color_space(
+        mi::Float32* data,
+        mi::Size count,
+        mi::Size channels,
+        mi::Size stride,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const;
 
     Pixel_type get_pixel_type_for_channel(
         Pixel_type pixel_type, const char* selector) const;
@@ -206,6 +241,13 @@ public:
         SERIAL::Serializer* serializer, const mi::neuraylib::ITile* tile) const;
 
     mi::neuraylib::ITile* deserialize_tile(
+        SERIAL::Deserializer* deserializer) const;
+
+    void serialize_color_space(
+        SERIAL::Serializer* serializer,
+        const mi::neuraylib::IColor_space* color_space) const;
+
+    mi::neuraylib::IColor_space* deserialize_color_space(
         SERIAL::Deserializer* deserializer) const;
 
     bool export_canvas(
@@ -243,16 +285,27 @@ private:
     /// errors.
     bool do_force_default_gamma( const mi::IMap* export_options) const;
 
-    /// Adjusts the gamma value of a canvas depending on export options.
+    /// Returns the value of the \c "force_default_color_space" export option, or \c false in case
+    /// of errors.
+    bool do_force_default_color_space( const mi::IMap* export_options) const;
+
+    /// Converts a canvas to the color space required by the export options.
     ///
-    /// If requested in \p export_options, and the gamma value of the canvas is sufficiently
-    /// different from \p export_default_gamma, then #adjust_gamma() is called on a copy of
-    /// \p canvas with \p export_default_gamma as new gamma value, and the modified copy is
-    /// returned. Otherwise, no copy is created, but \p canvas itself is returned.
-    const mi::neuraylib::ICanvas* enforce_default_gamma(
+    /// If \c "force_default_color_space" is set to \c true in \p export_options, and the color
+    /// space of the canvas differs from \p export_default_color_space, then #convert_color_space()
+    /// is called on a copy of \p canvas with \p export_default_color_space as new color space, and
+    /// the modified copy is returned.
+    ///
+    /// If \c "force_default_gamma" is set to \c true in \p export_options, and the gamma-projected
+    /// color space of the canvas differs from the gamma projection of
+    /// \p export_default_color_space, then #adjust_gamma() is called on a copy of \p canvas with
+    /// \p export_default_color_space as new color space, and the modified copy is returned.
+    ///
+    /// Otherwise, no copy is created, but \p canvas itself is returned.
+    const mi::neuraylib::ICanvas* enforce_default_color_space(
         const mi::neuraylib::ICanvas* canvas,
         const mi::IMap* export_options,
-        mi::Float32 export_default_gamma) const;
+        const mi::neuraylib::IColor_space* export_default_color_space) const;
 
     /// Helper function to detect valid image plugin type names.
     ///

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -753,11 +729,19 @@ void Factory_serializer::dfs_value(IValue const *v, bool is_child_value)
     case IValue::VK_DOUBLE:
     case IValue::VK_STRING:
     case IValue::VK_INVALID_REF:
-    case IValue::VK_TEXTURE:
     case IValue::VK_LIGHT_PROFILE:
     case IValue::VK_BSDF_MEASUREMENT:
         // these values are atomic
         push_value(v);
+        break;
+
+    case IValue::VK_TEXTURE:
+        {
+            IValue_texture const *texture = cast<IValue_texture>(v);
+            MDL_ASSERT(texture->get_color_space() != NULL);
+            dfs_value(texture->get_color_space());
+            push_value(v);
+        }
         break;
 
     case IValue::VK_VECTOR:
@@ -1146,7 +1130,6 @@ struct IValue_less {
             case IValue::VK_RGB_COLOR:
             case IValue::VK_SPECTRUM:
             case IValue::VK_SPECTRAL_SAMPLE:
-            case IValue::VK_STRUCT:
                 {
                     IValue_compound const *c_v = cast<IValue_compound>(v);
                     IValue_compound const *c_w = cast<IValue_compound>(w);
@@ -1168,6 +1151,38 @@ struct IValue_less {
                                 }
                             }
                             MDL_ASSERT(!"different compound values with equal childs detected");
+                            return false;
+                        }
+                        IType_less type_less;
+                        return type_less(t_v, t_w);
+                    }
+                    return v_cnt < w_cnt;
+                }
+
+            case IValue::VK_STRUCT:
+                {
+                    IValue_struct const *s_v = cast<IValue_struct>(v);
+                    IValue_struct const *s_w = cast<IValue_struct>(w);
+
+                    int v_cnt = s_v->get_component_count();
+                    int w_cnt = s_w->get_component_count();
+
+                    if (v_cnt == w_cnt) {
+                        IType const *t_v = s_v->get_type();
+                        IType const *t_w = s_w->get_type();
+
+                        if (t_v == t_w) {
+                            for (int i = 0; i < v_cnt; ++i) {
+                                IValue const *v_child = s_v->get_value(i);
+                                IValue const *w_child = s_w->get_value(i);
+
+                                if (v_child != w_child) {
+                                    return operator()(v_child, w_child);
+                                }
+                            }
+                            // Origin identifiers are non-identifying metadata. Struct values with
+                            // equal types and fields are interned and therefore cannot differ here.
+                            MDL_ASSERT(!"different struct values with equal fields detected");
                             return false;
                         }
                         IType_less type_less;
@@ -1205,11 +1220,12 @@ struct IValue_less {
                     if (res != 0)
                         return res < 0;
 
-                    IValue_texture::gamma_mode g_v = r_v->get_gamma_mode();
-                    IValue_texture::gamma_mode g_w = r_w->get_gamma_mode();
-
-                    if (g_v != g_w)
-                        return g_v < g_w;
+                    IValue_struct const *cs_v = r_v->get_color_space();
+                    IValue_struct const *cs_w = r_w->get_color_space();
+                    MDL_ASSERT(cs_v != NULL && cs_w != NULL);
+                    if (cs_v != cs_w) {
+                        return operator()(cs_v, cs_w);
+                    }
 
                     int tag_v = r_v->get_tag_value();
                     int tag_w = r_w->get_tag_value();
@@ -1498,7 +1514,9 @@ void Factory_serializer::write_value(IValue const *v)
             write_cstring(vv);
             write_db_tag(rv->get_tag_value());
             write_unsigned(rv->get_tag_version());
-            write_int(rv->get_gamma_mode());
+            IValue_struct const *color_space = rv->get_color_space();
+            MDL_ASSERT(color_space != NULL);
+            write_encoded_tag(get_value_tag(color_space));
             char const *vs = rv->get_selector();
             write_cstring(vs);
             write_int(rv->get_bsdf_data_kind());
@@ -1528,7 +1546,6 @@ void Factory_serializer::write_value(IValue const *v)
     case IValue::VK_ARRAY:
     case IValue::VK_RGB_COLOR:
     case IValue::VK_SPECTRUM:
-    case IValue::VK_STRUCT:
         DOUT(("value COMPOUND\n"));
         INC_SCOPE();
         {
@@ -1550,6 +1567,36 @@ void Factory_serializer::write_value(IValue const *v)
 
                 DOUT(("#subvalue %u\n", unsigned(e_tag)));
             }
+        }
+        DEC_SCOPE();
+        break;
+
+    case IValue::VK_STRUCT:
+        DOUT(("value STRUCT\n"));
+        INC_SCOPE();
+        {
+            IValue_struct const *s = cast<IValue_struct>(v);
+
+            write_value_header(this, s);
+
+            int n = s->get_component_count();
+            write_unsigned(n);
+
+            DOUT(("#sub-values %d\n", n));
+
+            for (int i = 0; i < n; ++i) {
+                IValue const *e = s->get_value(i);
+
+                Tag_t e_tag = get_value_tag(e);
+                write_encoded_tag(e_tag);
+
+                DOUT(("#subvalue %u\n", unsigned(e_tag)));
+            }
+
+            // Preserve the non-identifying origin metadata.
+            char const *origin = s->get_origin_identifier();
+            write_cstring(origin);
+            DOUT(("origin '%s'\n", origin != NULL ? origin : "<NULL>"));
         }
         DEC_SCOPE();
         break;
@@ -3586,13 +3633,21 @@ IValue const *Factory_deserializer::read_value(Value_factory &vf)
             string vv(read_cstring(), get_allocator());
             unsigned    vv_tag = read_db_tag();
             unsigned    vv_ver = read_unsigned();
-            IValue_texture::gamma_mode gamma = IValue_texture::gamma_mode(read_int());
+            Tag_t color_space_tag = read_encoded_tag();
+            IValue_struct const *color_space = color_space_tag != 0
+                ? cast<IValue_struct>(get_value(color_space_tag))
+                : NULL;
             string vs(read_cstring(), get_allocator());
             IValue_texture::Bsdf_data_kind bsdf_data_kind =
                 IValue_texture::Bsdf_data_kind(read_int());
-            IValue const *v = rt->get_shape() == IType_texture::TS_BSDF_DATA ?
-                vf.create_bsdf_data_texture(bsdf_data_kind, vv_tag, vv_ver) :
-                vf.create_texture(rt, vv.c_str(), gamma, vs.c_str(), vv_tag, vv_ver);
+            MDL_ASSERT(color_space != NULL);
+            // The BSDF data texture factory assigns its cached linear Rec. 709 color space.
+            IValue const *v = rt->get_shape() == IType_texture::TS_BSDF_DATA
+                ? vf.create_bsdf_data_texture(
+                    bsdf_data_kind,
+                    vv_tag,
+                    vv_ver)
+                : vf.create_texture(rt, vv.c_str(), color_space, vs.c_str(), vv_tag, vv_ver);
 
             register_value(value_tag, v);
             DEC_SCOPE();
@@ -3648,7 +3703,6 @@ IValue const *Factory_deserializer::read_value(Value_factory &vf)
     case IValue::VK_ARRAY:
     case IValue::VK_RGB_COLOR:
     case IValue::VK_SPECTRUM:
-    case IValue::VK_STRUCT:
         {
             DOUT(("value COMPOUND\n"));
             INC_SCOPE();
@@ -3674,6 +3728,41 @@ IValue const *Factory_deserializer::read_value(Value_factory &vf)
             }
 
             IValue const *v = vf.create_compound(rt, values.data(), n);
+            register_value(value_tag, v);
+            DEC_SCOPE();
+            return v;
+        }
+
+    case IValue::VK_STRUCT:
+        {
+            DOUT(("value STRUCT\n"));
+            INC_SCOPE();
+            Tag_t value_tag = read_encoded_tag();
+            DOUT(("value tag %u\n", unsigned(value_tag)));
+
+            Tag_t type_tag = read_encoded_tag();
+            DOUT(("type tag %u\n", unsigned(type_tag)));
+
+            IType_struct const *rt = cast<IType_struct>(get_type(type_tag));
+
+            int n = read_unsigned();
+
+            DOUT(("#sub-values %d\n", n));
+
+            VLA<IValue const *> values(m_alloc, n);
+            for (int i = 0; i < n; ++i) {
+                Tag_t e_tag = read_encoded_tag();
+
+                DOUT(("#subvalue %u\n", unsigned(e_tag)));
+
+                values[i] = get_value(e_tag);
+            }
+
+            // Restore the non-identifying origin metadata.
+            char const *origin = read_cstring();
+            DOUT(("origin '%s'\n", origin != NULL ? origin : "<NULL>"));
+
+            IValue const *v = vf.create_struct(rt, values.data(), n, origin);
             register_value(value_tag, v);
             DEC_SCOPE();
             return v;

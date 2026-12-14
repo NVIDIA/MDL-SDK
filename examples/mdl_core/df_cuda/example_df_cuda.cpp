@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_core/df_cuda/example_df_cuda.cpp
@@ -1486,7 +1462,7 @@ Df_cuda_material create_cuda_material(
     return mat;
 }
 
-static void usage(const char *name)
+static void usage(const char *name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << name << " [options] [<material_name1> ...]\n"
@@ -1505,14 +1481,14 @@ static void usage(const char *name)
         << "-t <type>                   0: eval, 1: sample, 2: mis, 3: mis + pdf, 4: no env\n"
         << "                            (default: 2)\n"
         << "-e <exposure>               exposure for interactive display (default: 0.0)\n"
-        << "-f <fov>                    the camera field of view in degree (default: 96.0)\n"
+        << "-f <fov>                    camera field of view in degrees (default: 96.0)\n"
         << "--camera <x> <y> <z>        set the camera position (default 0 0 3).\n"
         << "                            The camera will always look towards (0, 0, 0).\n"
         << "-l <x> <y> <z> <r> <g> <b>  add an isotropic point light with given coordinates and "
            "intensity (flux)\n"
         << "-p|--mdl_path <path>        MDL search path, can occur multiple times.\n"
         << "--max_path_length <num>     maximum path length, default 4 (up to one total internal\n"
-        << "                            reflection), clamped to 2..100\n"
+        << "                            reflection), range: 2..100\n"
         << "--noaa                      disable pixel oversampling\n"
         << "-d                          enable use of derivatives\n"
         << "--spectral                  enable spectral rendering mode\n"
@@ -1525,7 +1501,7 @@ static void usage(const char *name)
         << "\n"
         << "Note: material names can end with an '*' as a wildcard\n";
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 int MAIN_UTF8(int argc, char* argv[])
@@ -1539,50 +1515,53 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const char *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "--no_window") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "--no_window") == 0) {
                 options.opengl = false;
             } else if (strcmp(opt, "--nocc") == 0) {
                 options.use_class_compilation = false;
             } else if (strcmp(opt, "--gui_scale") == 0 && i < argc - 1) {
-                options.gui_scale = static_cast<float>(atof(argv[++i]));
+                options.gui_scale = parse_number<float>(argv[++i], "--gui_scale", (std::numeric_limits<float>::min)());
             } else if (strcmp(opt, "--res") == 0 && i < argc - 2) {
-                options.res_x = std::max(atoi(argv[++i]), 1);
-                options.res_y = std::max(atoi(argv[++i]), 1);
+                options.res_x = parse_number<int>(argv[++i], "--res", 1);
+                options.res_y = parse_number<int>(argv[++i], "--res", 1);
                 use_default_window_size = false;
             } else if (strcmp(opt, "--hdr") == 0 && i < argc - 1) {
                 options.hdrfile = argv[++i];
             } else if (strcmp(opt, "-o") == 0 && i < argc - 1) {
                 options.outputfile = argv[++i];
             } else if (strcmp(opt, "--spp") == 0 && i < argc - 1) {
-                options.iterations = std::max(atoi(argv[++i]), 1);
+                options.iterations = parse_number<int>(argv[++i], "--spp", 1);
             } else if (strcmp(opt, "--spi") == 0 && i < argc - 1) {
-                options.samples_per_iteration = std::max(atoi(argv[++i]), 1);
+                options.samples_per_iteration = parse_number<int>(argv[++i], "--spi", 1);
             } else if (strcmp(opt, "-t") == 0 && i < argc - 1) {
-                const int type = atoi(argv[++i]);
+                int type = parse_number<int>(argv[++i], "-t", 0, MDL_TEST_COUNT - 1);
                 if (type < 0 || type >= MDL_TEST_COUNT) {
                     std::cout << "Invalid type for \"-t\" option!" << std::endl;
                     usage(argv[0]);
                 }
                 options.mdl_test_type = type;
             } else if (strcmp(opt, "-e") == 0 && i < argc - 1) {
-                options.exposure = static_cast<float>(atof(argv[++i]));
+                options.exposure = parse_number<float>(argv[++i], "-e");
             } else if (strcmp(opt, "-f") == 0 && i < argc - 1) {
-                options.fov = static_cast<float>(atof(argv[++i]));
+                options.fov = parse_number<float>(
+                    argv[++i], "-f", (std::numeric_limits<float>::min)(), std::nextafter(180.0f, 0.0f));
             } else if (strcmp(opt, "--camera") == 0 && i < argc - 3) {
-                options.cam_pos.x = static_cast<float>(atof(argv[++i]));
-                options.cam_pos.y = static_cast<float>(atof(argv[++i]));
-                options.cam_pos.z = static_cast<float>(atof(argv[++i]));
+                options.cam_pos.x = parse_number<float>(argv[++i], "--camera");
+                options.cam_pos.y = parse_number<float>(argv[++i], "--camera");
+                options.cam_pos.z = parse_number<float>(argv[++i], "--camera");
             } else if (strcmp(opt, "-l") == 0 && i < argc - 6) {
-                options.light_pos.x = static_cast<float>(atof(argv[++i]));
-                options.light_pos.y = static_cast<float>(atof(argv[++i]));
-                options.light_pos.z = static_cast<float>(atof(argv[++i]));
-                options.light_intensity.x = static_cast<float>(atof(argv[++i]));
-                options.light_intensity.y = static_cast<float>(atof(argv[++i]));
-                options.light_intensity.z = static_cast<float>(atof(argv[++i]));
+                options.light_pos.x = parse_number<float>(argv[++i], "-l");
+                options.light_pos.y = parse_number<float>(argv[++i], "-l");
+                options.light_pos.z = parse_number<float>(argv[++i], "-l");
+                options.light_intensity.x = parse_number<float>(argv[++i], "-l", 0.0f);
+                options.light_intensity.y = parse_number<float>(argv[++i], "-l", 0.0f);
+                options.light_intensity.z = parse_number<float>(argv[++i], "-l", 0.0f);
             } else if ((strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) && i < argc - 1) {
                 options.mdl_paths.push_back(argv[++i]);
             } else if (strcmp(opt, "--max_path_length") == 0 && i < argc - 1) {
-                options.max_path_length = std::min(std::max(atoi(argv[++i]), 2), 100);
+                options.max_path_length = parse_number<int>(argv[++i], "--max_path_length", 2, 100);
             } else if (strcmp(opt, "--noaa") == 0) {
                 options.no_aa = true;
             } else if (strcmp(opt, "-d") == 0) {
@@ -1590,12 +1569,11 @@ int MAIN_UTF8(int argc, char* argv[])
             } else if (strcmp(opt, "--spectral") == 0) {
                 options.enable_spectral = true;
             } else if (strcmp(opt, "--spectral_min_wavelength") == 0 && i < argc - 1) {
-                options.spectral_min_wavelength = static_cast<float>(atof(argv[++i]));
+                options.spectral_min_wavelength = parse_number<float>(argv[++i], "--spectral_min_wavelength", 380.0f, 780.0f);
             } else if (strcmp(opt, "--spectral_max_wavelength") == 0 && i < argc - 1) {
-                options.spectral_max_wavelength = static_cast<float>(atof(argv[++i]));
+                options.spectral_max_wavelength = parse_number<float>(argv[++i], "--spectral_max_wavelength", 380.0f, 780.0f);
             } else {
-                if (strcmp(opt, "-h") != 0 && strcmp(opt, "--help") != 0)
-                    std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
+                std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
                 usage(argv[0]);
             }
         }

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/df_vulkan/example_df_vulkan.cpp
@@ -31,6 +7,7 @@
 // Simple Vulkan renderer using compiled BSDFs with a material parameter editor GUI.
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "example_materialx_shared.h"
 #include "example_vulkan_shared.h"
 
@@ -45,6 +22,8 @@
 #ifdef MDL_ENABLE_MATERIALX
 #include <MaterialXGenMdl/MdlShaderGenerator.h>
 #endif // MDL_ENABLE_MATERIALX
+
+using mi::examples::io::parse_number;
 
 static const VkFormat g_accumulation_texture_format = VK_FORMAT_R32G32B32A32_SFLOAT;
 
@@ -69,11 +48,20 @@ static const uint32_t g_binding_mbsdf_part_data = 12;
 static const uint32_t g_binding_mbsdf_eval_data = 13;
 static const uint32_t g_binding_mbsdf_sample_data = 14;
 static const uint32_t g_binding_mbsdf_albedo_data = 15;
+static const uint32_t g_binding_lightprofile_data = 16;
+static const uint32_t g_binding_lightprofile_eval_data = 17;
+static const uint32_t g_binding_lightprofile_sample_data = 18;
 
 static const uint32_t g_set_ro_data_buffer = 0;
 static const uint32_t g_set_argument_block_buffer = 0;
 static const uint32_t g_set_material_textures = 0;
 static const uint32_t g_set_mbsdf_data = 0;
+static const uint32_t g_set_lightprofile_data = 0;
+
+// Maximum descriptor-array sizes used by the path-tracing descriptor layout.
+static const uint32_t g_max_num_textures = 100;
+static const uint32_t g_max_num_mbsdf_parts = 100;
+static const uint32_t g_max_num_lightprofiles = 100;
 
 // Command line options structure.
 struct Options
@@ -107,9 +95,13 @@ struct Options
     bool materialxtest_mode = false;
     bool use_class_compilation = true;
     bool enable_auxiliary_output = true;
+    bool enable_derivatives = false;
     uint32_t tex_results_cache_size = 16;
     bool enable_ro_segment = false;
-    bool disable_ssbo = false;
+    // Max size of constants baked into generated GLSL. Larger constants go into the
+    // SSBO (default) or the read-only data segment. Vulkan always uses an SSBO for
+    // oversized constants; capping this keeps shaders from embedding huge tables.
+    static constexpr uint32_t MAX_CONST_DATA_LIMIT = 32768;
     uint32_t max_const_data = 1024;
     std::string material_name = "::nvidia::sdk_examples::tutorials::example_df";
     bool enable_validation_layers = false;
@@ -528,6 +520,251 @@ Mbsdf create_material_mbsdf(
     return mbsdf;
 }
 
+// Host-side mirror of the GLSL LightprofileData struct from mdl_runtime.glsl. Layout matches
+// std430: 48 bytes per entry, alignment 8 (driven by the uvec2 / vec2 members). Keep this in
+// sync with the GLSL definition.
+struct Lightprofile_data
+{
+    uint32_t angular_resolution_theta;
+    uint32_t angular_resolution_phi;
+    float    inv_angular_resolution_theta;
+    float    inv_angular_resolution_phi;
+    float    theta_phi_start_x;
+    float    theta_phi_start_y;
+    float    theta_phi_delta_x;
+    float    theta_phi_delta_y;
+    float    theta_phi_inv_delta_x;
+    float    theta_phi_inv_delta_y;
+    float    candela_multiplier;
+    float    total_power;
+};
+static_assert(sizeof(Lightprofile_data) == 48,
+    "Lightprofile_data must match the std430 layout in mdl_runtime.glsl");
+
+// All Vulkan resources backing one MDL light_profile (IES).
+struct Lightprofile
+{
+    Vulkan_texture eval_data = {};           // 2D R32F sampled image
+    Vulkan_buffer  sample_data_buffer = {};  // SSBO holding the CDFs
+    Lightprofile_data data = {};
+    bool has_data = false;
+
+    void destroy(VkDevice device)
+    {
+        eval_data.destroy(device);
+        sample_data_buffer.destroy(device);
+    }
+};
+
+// Loads the light_profile identified by lightprofile_index from the target code, computes the
+// CDFs used for importance sampling, and uploads the eval texture plus CDF SSBO to Vulkan.
+// Mirrors Material_gpu_context::prepare_lightprofile() / DXR Light_profile::create().
+Lightprofile create_material_lightprofile(
+    VkDevice device,
+    VkPhysicalDevice physical_device,
+    VkQueue queue,
+    VkCommandPool command_pool,
+    mi::neuraylib::ITransaction* transaction,
+    const mi::neuraylib::ITarget_code* target_code,
+    mi::Size lightprofile_index)
+{
+    Lightprofile lightprofile;
+
+    mi::base::Handle<const mi::neuraylib::ILightprofile> lprof(
+        transaction->access<mi::neuraylib::ILightprofile>(
+            target_code->get_light_profile(lightprofile_index)));
+    if (!lprof)
+    {
+        std::cerr << "Failed to access light_profile resource at index "
+                  << lightprofile_index << "; rendering it as the invalid light profile.\n";
+        return lightprofile;
+    }
+
+    const uint32_t res_x = lprof->get_resolution_theta();
+    const uint32_t res_y = lprof->get_resolution_phi();
+    if (res_x < 2 || res_y < 2)
+    {
+        std::cerr << "Invalid angular resolution for light_profile index "
+                  << lightprofile_index << "\n";
+        return lightprofile;
+    }
+
+    const float start_x = lprof->get_theta(0);
+    const float start_y = lprof->get_phi(0);
+    const float delta_x = lprof->get_theta(1) - start_x;
+    const float delta_y = lprof->get_phi(1) - start_y;
+    const float candela_multiplier = float(lprof->get_candela_multiplier());
+
+    // phi-mayor: [res.x x res.y]
+    const float* data = lprof->get_data();
+    if (!data)
+    {
+        std::cerr << "Failed to read data for light_profile index "
+                  << lightprofile_index << "\n";
+        return lightprofile;
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // compute total power
+    // compute inverse CDF data for sampling
+    // sampling will work on cells rather than grid nodes (used for evaluation)
+
+    // first (res.x-1) for the cdf for sampling theta
+    // rest (rex.x-1) * (res.y-1) for the individual cdfs for sampling phi (after theta)
+    const size_t cdf_data_size = size_t(res_x - 1) + size_t(res_x - 1) * size_t(res_y - 1);
+    std::vector<float> cdf_data(cdf_data_size);
+
+    float sum_theta = 0.0f;
+    float cos_theta0 = std::cos(start_x);
+    for (uint32_t t = 0; t < res_x - 1; ++t)
+    {
+        const float cos_theta1 = std::cos(start_x + float(t + 1) * delta_x);
+
+        // area of the patch (grid cell)
+        // \mu = int_{theta0}^{theta1} sin{theta} \delta theta
+        const float mu = cos_theta0 - cos_theta1;
+        cos_theta0 = cos_theta1;
+
+        // build CDF for phi
+        float* cdf_data_phi = cdf_data.data() + (res_x - 1) + t * (res_y - 1);
+        float sum_phi = 0.0f;
+        for (uint32_t p = 0; p < res_y - 1; ++p)
+        {
+            // the probability to select a patch corresponds to the value times area
+            // the value of a cell is the average of the corners
+            // omit the *1/4 as we normalize in the end
+            const float value = data[p * res_x + t]
+                              + data[p * res_x + t + 1]
+                              + data[(p + 1) * res_x + t]
+                              + data[(p + 1) * res_x + t + 1];
+
+            sum_phi += value * mu;
+            cdf_data_phi[p] = sum_phi;
+        }
+
+        // normalize CDF for phi
+        for (uint32_t p = 0; p < res_y - 2; ++p)
+            cdf_data_phi[p] = sum_phi ? (cdf_data_phi[p] / sum_phi) : 0.0f;
+
+        cdf_data_phi[res_y - 2] = 1.0f;
+
+        // build CDF for theta
+        sum_theta += sum_phi;
+        cdf_data[t] = sum_theta;
+    }
+
+    const float total_power = sum_theta * 0.25f * delta_y * candela_multiplier;
+
+    // normalize CDF for theta
+    for (uint32_t t = 0; t < res_x - 2; ++t)
+        cdf_data[t] = sum_theta ? (cdf_data[t] / sum_theta) : cdf_data[t];
+
+    cdf_data[res_x - 2] = 1.0f;
+
+    lightprofile.sample_data_buffer = create_storage_buffer(
+        device, physical_device, queue, command_pool,
+        cdf_data.data(), cdf_data_size * sizeof(float));
+
+    // --------------------------------------------------------------------------------------------
+    // prepare evaluation data
+    //  - use a 2d texture that allows bilinear interpolation
+    {
+        VkImageCreateInfo image_create_info = {};
+        image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image_create_info.imageType = VK_IMAGE_TYPE_2D;
+        image_create_info.format = VK_FORMAT_R32_SFLOAT;
+        image_create_info.extent = { res_x, res_y, 1 };
+        image_create_info.mipLevels = 1;
+        image_create_info.arrayLayers = 1;
+        image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+        image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image_create_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+        VK_CHECK(vkCreateImage(
+            device, &image_create_info, nullptr, &lightprofile.eval_data.image));
+
+        lightprofile.eval_data.device_memory = mi::examples::vk::allocate_and_bind_image_memory(
+            device, physical_device, lightprofile.eval_data.image,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
+
+    {
+        const size_t staging_size = size_t(res_x) * size_t(res_y) * sizeof(float);
+        mi::examples::vk::Staging_buffer staging_buffer(
+            device, physical_device, staging_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+
+        void* mapped = staging_buffer.map_memory();
+        std::memcpy(mapped, data, staging_size);
+        staging_buffer.unmap_memory();
+
+        mi::examples::vk::Temporary_command_buffer command_buffer(device, command_pool);
+        command_buffer.begin();
+
+        mi::examples::vk::transitionImageLayout(command_buffer.get(),
+            /*image=*/           lightprofile.eval_data.image,
+            /*src_access_mask=*/ 0,
+            /*dst_access_mask=*/ VK_ACCESS_TRANSFER_WRITE_BIT,
+            /*old_layout=*/      VK_IMAGE_LAYOUT_UNDEFINED,
+            /*new_layout=*/      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            /*src_stage_mask=*/  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            /*dst_stage_mask=*/  VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        VkBufferImageCopy copy_region = {};
+        copy_region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        copy_region.imageSubresource.layerCount = 1;
+        copy_region.imageExtent = { res_x, res_y, 1 };
+
+        vkCmdCopyBufferToImage(command_buffer.get(), staging_buffer.get(),
+            lightprofile.eval_data.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
+
+        mi::examples::vk::transitionImageLayout(command_buffer.get(),
+            /*image=*/           lightprofile.eval_data.image,
+            /*src_access_mask=*/ VK_ACCESS_TRANSFER_WRITE_BIT,
+            /*dst_access_mask=*/ VK_ACCESS_SHADER_READ_BIT,
+            /*old_layout=*/      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            /*new_layout=*/      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            /*src_stage_mask=*/  VK_PIPELINE_STAGE_TRANSFER_BIT,
+            /*dst_stage_mask=*/  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        command_buffer.end_and_submit(queue);
+    }
+
+    {
+        VkImageViewCreateInfo image_view_create_info = {};
+        image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        image_view_create_info.image = lightprofile.eval_data.image;
+        image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        image_view_create_info.format = VK_FORMAT_R32_SFLOAT;
+        image_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        image_view_create_info.subresourceRange.baseMipLevel = 0;
+        image_view_create_info.subresourceRange.levelCount = 1;
+        image_view_create_info.subresourceRange.baseArrayLayer = 0;
+        image_view_create_info.subresourceRange.layerCount = 1;
+
+        VK_CHECK(vkCreateImageView(
+            device, &image_view_create_info, nullptr, &lightprofile.eval_data.image_view));
+    }
+
+    Lightprofile_data& lp = lightprofile.data;
+    lp.angular_resolution_theta = res_x;
+    lp.angular_resolution_phi = res_y;
+    lp.inv_angular_resolution_theta = 1.0f / float(res_x);
+    lp.inv_angular_resolution_phi = 1.0f / float(res_y);
+    lp.theta_phi_start_x = start_x;
+    lp.theta_phi_start_y = start_y;
+    lp.theta_phi_delta_x = delta_x;
+    lp.theta_phi_delta_y = delta_y;
+    lp.theta_phi_inv_delta_x = delta_x ? (1.0f / delta_x) : 0.0f;
+    lp.theta_phi_inv_delta_y = delta_y ? (1.0f / delta_y) : 0.0f;
+    lp.candela_multiplier = candela_multiplier;
+    lp.total_power = total_power;
+    lightprofile.has_data = true;
+
+    return lightprofile;
+}
+
 // Creates the image and image view for the given texture index.
 Vulkan_texture create_material_texture(
     VkDevice device,
@@ -537,7 +774,8 @@ Vulkan_texture create_material_texture(
     mi::neuraylib::ITransaction* transaction,
     mi::neuraylib::IImage_api* image_api,
     const mi::neuraylib::ITarget_code* target_code,
-    mi::Size texture_index)
+    mi::Size texture_index,
+    bool enable_derivatives)
 {
     // Get access to the texture data by the texture database name from the target code.
     mi::base::Handle<const mi::neuraylib::ITexture> texture(
@@ -548,7 +786,6 @@ Vulkan_texture create_material_texture(
     mi::Uint32 tex_width = canvas->get_resolution_x();
     mi::Uint32 tex_height = canvas->get_resolution_y();
     mi::Uint32 tex_layers = canvas->get_layers_size();
-    char const* image_type = image->get_type(0, 0);
 
     if (image->is_uvtile() || image->is_animated())
     {
@@ -556,23 +793,14 @@ Vulkan_texture create_material_texture(
         terminate();
     }
 
-    // For simplicity, the texture access functions are only implemented for float4 and gamma
-    // is pre-applied here (all images are converted to linear space).
-
-    // Convert to linear color space if necessary
-    if (texture->get_effective_gamma(0, 0) != 1.0f)
+    // For simplicity, the texture access functions are only implemented for float4, so the
+    // texture data is converted into the operating color space and to "Color" here.
+    const char* texture_name = target_code->get_texture(texture_index);
+    if (mi::examples::color_space::convert_to_operating_color_space(
+            image_api, texture.get(), /*frame_id*/ 0, /*uvtile_id*/ 0, "Color",
+            canvas, texture_name) != 0)
     {
-        // Copy/convert to float4 canvas and adjust gamma from "effective gamma" to 1.
-        mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-            image_api->convert(canvas.get(), "Color"));
-        gamma_canvas->set_gamma(texture->get_effective_gamma(0, 0));
-        image_api->adjust_gamma(gamma_canvas.get(), 1.0f);
-        canvas = gamma_canvas;
-    }
-    else if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0)
-    {
-        // Convert to expected format
-        canvas = image_api->convert(canvas.get(), "Color");
+        terminate();
     }
 
     // Create the Vulkan image
@@ -588,6 +816,26 @@ Vulkan_texture create_material_texture(
     mi::neuraylib::ITarget_code::Texture_shape texture_shape
         = target_code->get_texture_shape(texture_index);
 
+    std::vector<mi::base::Handle<const mi::neuraylib::ICanvas>> mip_canvases;
+    mip_canvases.push_back(canvas);
+    if (enable_derivatives
+        && texture_shape == mi::neuraylib::ITarget_code::Texture_shape_2d
+        && tex_width > 1 && tex_height > 1)
+    {
+        // Generate mip levels in the operating color space.
+        // The SDK stops the chain once either dimension reaches one pixel.
+        mi::base::Handle<mi::IArray> mipmaps(image_api->create_mipmap(canvas.get(), 1.0f));
+        check_success(mipmaps);
+        for (mi::Size level = 0; level < mipmaps->get_length(); ++level)
+        {
+            mi::base::Handle<mi::IPointer> ptr(mipmaps->get_element<mi::IPointer>(level));
+            mi::base::Handle<const mi::neuraylib::ICanvas> level_canvas(
+                ptr->get_pointer<mi::neuraylib::ICanvas>());
+            check_success(level_canvas);
+            mip_canvases.push_back(level_canvas);
+        }
+    }
+
     if (texture_shape == mi::neuraylib::ITarget_code::Texture_shape_2d)
     {
         image_create_info.imageType = VK_IMAGE_TYPE_2D;
@@ -595,7 +843,7 @@ Vulkan_texture create_material_texture(
         image_create_info.extent.height = tex_height;
         image_create_info.extent.depth = 1;
         image_create_info.arrayLayers = 1;
-        image_create_info.mipLevels = 1;
+        image_create_info.mipLevels = static_cast<uint32_t>(mip_canvases.size());
     }
     else if (texture_shape == mi::neuraylib::ITarget_code::Texture_shape_3d
         || texture_shape == mi::neuraylib::ITarget_code::Texture_shape_bsdf_data)
@@ -623,22 +871,42 @@ Vulkan_texture create_material_texture(
         device, physical_device, material_texture.image, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
     {
-        size_t layer_size = tex_width * tex_height * sizeof(float) * 4; // RGBA32F
-        size_t staging_buffer_size = layer_size * tex_layers;
+        size_t staging_buffer_size = 0;
+        std::vector<VkBufferImageCopy> copy_regions;
+        for (uint32_t level = 0; level < mip_canvases.size(); ++level)
+        {
+            const auto& level_canvas = mip_canvases[level];
+            VkBufferImageCopy region = {};
+            region.bufferOffset = staging_buffer_size;
+            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.mipLevel = level;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent = { level_canvas->get_resolution_x(),
+                level_canvas->get_resolution_y(), level_canvas->get_layers_size() };
+            copy_regions.push_back(region);
+            staging_buffer_size += size_t(region.imageExtent.width) * region.imageExtent.height
+                * region.imageExtent.depth * sizeof(float) * 4; // RGBA32F
+        }
+
         mi::examples::vk::Staging_buffer staging_buffer(device, physical_device,
             staging_buffer_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
-        // Memcpy the read-only data into the staging buffer
+        // Pack all mip levels and layers into one staging buffer.
         uint8_t* mapped_data = static_cast<uint8_t*>(staging_buffer.map_memory());
-        for (mi::Uint32 layer = 0; layer < tex_layers; layer++)
+        for (const auto& level_canvas : mip_canvases)
         {
-            mi::base::Handle<const mi::neuraylib::ITile> tile(canvas->get_tile(layer));
-            std::memcpy(mapped_data, tile->get_data(), layer_size);
-            mapped_data += layer_size;
+            const size_t layer_size = size_t(level_canvas->get_resolution_x())
+                * level_canvas->get_resolution_y() * sizeof(float) * 4;
+            for (mi::Uint32 layer = 0; layer < level_canvas->get_layers_size(); ++layer)
+            {
+                mi::base::Handle<const mi::neuraylib::ITile> tile(level_canvas->get_tile(layer));
+                std::memcpy(mapped_data, tile->get_data(), layer_size);
+                mapped_data += layer_size;
+            }
         }
         staging_buffer.unmap_memory();
 
-        // Upload the read-only data from the staging buffer into the storage buffer
+        // Upload the mip chain and make every level visible to the path tracer.
         mi::examples::vk::Temporary_command_buffer command_buffer(device, command_pool);
         command_buffer.begin();
 
@@ -649,22 +917,15 @@ Vulkan_texture create_material_texture(
             /*old_layout=*/      VK_IMAGE_LAYOUT_UNDEFINED,
             /*new_layout=*/      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             /*src_stage_mask=*/  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            /*dst_stage_mask=*/  VK_PIPELINE_STAGE_TRANSFER_BIT);
-
-        VkBufferImageCopy copy_region = {};
-        copy_region.bufferOffset = 0;
-        copy_region.bufferRowLength = 0;
-        copy_region.bufferImageHeight = 0;
-        copy_region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        copy_region.imageSubresource.mipLevel = 0;
-        copy_region.imageSubresource.baseArrayLayer = 0;
-        copy_region.imageSubresource.layerCount = 1;
-        copy_region.imageOffset = { 0, 0, 0 };
-        copy_region.imageExtent = { tex_width, tex_height, tex_layers };
+            /*dst_stage_mask=*/  VK_PIPELINE_STAGE_TRANSFER_BIT,
+            /*aspect_mask=*/     VK_IMAGE_ASPECT_COLOR_BIT,
+            /*base_mip_level=*/  0,
+            /*mip_level_count=*/ image_create_info.mipLevels);
 
         vkCmdCopyBufferToImage(command_buffer.get(), staging_buffer.get(),
             material_texture.image,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            static_cast<uint32_t>(copy_regions.size()), copy_regions.data());
 
         mi::examples::vk::transitionImageLayout(command_buffer.get(),
             /*image=*/           material_texture.image,
@@ -673,7 +934,10 @@ Vulkan_texture create_material_texture(
             /*old_layout=*/      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             /*new_layout=*/      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             /*src_stage_mask=*/  VK_PIPELINE_STAGE_TRANSFER_BIT,
-            /*dst_stage_mask=*/  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            /*dst_stage_mask=*/  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            /*aspect_mask=*/     VK_IMAGE_ASPECT_COLOR_BIT,
+            /*base_mip_level=*/  0,
+            /*mip_level_count=*/ image_create_info.mipLevels);
 
         command_buffer.end_and_submit(queue);
     }
@@ -687,7 +951,7 @@ Vulkan_texture create_material_texture(
     image_view_create_info.format = VK_FORMAT_R32G32B32A32_SFLOAT;
     image_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     image_view_create_info.subresourceRange.baseMipLevel = 0;
-    image_view_create_info.subresourceRange.levelCount = 1;
+    image_view_create_info.subresourceRange.levelCount = image_create_info.mipLevels;
     image_view_create_info.subresourceRange.baseArrayLayer = 0;
     image_view_create_info.subresourceRange.layerCount = 1;
 
@@ -845,6 +1109,7 @@ private:
     };
     Vulkan_texture m_accum_images[ACCUM_IMAGE_COUNT];
     VkSampler m_linear_sampler = nullptr;
+    VkSampler m_derivative_sampler = nullptr;
 
     VkRenderPass m_path_trace_render_pass = nullptr;
     VkPipelineLayout m_path_trace_pipeline_layout = nullptr;
@@ -878,6 +1143,12 @@ private:
     Vulkan_buffer m_mbsdf_part_data_buffer; // single SSBO holding 2 * m_mbsdfs.size() entries
     VkSampler m_mbsdf_sampler = nullptr;
 
+    // Light-profile resources (df::measured_edf / IES). Empty when the material does not
+    // reference any light_profile.
+    std::vector<Lightprofile> m_lightprofiles;
+    Vulkan_buffer m_lightprofile_data_buffer; // single SSBO holding m_lightprofiles.size() entries
+    VkSampler m_lightprofile_sampler = nullptr;
+
     Render_params m_render_params;
     bool m_restart_progressive = true; // Restart progressive rendering in the next frame
     bool m_material_changed = false; // If the argument buffer needs to be updated
@@ -899,6 +1170,23 @@ void Df_vulkan_app::init_resources()
     glslang::InitializeProcess();
 
     m_linear_sampler = mi::examples::vk::create_linear_sampler(m_device);
+
+    if (m_options.enable_derivatives)
+    {
+        VkSamplerCreateInfo sampler_info = {};
+        sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sampler_info.magFilter = VK_FILTER_LINEAR;
+        sampler_info.minFilter = VK_FILTER_LINEAR;
+        sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sampler_info.maxLod = VK_LOD_CLAMP_NONE;
+        // Use anisotropic filtering when supported; otherwise use trilinear filtering.
+        sampler_info.anisotropyEnable = m_max_sampler_anisotropy > 1.0f;
+        sampler_info.maxAnisotropy = std::min(16.0f, m_max_sampler_anisotropy);
+        VK_CHECK(vkCreateSampler(m_device, &sampler_info, nullptr, &m_derivative_sampler));
+    }
 
     // Create the render resources for the material
     //
@@ -959,7 +1247,8 @@ void Df_vulkan_app::init_resources()
         {
             Vulkan_texture texture = create_material_texture(
                 m_device, m_physical_device, m_graphics_queue, m_command_pool,
-                m_transaction.get(), m_image_api.get(), m_target_code.get(), i);
+                m_transaction.get(), m_image_api.get(), m_target_code.get(), i,
+                m_options.enable_derivatives);
 
             switch (m_target_code->get_texture_shape(i))
             {
@@ -1020,6 +1309,41 @@ void Df_vulkan_app::init_resources()
         sampler_create_info.unnormalizedCoordinates = VK_FALSE;
         VK_CHECK(vkCreateSampler(
             m_device, &sampler_create_info, nullptr, &m_mbsdf_sampler));
+    }
+
+    // Load light profiles (df::measured_edf / IES). Slot 0 is always the "invalid" profile so
+    // we start at 1, matching the texture / MBSDF convention and the GLSL runtime
+    // (lp_idx - 1 indexes into uLightprofileData / uLightprofile*[]).
+    if (m_target_code->get_light_profile_count() > 1)
+    {
+        m_lightprofiles.reserve(m_target_code->get_light_profile_count() - 1);
+        for (mi::Size i = 1; i < m_target_code->get_light_profile_count(); ++i)
+        {
+            m_lightprofiles.push_back(create_material_lightprofile(
+                m_device, m_physical_device, m_graphics_queue, m_command_pool,
+                m_transaction.get(), m_target_code.get(), i));
+        }
+
+        std::vector<Lightprofile_data> lp_data;
+        lp_data.reserve(m_lightprofiles.size());
+        for (const Lightprofile& lp : m_lightprofiles)
+            lp_data.push_back(lp.data);
+
+        m_lightprofile_data_buffer = create_storage_buffer(
+            m_device, m_physical_device, m_graphics_queue, m_command_pool,
+            lp_data.data(), lp_data.size() * sizeof(Lightprofile_data));
+
+        VkSamplerCreateInfo sampler_create_info = {};
+        sampler_create_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sampler_create_info.magFilter = VK_FILTER_LINEAR;
+        sampler_create_info.minFilter = VK_FILTER_LINEAR;
+        sampler_create_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sampler_create_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampler_create_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampler_create_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampler_create_info.unnormalizedCoordinates = VK_FALSE;
+        VK_CHECK(vkCreateSampler(
+            m_device, &sampler_create_info, nullptr, &m_lightprofile_sampler));
     }
 
     create_descriptor_set_layouts();
@@ -1125,6 +1449,11 @@ void Df_vulkan_app::cleanup_resources()
     m_mbsdf_part_data_buffer.destroy(m_device);
     if (m_mbsdf_sampler != VK_NULL_HANDLE)
         vkDestroySampler(m_device, m_mbsdf_sampler, nullptr);
+    for (Lightprofile& lightprofile : m_lightprofiles)
+        lightprofile.destroy(m_device);
+    m_lightprofile_data_buffer.destroy(m_device);
+    if (m_lightprofile_sampler != VK_NULL_HANDLE)
+        vkDestroySampler(m_device, m_lightprofile_sampler, nullptr);
     m_ro_data_buffer.destroy(m_device);
     m_argument_block_buffer.destroy(m_device);
     m_argument_block_staging_buffers.clear();
@@ -1145,6 +1474,7 @@ void Df_vulkan_app::cleanup_resources()
     vkDestroyPipeline(m_device, m_display_pipeline, nullptr);
     vkDestroyRenderPass(m_device, m_path_trace_render_pass, nullptr);
     vkDestroySampler(m_device, m_linear_sampler, nullptr);
+    vkDestroySampler(m_device, m_derivative_sampler, nullptr);
 
     for (Vulkan_texture& texture : m_accum_images)
         texture.destroy(m_device);
@@ -1714,6 +2044,8 @@ VkShaderModule Df_vulkan_app::create_path_trace_shader_module()
     defines.push_back("MAX_SSS_STEPS=" + std::to_string(m_options.max_sss_steps));
     if (m_options.enable_auxiliary_output)
         defines.push_back("ENABLE_AUXILIARY");
+    if (m_options.enable_derivatives)
+        defines.push_back("ENABLE_DERIVATIVES");
 
     defines.push_back("BINDING_RENDER_PARAMS=" + std::to_string(g_binding_render_params));
     defines.push_back("BINDING_ENV_MAP=" + std::to_string(g_binding_environment_map));
@@ -1729,6 +2061,7 @@ VkShaderModule Df_vulkan_app::create_path_trace_shader_module()
     defines.push_back("MDL_SET_MATERIAL_ARGUMENT_BLOCK=" + std::to_string(g_set_argument_block_buffer));
     defines.push_back("MDL_SET_MATERIAL_RO_DATA_SEGMENT=" + std::to_string(g_set_ro_data_buffer));
     defines.push_back("MDL_SET_MBSDF_DATA=" + std::to_string(g_set_mbsdf_data));
+    defines.push_back("MDL_SET_LIGHTPROFILE_DATA=" + std::to_string(g_set_lightprofile_data));
     defines.push_back("MDL_BINDING_MATERIAL_TEXTURES_2D=" + std::to_string(g_binding_material_textures_2d));
     defines.push_back("MDL_BINDING_MATERIAL_TEXTURES_3D=" + std::to_string(g_binding_material_textures_3d));
     defines.push_back("MDL_BINDING_MATERIAL_ARGUMENT_BLOCK=" + std::to_string(g_binding_argument_block_buffer));
@@ -1737,7 +2070,11 @@ VkShaderModule Df_vulkan_app::create_path_trace_shader_module()
     defines.push_back("MDL_BINDING_MBSDF_EVAL_DATA=" + std::to_string(g_binding_mbsdf_eval_data));
     defines.push_back("MDL_BINDING_MBSDF_SAMPLE_DATA=" + std::to_string(g_binding_mbsdf_sample_data));
     defines.push_back("MDL_BINDING_MBSDF_ALBEDO_DATA=" + std::to_string(g_binding_mbsdf_albedo_data));
+    defines.push_back("MDL_BINDING_LIGHTPROFILE_DATA=" + std::to_string(g_binding_lightprofile_data));
+    defines.push_back("MDL_BINDING_LIGHTPROFILE_EVAL_DATA=" + std::to_string(g_binding_lightprofile_eval_data));
+    defines.push_back("MDL_BINDING_LIGHTPROFILE_SAMPLE_DATA=" + std::to_string(g_binding_lightprofile_sample_data));
     defines.push_back("MDL_NUM_MBSDFS=" + std::to_string(m_mbsdfs.size()));
+    defines.push_back("MDL_NUM_LIGHTPROFILES=" + std::to_string(m_lightprofiles.size()));
 
     if (m_options.tex_results_cache_size > 0)
         defines.push_back("NUM_TEX_RESULTS=" + std::to_string(m_options.tex_results_cache_size));
@@ -1796,23 +2133,13 @@ void Df_vulkan_app::create_descriptor_set_layouts()
             return layout_binding;
         };
 
-        // We reserve enough space for the maximum amount of textures we expect (arbitrary number here)
-        // in combination with descriptor indexing. The partially bound flag is used because all textures
-        // in MDL share the same index range, but in GLSL we must use separate arrays. This leads to "holes"
-        // in the GLSL texture arrays since for each index only one of the texture arrays is populated.
-        // We can also leave the descriptor sets empty with the partially bound flag, in case no
-        // textures of the corresponding shapes is used.
-        // See Df_vulkan_app::create_descriptor_pool_and_sets() for how the descriptor sets are populated.
-        const uint32_t max_num_textures = 100;
-        const uint32_t max_num_mbsdf_parts = 100;
-
         std::vector<VkDescriptorSetLayoutBinding> bindings;
         bindings.push_back(make_binding(g_binding_render_params, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1));
         bindings.push_back(make_binding(g_binding_environment_map, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1));
         bindings.push_back(make_binding(g_binding_environment_sampling_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1));
         const size_t binding_textures_start_index = bindings.size();
-        bindings.push_back(make_binding(g_binding_material_textures_2d, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, max_num_textures));
-        bindings.push_back(make_binding(g_binding_material_textures_3d, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, max_num_textures));
+        bindings.push_back(make_binding(g_binding_material_textures_2d, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g_max_num_textures));
+        bindings.push_back(make_binding(g_binding_material_textures_3d, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g_max_num_textures));
         bindings.push_back(make_binding(g_binding_beauty_buffer, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1));
         if (m_options.enable_auxiliary_output)
         {
@@ -1826,9 +2153,14 @@ void Df_vulkan_app::create_descriptor_set_layouts()
 
         const size_t binding_mbsdf_start_index = bindings.size();
         bindings.push_back(make_binding(g_binding_mbsdf_part_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1));
-        bindings.push_back(make_binding(g_binding_mbsdf_eval_data, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, max_num_mbsdf_parts));
-        bindings.push_back(make_binding(g_binding_mbsdf_sample_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, max_num_mbsdf_parts));
-        bindings.push_back(make_binding(g_binding_mbsdf_albedo_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, max_num_mbsdf_parts));
+        bindings.push_back(make_binding(g_binding_mbsdf_eval_data, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g_max_num_mbsdf_parts));
+        bindings.push_back(make_binding(g_binding_mbsdf_sample_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, g_max_num_mbsdf_parts));
+        bindings.push_back(make_binding(g_binding_mbsdf_albedo_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, g_max_num_mbsdf_parts));
+
+        const size_t binding_lightprofile_start_index = bindings.size();
+        bindings.push_back(make_binding(g_binding_lightprofile_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1));
+        bindings.push_back(make_binding(g_binding_lightprofile_eval_data, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, g_max_num_lightprofiles));
+        bindings.push_back(make_binding(g_binding_lightprofile_sample_data, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, g_max_num_lightprofiles));
 
         VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info = {};
         descriptor_set_layout_create_info.sType
@@ -1836,6 +2168,12 @@ void Df_vulkan_app::create_descriptor_set_layouts()
         descriptor_set_layout_create_info.bindingCount = static_cast<uint32_t>(bindings.size());
         descriptor_set_layout_create_info.pBindings = bindings.data();
 
+        // Resource bindings can contain unused descriptors: MDL textures share one index
+        // range across separate GLSL arrays for 2D and 3D textures, and measured BSDF
+        // and light-profile arrays may be only partially populated. Their metadata buffers
+        // can also be omitted when the material uses no resources of that kind.
+        // PARTIALLY_BOUND allows descriptors that are not dynamically used by the shader
+        // to remain unpopulated. See create_descriptor_pool_and_sets() for population.
         std::vector<VkDescriptorBindingFlags> binding_flags(bindings.size(), 0);
         binding_flags[binding_textures_start_index]     = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_material_textures_2d
         binding_flags[binding_textures_start_index + 1] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_material_textures_3d
@@ -1843,6 +2181,9 @@ void Df_vulkan_app::create_descriptor_set_layouts()
         binding_flags[binding_mbsdf_start_index + 1]    = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_mbsdf_eval_data
         binding_flags[binding_mbsdf_start_index + 2]    = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_mbsdf_sample_data
         binding_flags[binding_mbsdf_start_index + 3]    = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_mbsdf_albedo_data
+        binding_flags[binding_lightprofile_start_index]     = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_lightprofile_data
+        binding_flags[binding_lightprofile_start_index + 1] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_lightprofile_eval_data
+        binding_flags[binding_lightprofile_start_index + 2] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT; // g_binding_lightprofile_sample_data
 
         VkDescriptorSetLayoutBindingFlagsCreateInfoEXT descriptor_set_layout_binding_flags = {};
         descriptor_set_layout_binding_flags.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO_EXT;
@@ -1855,8 +2196,8 @@ void Df_vulkan_app::create_descriptor_set_layouts()
     }
 
     {
-        VkDescriptorSetLayoutBinding layout_bindings[5];
-        for (uint32_t i = 0; i < 5; i++)
+        VkDescriptorSetLayoutBinding layout_bindings[ACCUM_IMAGE_COUNT];
+        for (uint32_t i = 0; i < ACCUM_IMAGE_COUNT; i++)
         {
             layout_bindings[i].binding = i;
             layout_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -1986,10 +2327,10 @@ void Df_vulkan_app::create_environment_map()
     const mi::Uint32 res_x = canvas->get_resolution_x();
     const mi::Uint32 res_y = canvas->get_resolution_y();
 
-    // Check, whether we need to convert the image
-    char const* image_type = image->get_type(0, 0);
-    if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0)
-        canvas = m_image_api->convert(canvas.get(), "Color");
+    // The environment map is a DB image rather than a DB texture, so the source
+    // color space is the one the image file reader tagged the canvas with.
+    check_success(mi::examples::color_space::convert_to_operating_color_space(
+        m_image_api.get(), "Color", canvas, m_options.hdr_file.c_str()) == 0);
 
     // Create the Vulkan texture
     VkImageCreateInfo image_create_info = {};
@@ -2157,13 +2498,30 @@ void Df_vulkan_app::create_environment_map()
 // the resources.
 void Df_vulkan_app::create_descriptor_pool_and_sets()
 {
-    // Reserve enough space. This is way too much, but sizing them perfectly
-    // would make the code less readable.
+    // Descriptor pools must contain all descriptors declared by every
+    // allocated set, including partially-bound array elements.
+    const uint32_t path_trace_combined_image_samplers =
+        1 +                           // environment map
+        2 * g_max_num_textures +       // 2D and 3D textures
+        g_max_num_mbsdf_parts +
+        g_max_num_lightprofiles;
+
+    const uint32_t path_trace_storage_buffers =
+        5 +                           // environment, RO, argument, MBSDF and LP data
+        2 * g_max_num_mbsdf_parts +    // MBSDF sampling and albedo data
+        g_max_num_lightprofiles;       // light-profile sampling data
+
+    const uint32_t path_trace_storage_images =
+        m_options.enable_auxiliary_output ? ACCUM_IMAGE_COUNT : 1;
+
     const VkDescriptorPoolSize pool_sizes[] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 100 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1000 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1000 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 100 }
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, m_image_count },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            m_image_count * path_trace_combined_image_samplers + 1 }, // one extra descriptor for the ImGui font texture
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            m_image_count * path_trace_storage_buffers },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            m_image_count * path_trace_storage_images + ACCUM_IMAGE_COUNT }
     };
 
     VkDescriptorPoolCreateInfo descriptor_pool_create_info = {};
@@ -2297,6 +2655,8 @@ void Df_vulkan_app::create_descriptor_pool_and_sets()
                 = m_target_code->get_texture_shape(tex);
             if (shape == mi::neuraylib::ITarget_code::Texture_shape_2d)
             {
+                if (m_options.enable_derivatives)
+                    descriptor_image_info.sampler = m_derivative_sampler;
                 descriptor_image_info.imageView = m_material_textures_2d[texture_2d_index++].image_view;
                 descriptor_image_infos.push_back(descriptor_image_info);
 
@@ -2438,6 +2798,72 @@ void Df_vulkan_app::create_descriptor_pool_and_sets()
                 }
             }
         }
+
+        // Light profile resources. Indexed by slot = lp_idx - 1 on the GLSL side.
+        // Profiles that failed to load leave has_data = false and are left unbound
+        // (partially-bound flag); the GLSL runtime checks lp_idx != 0 before sampling.
+        if (!m_lightprofiles.empty() && m_lightprofile_data_buffer.buffer)
+        {
+            VkDescriptorBufferInfo lp_data_buffer_info = {};
+            lp_data_buffer_info.buffer = m_lightprofile_data_buffer.buffer;
+            lp_data_buffer_info.range = VK_WHOLE_SIZE;
+            descriptor_buffer_infos.push_back(lp_data_buffer_info);
+
+            VkWriteDescriptorSet lp_data_write = {};
+            lp_data_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            lp_data_write.dstSet = m_path_trace_descriptor_sets[i];
+            lp_data_write.dstBinding = g_binding_lightprofile_data;
+            lp_data_write.descriptorCount = 1;
+            lp_data_write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            lp_data_write.pBufferInfo = &descriptor_buffer_infos.back();
+            descriptor_writes.push_back(lp_data_write);
+
+            for (size_t lp = 0; lp < m_lightprofiles.size(); ++lp)
+            {
+                const Lightprofile& lightprofile = m_lightprofiles[lp];
+                if (!lightprofile.has_data)
+                    continue;
+
+                const uint32_t slot = static_cast<uint32_t>(lp);
+
+                // Eval texture (2D sampled image)
+                {
+                    VkDescriptorImageInfo image_info = {};
+                    image_info.sampler = m_lightprofile_sampler;
+                    image_info.imageView = lightprofile.eval_data.image_view;
+                    image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    descriptor_image_infos.push_back(image_info);
+
+                    VkWriteDescriptorSet w = {};
+                    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstSet = m_path_trace_descriptor_sets[i];
+                    w.dstBinding = g_binding_lightprofile_eval_data;
+                    w.dstArrayElement = slot;
+                    w.descriptorCount = 1;
+                    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    w.pImageInfo = &descriptor_image_infos.back();
+                    descriptor_writes.push_back(w);
+                }
+
+                // CDF SSBO
+                {
+                    VkDescriptorBufferInfo bi = {};
+                    bi.buffer = lightprofile.sample_data_buffer.buffer;
+                    bi.range = VK_WHOLE_SIZE;
+                    descriptor_buffer_infos.push_back(bi);
+
+                    VkWriteDescriptorSet w = {};
+                    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstSet = m_path_trace_descriptor_sets[i];
+                    w.dstBinding = g_binding_lightprofile_sample_data;
+                    w.dstArrayElement = slot;
+                    w.descriptorCount = 1;
+                    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    w.pBufferInfo = &descriptor_buffer_infos.back();
+                    descriptor_writes.push_back(w);
+                }
+            }
+        }
     }
 
     vkUpdateDescriptorSets(
@@ -2534,11 +2960,13 @@ void Df_vulkan_app::write_accum_images_to_files()
             m_image_api->create_canvas("Color", m_image_width, m_image_height));
         mi::base::Handle<mi::neuraylib::ITile> tile(canvas->get_tile());
         std::memcpy(tile->get_data(), pixels.data(), pixels.size());
-        canvas = m_image_api->convert(canvas.get(), "Rgb_fp");
-        mi::base::Handle option_force_default_gamma(m_factory->create<mi::IBoolean>());
-        option_force_default_gamma->set_value(true);
+        canvas = m_image_api->convert_pixel_type(canvas.get(), "Rgb_fp");
+        // Let the exporter pick the color space matching the exported pixel type
+        mi::base::Handle option_force_default_color_space(m_factory->create<mi::IBoolean>());
+        option_force_default_color_space->set_value(true);
         mi::base::Handle export_options(m_factory->create<mi::IMap>("Map<Interface>"));
-        export_options->insert("force_default_gamma", option_force_default_gamma.get());
+        export_options->insert(
+            "force_default_color_space", option_force_default_color_space.get());
         m_mdl_impexp_api->export_canvas(filename.c_str(), canvas.get(), export_options.get());
     };
 
@@ -2612,6 +3040,9 @@ mi::neuraylib::IFunction_call* create_material_instance(
         = std::string(module_db_name->get_c_str()) + "::" + material_simple_name;
     material_db_name = mi::examples::mdl::add_missing_material_signature(
         module.get(), material_db_name.c_str());
+    if (material_db_name.empty())
+        exit_failure("Failed to find the material %s in the module %s.",
+            material_simple_name.c_str(), qualified_module_name.c_str());
 
     mi::base::Handle<const mi::neuraylib::IFunction_definition> material_definition(
         transaction->access<mi::neuraylib::IFunction_definition>(material_db_name.c_str()));
@@ -2627,8 +3058,7 @@ mi::neuraylib::IFunction_call* create_material_instance(
 
     material_parameter_annotations = material_definition->get_parameter_annotations();
 
-    material_instance->retain();
-    return material_instance.get();
+    return material_instance.extract();
 }
 
 mi::neuraylib::ICompiled_material* compile_material_instance(
@@ -2656,8 +3086,7 @@ mi::neuraylib::ICompiled_material* compile_material_instance(
         material_instance2->create_compiled_material(compile_flags, context));
     check_success(print_messages(context));
 
-    compiled_material->retain();
-    return compiled_material.get();
+    return compiled_material.extract();
 }
 
 const mi::neuraylib::ITarget_code* generate_glsl_code(
@@ -2675,7 +3104,9 @@ const mi::neuraylib::ITarget_code* generate_glsl_code(
     check_success(be_glsl->set_option("glsl_version", "450") == 0);
     check_success(be_glsl->set_option(
         "glsl_include_for_api_types", "mdl_target_code_types.glsl") == 0);
-    if (!options.disable_ssbo && !options.enable_ro_segment)
+    // Vulkan always places oversized uniforms into an SSBO. The RO-segment path is
+    // an alternate buffer mechanism, so skip the uniform-SSBO layout then.
+    if (!options.enable_ro_segment)
     {
         check_success(be_glsl->set_option("glsl_place_uniforms_into_ssbo", "on") == 0);
         check_success(be_glsl->set_option("glsl_uniform_ssbo_binding",
@@ -2692,6 +3123,8 @@ const mi::neuraylib::ITarget_code* generate_glsl_code(
             std::to_string(options.max_const_data).c_str()) == 0);
     }
     check_success(be_glsl->set_option("num_texture_spaces", "1") == 0);
+    check_success(be_glsl->set_option("texture_runtime_with_derivs",
+        options.enable_derivatives ? "on" : "off") == 0);
     check_success(be_glsl->set_option("num_texture_results",
         std::to_string(options.tex_results_cache_size).c_str()) == 0);
     check_success(be_glsl->set_option("enable_auxiliary",
@@ -2877,15 +3310,14 @@ const mi::neuraylib::ITarget_code* generate_glsl_code(
     check_success(target_code);
     std::cout << "Generate GLSL target code: " << std::chrono::duration<float>(t1 - t0).count() << "s\n";
 
-    target_code->retain();
-    return target_code.get();
+    return target_code.extract();
 }
 
 
 //------------------------------------------------------------------------------
 // Command line helpers
 //------------------------------------------------------------------------------
-void print_usage(char const* prog_name)
+void print_usage(char const* prog_name, int exit_code = EXIT_FAILURE)
 {
     std::cout
 #ifdef MDL_ENABLE_MATERIALX
@@ -2898,16 +3330,16 @@ void print_usage(char const* prog_name)
         << "  -v|--version                print the MDL SDK version string and exit\n"
         << "  --no_window                 don't show interactive display\n"
         << "  --res <res_x> <res_y>       resolution (default: 1024x768)\n"
-        << "  --numimg <n>                swapchain image count (default: 3)\n"
+        << "  --numimg <n>                swapchain image count (minimum: 2, default: 3)\n"
         << "  --device <id>               run on supported GPU <id>\n"
         << "  -o|--output <outputfile>    image file to write result when --no_window is used\n"
         << "                              (default: output.exr)\n"
-        << "  --spp <num>                 samples per pixel, only used for --no_window (default: 4096)\n"
+        << "  --spp <num>                 samples per pixel for --no_window (default: 4096)\n"
         << "  --spi <num>                 samples per render loop iteration (default: 8)\n"
-        << "  --max_path_length <num>     maximum path length (default: 4, clamped to 2..100)\n"
+        << "  --max_path_length <num>     maximum path length (default: 4, range: 2..100)\n"
         << "  --max_sss_steps <num>       maximum number of volume scattering steps in addition to \n"
         << "                              'max_path_length' (default: 256)\n"
-        << "  -f|--fov <fov>              the camera field of view in degrees (default: 96.0)\n"
+        << "  -f|--fov <fov>              the camera field of view in degrees (0 < fov < 180, default: 96.0)\n"
         << "  --camera <px> <py> <pz> <fx> <fy> <fz>  overrides the camera pose defined in the\n"
         << "                                          scene as well as the computed one if the\n"
         << "                                          scene has no camera. Parameters specify\n"
@@ -2918,7 +3350,7 @@ void print_usage(char const* prog_name)
         << "  --hdr <path>                hdr image file used for the environment map\n"
         << "                              (default: nvidia/sdk_examples/resources/environment.hdr)\n"
         << "  --hdr_intensity <value>     intensity of the environment map (default: 1.0)\n"
-        << "  --hdr_rotate <angle>        environment rotation in degree (default: 0)\n"
+        << "  --hdr_rotate <angle>        environment rotation in degrees [0, 360] (default: 0)\n"
         << "  --background <r> <g> <b>    constant background color to replace the environment only \n"
         << "                              if directly visible to the camera. (default: <empty>).\n"
         << "  --uv_flip                   flip texture coordinates in the V direction\n"
@@ -2927,13 +3359,14 @@ void print_usage(char const* prog_name)
         << "  --uv_clamp                  clamp texture coordinates to (0, 1)\n"
         << "  --uv_repeat                 wrap texture coordinates to (0, 1)\n"
         << "  --nocc                      don't compile the material using class compilation\n"
+        << "  -d                          enable use of derivatives\n"
         << "  --noaux                     don't generate code for albedo and normal buffers\n"
         << "  --tex_res <num>             size of the texture results cache\n"
         << "  --enable_ro_segment         enable the read-only data segment\n"
-        << "  --disable_ssbo              disable use of an ssbo for constants\n"
-        << "  --max_const_data <size>     set the maximum size of constants in bytes in the\n"
-        << "                              generated code (requires read-only data segment or\n"
-        << "                              ssbo, default 1024)\n"
+        << "  --max_const_data <size>     maximum size of constants baked into generated\n"
+        << "                              code in bytes; larger constants go into the SSBO\n"
+        << "                              or read-only data segment\n"
+        << "                              (default: 1024, max: 32768)\n"
         << "  -p|--mdl_path <path>        additional MDL search path, can occur multiple times\n"
         << "  -n|--nostdpath              prevent adding the MDL system, user, and example search\n"
         << "                              path(s) to the MDL search path\n"
@@ -2971,7 +3404,7 @@ void print_usage(char const* prog_name)
         << "                              sets the log level accordingly (default: info)"
         << std::endl;
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 void parse_command_line(
@@ -2986,75 +3419,78 @@ void parse_command_line(
         std::string arg(argv[i]);
         if (arg[0] == '-')
         {
-            if (arg == "-v" || arg == "--version")
+            if (arg == "-h" || arg == "--help")
+                print_usage(argv[0], EXIT_SUCCESS);
+            else if (arg == "-v" || arg == "--version")
                 print_version_and_exit = true;
             else if (arg == "--no_window")
                 options.no_window = true;
             else if (arg == "--res" && i < argc - 2)
             {
-                options.res_x = std::max(atoi(argv[++i]), 1);
-                options.res_y = std::max(atoi(argv[++i]), 1);
+                options.res_x = parse_number<int>(argv[++i], "--res", 1);
+                options.res_y = parse_number<int>(argv[++i], "--res", 1);
             }
             else if (arg == "--numimg" && i < argc - 1)
-                options.num_images = std::max(atoi(argv[++i]), 2);
+                options.num_images = parse_number<int>(argv[++i], "--numimg", 2);
             else if (arg == "--device" && i < argc - 1)
-                options.device_index = std::max(atoi(argv[++i]), -1);
-            else if (arg == "-o" && i < argc - 1)
+                options.device_index = parse_number<int>(argv[++i], "--device", -1);
+            else if ((arg == "-o" || arg == "--output") && i < argc - 1)
                 options.output_file = argv[++i];
             else if (arg == "--spp" && i < argc - 1)
-                options.samples_per_pixel = std::atoi(argv[++i]);
+                options.samples_per_pixel = parse_number<uint32_t>(argv[++i], "--spp", 1);
             else if (arg == "--max_sss_steps" && i < argc - 1)
-                options.max_sss_steps = std::atoi(argv[++i]);
+                options.max_sss_steps = parse_number<uint32_t>(argv[++i], "--max_sss_steps", 0);
             else if (arg == "--spi" && i < argc - 1)
-                options.samples_per_iteration = std::atoi(argv[++i]);
+                options.samples_per_iteration = parse_number<uint32_t>(argv[++i], "--spi", 1);
             else if (arg == "--max_path_length" && i < argc - 1)
-                options.max_path_length = std::min(std::max(atoi(argv[++i]), 2), 100);
+                options.max_path_length = parse_number<int>(argv[++i], "--max_path_length", 2, 100);
             else if ((arg == "-f" || arg == "--fov") && i < argc - 1)
-                options.cam_fov = static_cast<float>(std::atof(argv[++i]));
+                options.cam_fov = parse_number<float>(
+                    argv[++i], "--fov", (std::numeric_limits<float>::min)(), std::nextafter(180.0f, 0.0f));
             else if (arg == "--camera" && i < argc - 6)
             {
-                options.cam_pos.x = static_cast<float>(std::atof(argv[++i]));
-                options.cam_pos.y = static_cast<float>(std::atof(argv[++i]));
-                options.cam_pos.z = static_cast<float>(std::atof(argv[++i]));
-                options.cam_lookat.x = static_cast<float>(std::atof(argv[++i]));
-                options.cam_lookat.y = static_cast<float>(std::atof(argv[++i]));
-                options.cam_lookat.z = static_cast<float>(std::atof(argv[++i]));
+                options.cam_pos.x = parse_number<float>(argv[++i], "--camera");
+                options.cam_pos.y = parse_number<float>(argv[++i], "--camera");
+                options.cam_pos.z = parse_number<float>(argv[++i], "--camera");
+                options.cam_lookat.x = parse_number<float>(argv[++i], "--camera");
+                options.cam_lookat.y = parse_number<float>(argv[++i], "--camera");
+                options.cam_lookat.z = parse_number<float>(argv[++i], "--camera");
             }
             else if ((arg == "-l" || arg == "--light") && i < argc - 6)
             {
-                options.light_pos.x = static_cast<float>(std::atof(argv[++i]));
-                options.light_pos.y = static_cast<float>(std::atof(argv[++i]));
-                options.light_pos.z = static_cast<float>(std::atof(argv[++i]));
-                options.light_intensity.x = static_cast<float>(std::atof(argv[++i]));
-                options.light_intensity.y = static_cast<float>(std::atof(argv[++i]));
-                options.light_intensity.z = static_cast<float>(std::atof(argv[++i]));
+                options.light_pos.x = parse_number<float>(argv[++i], "--light");
+                options.light_pos.y = parse_number<float>(argv[++i], "--light");
+                options.light_pos.z = parse_number<float>(argv[++i], "--light");
+                options.light_intensity.x = parse_number<float>(argv[++i], "--light", 0.0f);
+                options.light_intensity.y = parse_number<float>(argv[++i], "--light", 0.0f);
+                options.light_intensity.z = parse_number<float>(argv[++i], "--light", 0.0f);
                 options.light_enabled = true;
             }
             else if (arg == "--hdr" && i < argc - 1)
                 options.hdr_file = argv[++i];
             else if (arg == "--hdr_intensity" && i < argc - 1)
-                options.hdr_intensity = static_cast<float>(std::atof(argv[++i]));
+                options.hdr_intensity = parse_number<float>(argv[++i], "--hdr_intensity", 0.0f);
             else if (arg == "--hdr_rotate" && i < argc - 1)
                 options.hdr_rotate
-                    = std::clamp(static_cast<float>(std::atof(argv[++i]))/360.0f, 0.0f, 1.0f);
+                    = parse_number<float>(argv[++i], "--hdr_rotate", 0.0f, 360.0f) / 360.0f;
             else if (arg == "--background" && i < argc - 3)
             {
-                options.background_color.x = static_cast<float>(std::atof(argv[++i]));
-                options.background_color.y = static_cast<float>(std::atof(argv[++i]));
-                options.background_color.z = static_cast<float>(std::atof(argv[++i]));
+                options.background_color.x = parse_number<float>(argv[++i], "--background", 0.0f);
+                options.background_color.y = parse_number<float>(argv[++i], "--background", 0.0f);
+                options.background_color.z = parse_number<float>(argv[++i], "--background", 0.0f);
                 options.background_color_enabled = true;
             }
             else if (arg == "--uv_flip")
                 options.uv_flip = true;
             else if (arg == "--uv_scale" && i < argc - 2)
             {
-                options.uv_scale.x = static_cast<float>(std::atof(argv[++i]));
-                options.uv_scale.y = static_cast<float>(std::atof(argv[++i]));
+                options.uv_scale.x = parse_number<float>(argv[++i], "--uv_scale");
+                options.uv_scale.y = parse_number<float>(argv[++i], "--uv_scale");
             }
             else if (arg == "--uv_offset" && i < argc - 2)
             {
-                options.uv_offset.x = static_cast<float>(std::atof(argv[++i]));
-                options.uv_offset.y = static_cast<float>(std::atof(argv[++i]));
+                options.uv_offset.x = parse_number<float>(argv[++i], "--uv_offset");
+                options.uv_offset.y = parse_number<float>(argv[++i], "--uv_offset");
             }
             else if (arg == "--uv_clamp")
                 options.uv_clamp = true;
@@ -3114,16 +3550,18 @@ void parse_command_line(
 #endif // MDL_ENABLE_MATERIALX
             else if (arg == "--nocc")
                 options.use_class_compilation = false;
+            else if (arg == "-d")
+                options.enable_derivatives = true;
             else if (arg == "--noaux")
                 options.enable_auxiliary_output = false;
             else if (arg == "--tex_res" && i < argc - 1)
-                options.tex_results_cache_size = uint32_t(std::atoi(argv[++i]));
+                options.tex_results_cache_size = parse_number<uint32_t>(argv[++i], "--tex_res", 0);
             else if (arg == "--enable_ro_segment")
                 options.enable_ro_segment = true;
-            else if (arg == "--disable_ssbo")
-                options.disable_ssbo = true;
-            else if (arg == "--max_const_data")
-                options.max_const_data = uint32_t(std::atoi(argv[++i]));
+            else if (arg == "--max_const_data" && i < argc - 1)
+            {
+                options.max_const_data = parse_number<uint32_t>(argv[++i], "--max_const_data", 0, Options::MAX_CONST_DATA_LIMIT);
+            }
             else if (arg == "--vkdebug")
                 options.enable_validation_layers = true;
             else if (arg == "--no_shader_opt")
@@ -3154,9 +3592,9 @@ void parse_command_line(
             else if (arg == "--spectral")
                 options.enable_spectral = true;
             else if (arg == "--spectral_min_wavelength" && i < argc - 1)
-                options.spectral_min_wavelength = static_cast<float>(std::atof(argv[++i]));
+                options.spectral_min_wavelength = parse_number<float>(argv[++i], "--spectral_min_wavelength", 380.0f, 780.0f);
             else if (arg == "--spectral_max_wavelength" && i < argc - 1)
-                options.spectral_max_wavelength = static_cast<float>(std::atof(argv[++i]));
+                options.spectral_max_wavelength = parse_number<float>(argv[++i], "--spectral_max_wavelength", 380.0f, 780.0f);
             else if (arg == "--fatal")
                 mdl_configure_options.log_level = mi::base::MESSAGE_SEVERITY_FATAL;
             else if (arg == "--error")
@@ -3171,8 +3609,7 @@ void parse_command_line(
                 mdl_configure_options.log_level = mi::base::MESSAGE_SEVERITY_DEBUG;
             else
             {
-                if (arg != "-h" && arg != "--help")
-                    std::cout << "Unknown option: \"" << arg << "\"" << std::endl;
+                std::cout << "Unknown option: \"" << arg << "\"" << std::endl;
 
                 print_usage(argv[0]);
             }
@@ -3375,6 +3812,7 @@ int MAIN_UTF8(int argc, char* argv[])
             app_config.device_index = options.device_index;
             app_config.enable_validation_layers = options.enable_validation_layers;
             app_config.enable_descriptor_indexing = true;
+            app_config.enable_sampler_anisotropy = options.enable_derivatives;
 
             Df_vulkan_app app(
                 transaction, neuray, target_code,

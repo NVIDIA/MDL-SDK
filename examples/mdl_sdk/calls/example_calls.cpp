@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/calls/example_calls.cpp
@@ -66,6 +42,8 @@ void create_textured_material( mi::neuraylib::INeuray* neuray)
 
     mi::base::Handle<mi::neuraylib::IMdl_impexp_api> mdl_impexp_api(
         neuray->get_api_component<mi::neuraylib::IMdl_impexp_api>());
+    mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+        neuray->get_api_component<mi::neuraylib::IImage_api>());
 
     mi::base::Handle<mi::neuraylib::IMdl_factory> mdl_factory(
         neuray->get_api_component<mi::neuraylib::IMdl_factory>());
@@ -86,11 +64,11 @@ void create_textured_material( mi::neuraylib::INeuray* neuray)
         mi::base::Handle<mi::neuraylib::ITexture> texture(
             transaction->create<mi::neuraylib::ITexture>( "Texture"));
         texture->set_image( "nvidia_image");
-        // Setting the gamma override value here is not strictly necessary, since the canvas of
-        // the image has already a gamma value of 2.2. However, if new MDL source code is
-        // generated based on this texture, the explicit setting here causes "::tex::gamma_srgb" to
-        // be used instead of "::tex::gamma_default", which might be desired.
-        texture->set_gamma( 2.2f);
+        // Setting an explicit color space here is not strictly necessary. One could also go with
+        // the default, which make uses of the metadata of the texture file itself.
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            image_api->create_color_space( 2.2f));
+        check_success( texture->set_color_space( color_space.get()) == 0);
         transaction->store( texture.get(), "nvidia_texture");
     }
     {

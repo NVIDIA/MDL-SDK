@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_SCENE_MDL_ELEMENTS_I_MDL_ELEMENTS_MODULE_H
@@ -65,6 +41,7 @@ namespace MDL {
 class IAnnotation_definition;
 class IAnnotation_definition_list;
 class IAnnotation_block;
+class IAnnotation_list;
 class IExpression_factory;
 class IExpression_list;
 class IType_factory;
@@ -174,6 +151,8 @@ public:
     const IType_list* get_types() const;
 
     const IValue_list* get_constants() const;
+
+    const IAnnotation_list* get_constant_annotations() const;
 
     mi::Size get_function_count() const;
 
@@ -286,7 +265,7 @@ public:
     /// set.
     ///
     /// \see #get_resource_count(), #get_resource()
-    const Resource_tag_tuple_ext* get_resource_tag_tuple( mi::Size index) const;
+    const Resource_tag_tuple* get_resource_tag_tuple( mi::Size index) const;
 
     /// Returns \c true if all imports of the module are valid.
     ///
@@ -448,15 +427,29 @@ private:
     /// archives.
     std::string m_api_file_name;
 
-    Mdl_ident m_ident;                                  ///< This module's current identifier.
+    ///< This module's current identifier.
+    Mdl_ident m_ident;
 
-    std::vector<Mdl_tag_ident> m_imports;               ///< The imported modules.
+    ///< The imported modules.
+    std::vector<Mdl_tag_ident> m_imports;
 
-    mi::base::Handle<IStruct_category_list> m_struct_categories; ///< The struct categories.
-    mi::base::Handle<IType_list> m_exported_types;      ///< The exported user defined types.
-    mi::base::Handle<IType_list> m_local_types;         ///< The local user defined types.
-    mi::base::Handle<IValue_list> m_constants;          ///< The constants.
-    mi::base::Handle<IAnnotation_block> m_annotations;  ///< Module annotations.
+    /// The struct categories.
+    mi::base::Handle<IStruct_category_list> m_struct_categories;
+
+    /// The exported user defined types.
+    mi::base::Handle<IType_list> m_exported_types;
+
+    /// The local user defined types.
+    mi::base::Handle<IType_list> m_local_types;
+
+    /// The constants.
+    mi::base::Handle<IValue_list> m_constants;
+
+    /// The constant annotations.
+    mi::base::Handle<IAnnotation_list> m_constant_annotations;
+
+    /// The module annotations.
+    mi::base::Handle<IAnnotation_block> m_annotations;
 
     /// This module's annotation definitions.
     mi::base::Handle<IAnnotation_definition_list> m_annotation_definitions;
@@ -466,7 +459,7 @@ private:
     std::vector<DB::Tag> m_annotation_proxies;  ///< Tags of the contained annotation def. proxies.
 
     /// Resources of this module.
-    std::vector<Resource_tag_tuple_ext> m_resources;
+    std::vector<Resource_tag_tuple> m_resources;
 
     /// Maps functions definition DB names to indices as used in #m_functions.
     std::map<std::string, mi::Size> m_function_name_to_index;

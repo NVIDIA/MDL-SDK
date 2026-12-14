@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Source for the IType hierarchy and IType_factory implementation.
@@ -2445,6 +2421,8 @@ std::string Type_factory::get_mdl_type_name_static( const IType* type)
                 case IType_struct::SID_MATERIAL_GEOMETRY:
                 case IType_struct::SID_MATERIAL:
                     return remove_prefix_for_builtin_type_name( symbol, /*check_string*/ false);
+                case IType_struct::SID_COLOR_SPACE:
+                    return symbol;
             }
             ASSERT( M_SCENE, false);
             return {};
@@ -2817,12 +2795,10 @@ void Type_factory::unregister_struct_category( Struct_category_symbol_map::itera
     IStruct_category::Predefined_id id = struct_category->get_predefined_id();
     if( id != IStruct_category::CID_USER) {
         auto it_ids = m_struct_category_ids.find( id);
-        bool id_found1 = it_ids != m_struct_category_ids.end();
+        [[maybe_unused]] bool id_found1 = it_ids != m_struct_category_ids.end();
         ASSERT( M_SCENE, id_found1);
-        (void) id_found1;
-        bool id_found2 = it_ids->second == struct_category.get();
+        [[maybe_unused]] bool id_found2 = it_ids->second == struct_category.get();
         ASSERT( M_SCENE, id_found2);
-        (void) id_found2;
         m_struct_category_ids.erase( it_ids);
     }
 
@@ -2836,12 +2812,10 @@ void Type_factory::unregister_enum_type(  Enum_symbol_map::iterator it)
     IType_enum::Predefined_id id = type->get_predefined_id();
     if( id != IType_enum::EID_USER) {
         auto it_ids = m_enum_ids.find( id);
-        bool id_found1 = it_ids != m_enum_ids.end();
+        [[maybe_unused]] bool id_found1 = it_ids != m_enum_ids.end();
         ASSERT( M_SCENE, id_found1);
-        (void) id_found1;
-        bool id_found2 = it_ids->second == type.get();
+        [[maybe_unused]] bool id_found2 = it_ids->second == type.get();
         ASSERT( M_SCENE, id_found2);
-        (void) id_found2;
         m_enum_ids.erase( it_ids);
     }
 
@@ -2855,12 +2829,10 @@ void Type_factory::unregister_struct_type( Struct_symbol_map::iterator it)
     IType_struct::Predefined_id id = type->get_predefined_id();
     if( id != IType_struct::SID_USER) {
         auto it_ids = m_struct_ids.find( id);
-        bool id_found1 = it_ids != m_struct_ids.end();
+        [[maybe_unused]] bool id_found1 = it_ids != m_struct_ids.end();
         ASSERT( M_SCENE, id_found1);
-        (void) id_found1;
-        bool id_found2 = it_ids->second == type.get();
+        [[maybe_unused]] bool id_found2 = it_ids->second == type.get();
         ASSERT( M_SCENE, id_found2);
-        (void) id_found2;
         m_struct_ids.erase( it_ids);
     }
 

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2010-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -135,21 +111,28 @@ const char* Texture_impl::get_volume() const
     return get_db_transaction()->tag_to_name( tag);
 }
 
-void Texture_impl::set_gamma( Float32 gamma)
+mi::Sint32 Texture_impl::set_color_space( const mi::neuraylib::IColor_space* color_space)
 {
-    get_db_element()->set_gamma( gamma);
+    if( !color_space)
+        return -1;
+
+    get_db_element()->set_color_space(
+        TEXTURE::Color_space::create_from_interface( color_space).value());
     add_journal_flag( SCENE::JOURNAL_CHANGE_FIELD);
     add_journal_flag( SCENE::JOURNAL_CHANGE_SHADER_ATTRIBUTE);
+    return 0;
 }
 
-Float32 Texture_impl::get_gamma() const
+const mi::neuraylib::IColor_space* Texture_impl::get_color_space() const
 {
-    return get_db_element()->get_gamma();
+    return get_db_element()->get_color_space().create_interface();
 }
 
-Float32 Texture_impl::get_effective_gamma( mi::Size frame_id, mi::Size uvtile_id) const
+const mi::neuraylib::IColor_space* Texture_impl::get_effective_color_space(
+    mi::Size frame_id, mi::Size uvtile_id) const
 {
-    return get_db_element()->get_effective_gamma( get_db_transaction(), frame_id, uvtile_id);
+    return get_db_element()->get_effective_color_space(
+        get_db_transaction(), frame_id, uvtile_id).create_interface();
 }
 
 const char* Texture_impl::get_selector() const
@@ -169,6 +152,24 @@ void Texture_impl::set_compression( mi::neuraylib::Texture_compression compressi
 mi::neuraylib::Texture_compression Texture_impl::get_compression() const
 {
     return static_cast<mi::neuraylib::Texture_compression>( get_db_element()->get_compression());
+}
+
+void Texture_impl::deprecated_set_gamma( Float32 gamma)
+{
+    get_db_element()->set_color_space( TEXTURE::Color_space::create_from_gamma( gamma));
+    add_journal_flag( SCENE::JOURNAL_CHANGE_FIELD);
+    add_journal_flag( SCENE::JOURNAL_CHANGE_SHADER_ATTRIBUTE);
+}
+
+Float32 Texture_impl::deprecated_get_gamma() const
+{
+    return get_db_element()->get_color_space().project_to_gamma();
+}
+
+Float32 Texture_impl::deprecated_get_effective_gamma( mi::Size frame_id, mi::Size uvtile_id) const
+{
+    return get_db_element()->get_effective_color_space(
+        get_db_transaction(), frame_id, uvtile_id).project_to_gamma();
 }
 
 } // namespace NEURAY

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -261,7 +237,6 @@ mi::Sint32 Mdl_module_builder::add_function(
     mi::Size n_temporaries = temporaries->get_size();
 
     if( !validate_expression(
-        m_transaction,
         body,
         /*allow_calls*/ false,
         /*allow_direct_calls*/ true,
@@ -273,7 +248,6 @@ mi::Sint32 Mdl_module_builder::add_function(
     for( mi::Size i = 0; i < n_temporaries; ++i) {
         mi::base::Handle<const IExpression> expr( temporaries->get_expression( i));
         if( !validate_expression(
-            m_transaction,
             expr.get(),
             /*allow_calls*/ false,
             /*allow_direct_calls*/ true,
@@ -283,12 +257,10 @@ mi::Sint32 Mdl_module_builder::add_function(
             return -1;
     }
 
-    if( !validate_expression_list(
-        m_transaction,
+    if( !validate_default_expression_list(
         defaults,
         /*allow_calls*/ true,
         /*allow_direct_calls*/ true,
-        /*allowed_parameter_count*/ 0,
         /*allowed_temporary_count*/ 0,
         context))
         return -1;
@@ -704,12 +676,10 @@ mi::Sint32 Mdl_module_builder::add_annotation(
     if( !validate_name( name, context))
         return -1;
 
-    if( !validate_expression_list(
-        m_transaction,
+    if( !validate_default_expression_list(
         defaults,
         /*allow_calls*/ true,
         /*allow_direct_calls*/ true,
-        /*allowed_parameter_count*/ 0,
         /*allowed_temporary_count*/ 0,
         context))
         return -1;
@@ -933,7 +903,6 @@ mi::Sint32 Mdl_module_builder::add_enum_type(
         return -1;
 
     if( !validate_expression_list(
-        m_transaction,
         enumerators,
         /*allow_calls*/ false,
         /*allow_direct_calls*/ true,
@@ -1064,7 +1033,6 @@ mi::Sint32 Mdl_module_builder::add_struct_type(
         return -1;
 
     if( !validate_expression_list(
-        m_transaction,
         field_defaults,
         /*allow_calls*/ false,
         /*allow_direct_calls*/ true,
@@ -1222,7 +1190,6 @@ mi::Sint32 Mdl_module_builder::add_constant(
         return -1;
 
     if( !validate_expression(
-        m_transaction,
         expr,
         /*allow_calls*/ false,
         /*allow_direct_calls*/ true,
@@ -1629,12 +1596,10 @@ mi::Sint32 Mdl_module_builder::add_prototype_based(
     if( !validate_name( name, context))
         return -1;
 
-    if( !validate_expression_list(
-        m_transaction,
+    if( !validate_default_expression_list(
         defaults,
         /*allow_calls*/ true,
         /*allow_direct_calls*/ false,
-        /*allowed_parameter_count*/ 0,
         /*allowed_temporary_count*/ 0,
         context))
         return -1;
@@ -2302,7 +2267,6 @@ bool Mdl_module_builder::validate_name( const char* name, Execution_context* con
 }
 
 bool Mdl_module_builder::validate_expression(
-     DB::Transaction* transaction,
      const IExpression* expr,
      bool allow_calls,
      bool allow_direct_calls,
@@ -2354,9 +2318,9 @@ bool Mdl_module_builder::validate_expression(
             mi::base::Handle<const IExpression_call> call(
                 expr->get_interface<IExpression_call>());
             DB::Tag tag = call->get_call();
-            DB::Access<Mdl_function_call> function_call( tag, transaction);
+            DB::Access<Mdl_function_call> function_call( tag, m_transaction);
             if( !function_call) {
-                const char* name = transaction->tag_to_name( tag);
+                const char* name = m_transaction->tag_to_name( tag);
                 add_error_message( context,
                     STRING::formatted_string( "Invalid reference to DB element \"%s\" in call "
                         "expression.", name),
@@ -2368,7 +2332,6 @@ bool Mdl_module_builder::validate_expression(
                 function_call->get_arguments());
 
             return validate_expression_list(
-                transaction,
                 args.get(),
                 allow_calls,
                 allow_direct_calls,
@@ -2389,7 +2352,6 @@ bool Mdl_module_builder::validate_expression(
                 expr->get_interface<IExpression_direct_call>());
             mi::base::Handle<const IExpression_list> args( direct_call->get_arguments());
             return validate_expression_list(
-                transaction,
                 args.get(),
                 allow_calls,
                 allow_direct_calls,
@@ -2404,7 +2366,6 @@ bool Mdl_module_builder::validate_expression(
 }
 
 bool Mdl_module_builder::validate_expression_list(
-     DB::Transaction* transaction,
      const IExpression_list* expr_list,
      bool allow_calls,
      bool allow_direct_calls,
@@ -2417,11 +2378,34 @@ bool Mdl_module_builder::validate_expression_list(
     for( mi::Size i = 0, n = expr_list->get_size(); i < n; ++i) {
         mi::base::Handle<const IExpression> expr( expr_list->get_expression( i));
         if( !validate_expression(
-            transaction,
             expr.get(),
             allow_calls,
             allow_direct_calls,
             allowed_parameter_count,
+            allowed_temporary_count,
+            context))
+            return false;
+    }
+
+    return true;
+}
+
+bool Mdl_module_builder::validate_default_expression_list(
+    const IExpression_list* def_expr_list,
+    bool allow_calls,
+    bool allow_direct_calls,
+    mi::Size allowed_temporary_count,
+    Execution_context* context)
+{
+    ASSERT( M_SCENE, def_expr_list);
+
+    for( mi::Size i = 0, n = def_expr_list->get_size(); i < n; ++i) {
+        mi::base::Handle<const IExpression> expr( def_expr_list->get_expression( i));
+        if( !validate_expression(
+            expr.get(),
+            allow_calls,
+            allow_direct_calls,
+            i,                        // a default parameter may only reference earlier parameters
             allowed_temporary_count,
             context))
             return false;

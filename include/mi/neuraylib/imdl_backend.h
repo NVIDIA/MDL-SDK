@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief Interfaces related to MDL compiler backends.
@@ -36,13 +12,14 @@
 #include <mi/neuraylib/ivalue.h>
 #include <mi/neuraylib/target_code_types.h>
 #include <mi/neuraylib/typedefs.h>
-#include <mi/neuraylib/version.h> // for MI_NEURAYLIB_DEPRECATED_ENUM_VALUE
+#include <mi/neuraylib/version.h>
 
 namespace mi {
 
 namespace neuraylib {
 
 class IBuffer;
+class IColor_space;
 class ICompiled_material;
 class IFunction_definition;
 class IFunction_call;
@@ -70,6 +47,9 @@ public:
     ///                           constants. If \c false, do not compile simple constants but return
     ///                           error -4. Possible values: \c "on", \c "off". Default: \c "on".
     /// - \c "fast_math": Enables/disables unsafe floating point optimization. Possible values:
+    ///   \c "on", \c "off". Default: \c "on".
+    /// - \c "allow_fused_fp_ops": Enables/disables fused float point operations if unsafe
+    ///                            floating point optimization is enabled. Possible values:
     ///   \c "on", \c "off". Default: \c "on".
     /// - \c "opt_level": Set the optimization level. Possible values:
     ///   * \c "0": no optimization
@@ -102,6 +82,22 @@ public:
     /// The following options are supported by the NATIVE backend only:
     /// - \c "use_builtin_resource_handler": Enables/disables the built-in texture runtime.
     ///   Possible values: \c "on", \c "off". Default: \c "on".
+    /// - \c "trap_fp_exceptions": If enabled, the native back-end arms floating-point
+    ///   exception traps (invalid operation, divide-by-zero, overflow) around every
+    ///   \c execute_* call into JIT-compiled code, and installs a platform exception
+    ///   handler (Windows vectored exception handler / POSIX signal handler) that
+    ///   prints a DWARF-resolved stack trace including local variable values when
+    ///   the JIT code traps. Intended as a debugging aid for diagnosing numerical
+    ///   issues in MDL materials; not meant for production use because trapping FP
+    ///   exceptions has a performance cost and aborts the process on the first
+    ///   offending operation. Ignored by all non-native back-ends.
+    ///
+    ///   Enabling this option also implicitly enables \c "enable_full_debug"
+    ///   (see below) so that the DWARF debug information required by the crash
+    ///   reporter is emitted. Turning \c "trap_fp_exceptions" back off does
+    ///   \em not turn \c "enable_full_debug" back off, since the caller may
+    ///   have set it independently.
+    ///   Possible values: \c "on", \c "off". Default: \c "off".
     ///
     /// The following options are supported by the PTX, LLVM-IR, native, GLSL and HLSL backend:
     ///
@@ -113,6 +109,12 @@ public:
     /// - \c "enable_exceptions": Enables/disables support for exceptions through runtime function
     ///   calls on CPU. For GPU, this options is always treated as disabled. Possible values:
     ///   \c "on", \c "off". Default: \c "off".
+    /// - \c "enable_full_debug": Enables/disables emission of full DWARF debug information
+    ///   into the JIT-compiled module, including debug info for libBSDF. Useful for attaching
+    ///   a JIT-aware debugger to the host process, and required by the native back-end's
+    ///   crash reporter triggered by \c "trap_fp_exceptions" (which enables this option
+    ///   automatically). Has a code-size and compile-time cost; off by default.
+    ///   Possible values: \c "on", \c "off". Default: \c "off".
     /// - \c "enable_ro_segment": Enables/disables the creation of the read-only data segment
     ///   calls. Possible values:
     ///   \c "on", \c "off". Default: \c "off".
@@ -964,12 +966,12 @@ public:
     /// \return           \c true if the texture is referenced from inside the material body.
     virtual bool get_texture_is_body_resource( Size index) const = 0;
 
-    /// Returns the gamma mode of a texture resource used by the target code.
+    /// Returns the color space of a texture resource used by the target code.
     ///
     /// \param index      The index of the texture resource.
-    /// \return           The gamma of the texture resource of the given
-    ///                   index, or \c GM_GAMMA_UNKNOWN if \p index is out of range.
-    virtual Gamma_mode get_texture_gamma( Size index) const = 0;
+    /// \return           The color space of the texture resource of the given index, or
+    ///                   \c nullptr if \p index is zero or out of range.
+    virtual const IColor_space* get_texture_color_space( Size index) const = 0;
 
     /// Returns the selector mode of a texture resource used by the target code.
     ///
@@ -1612,6 +1614,18 @@ public:
         Shading_state_material& state,
         Texture_handler_base* tex_handler,
         const ITarget_argument_block *cap_args) const = 0;
+
+    // Returns the gamma-only projection of the color_space of a texture resource used by the
+    // target code.
+    //
+    // For the corresponding floating-point projection and its conversion rules, see
+    // #mi::neuraylib::IImage_api::project_to_gamma().
+    //
+    // \param index      The index of the texture resource.
+    // \return           The gamma of the texture resource of the given
+    //                   index, or \c GM_GAMMA_UNKNOWN if \p index is out of range.
+    virtual Gamma_mode MI_NEURAYLIB_DEPRECATED_METHOD_17_1(get_texture_gamma)(
+        Size index) const = 0;
 };
 
 /// Represents a link-unit of an MDL backend.

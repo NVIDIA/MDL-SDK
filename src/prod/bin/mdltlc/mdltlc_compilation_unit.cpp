@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -46,8 +22,6 @@
 #include "mdltlc_expr_walker.h"
 #include "mdltlc_analysis.h"
 #include "mdltlc_codegen.h"
-#include "mdltlc_ast_compare.h"
-#include "mdltlc_parser_coco.h"
 #include "mdltlc_parser_rd.h"
 
 /// Return a pointer to the filename portion of the given path, or the
@@ -225,58 +199,19 @@ unsigned Compilation_unit::compile(mi::mdl::IInput_stream *input_stream) {
     }
     m_source_text = source;
 
-    std::string coco_error_message;
-    unsigned coco_error_line = 1;
-    unsigned coco_error_column = 1;
-    if (!mdltlc_parse_coco(
+    std::string error_message;
+    unsigned error_line = 1;
+    unsigned error_column = 1;
+    if (!mdltlc_parse_rd(
             *this,
             source.data(),
             source.size(),
-            coco_error_message,
-            coco_error_line,
-            coco_error_column)) {
+            error_message,
+            error_line,
+            error_column)) {
         this->error(
-            Location(Location::OWNER_FILE_IDX, coco_error_line, coco_error_column),
-            coco_error_message.c_str());
-        return m_error_count;
-    }
-
-    mi::mdl::Allocator_builder builder(m_arena.get_allocator());
-    mi::base::Handle<Compilation_unit> comparison_unit(
-        builder.create<Compilation_unit>(
-            m_arena.get_allocator(),
-            &m_global_arena,
-            m_imdl,
-            m_node_types,
-            m_symbol_table,
-            m_type_factory,
-            m_filename,
-            m_comp_options,
-            m_messages,
-            m_def_table));
-
-    std::string rd_error_message;
-    unsigned rd_error_line = 1;
-    unsigned rd_error_column = 1;
-    if (!mdltlc_parse_rd(
-            *comparison_unit.get(),
-            source.data(),
-            source.size(),
-            rd_error_message,
-            rd_error_line,
-            rd_error_column)) {
-        std::string msg("hand-written MDLTL parser failed on input accepted by Coco/R: ");
-        msg += rd_error_message;
-        this->error(Location(Location::OWNER_FILE_IDX, rd_error_line, rd_error_column), msg.c_str());
-        return m_error_count;
-    }
-
-    Mdltlc_ast_compare_result compare_result;
-    if (!mdltlc_compare_asts(m_rulesets, comparison_unit->get_rulesets(), compare_result)) {
-        std::string msg = compare_result.message();
-        this->error(
-            Location(Location::OWNER_FILE_IDX, compare_result.line, compare_result.column),
-            msg.c_str());
+            Location(Location::OWNER_FILE_IDX, error_line, error_column),
+            error_message.c_str());
         return m_error_count;
     }
 

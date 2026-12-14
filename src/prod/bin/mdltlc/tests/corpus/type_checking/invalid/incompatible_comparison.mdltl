@@ -1,0 +1,5 @@
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+rules Comparison topdown {
+    diffuse_reflection_bsdf(tint, roughness) --> diffuse_reflection_bsdf(tint, roughness)
+        if roughness == true; // expect-error: type mismatch in comparison operation
+}

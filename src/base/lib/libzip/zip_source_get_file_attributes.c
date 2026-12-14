@@ -1,9 +1,9 @@
 /*
   zip_source_get_file_attributes.c -- get attributes for file from source
-  Copyright (C) 2020 Dieter Baron and Thomas Klausner
+  Copyright (C) 2020-2024 Dieter Baron and Thomas Klausner
 
   This file is part of libzip, a library to manipulate ZIP archives.
-  The authors can be contacted at <libzip@nih.at>
+  The authors can be contacted at <info@libzip.org>
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -33,14 +33,12 @@
 
 #include "zipint.h"
 
-ZIP_EXTERN void
-zip_file_attributes_init(zip_file_attributes_t *attributes) {
+ZIP_EXTERN void zip_file_attributes_init(zip_file_attributes_t *attributes) {
     attributes->valid = 0;
     attributes->version = 1;
 }
 
-int
-zip_source_get_file_attributes(zip_source_t *src, zip_file_attributes_t *attributes) {
+int zip_source_get_file_attributes(zip_source_t *src, zip_file_attributes_t *attributes) {
     if (src->source_closed) {
         return -1;
     }
@@ -60,8 +58,10 @@ zip_source_get_file_attributes(zip_source_t *src, zip_file_attributes_t *attribu
     if (ZIP_SOURCE_IS_LAYERED(src)) {
         zip_file_attributes_t lower_attributes;
 
+        zip_file_attributes_init(&lower_attributes);
+
         if (zip_source_get_file_attributes(src->src, &lower_attributes) < 0) {
-            _zip_error_set_from_source(&src->error, src->src);
+            zip_error_set_from_source(&src->error, src->src);
             return -1;
         }
 
@@ -88,8 +88,8 @@ zip_source_get_file_attributes(zip_source_t *src, zip_file_attributes_t *attribu
         }
         if ((lower_attributes.valid & ZIP_FILE_ATTRIBUTES_GENERAL_PURPOSE_BIT_FLAGS)) {
             if (attributes->valid & ZIP_FILE_ATTRIBUTES_GENERAL_PURPOSE_BIT_FLAGS) {
-		/* only take from lower level what is not defined at current level */
-		lower_attributes.general_purpose_bit_mask &= ~attributes->general_purpose_bit_mask;
+                /* only take from lower level what is not defined at current level */
+                lower_attributes.general_purpose_bit_mask &= ~attributes->general_purpose_bit_mask;
 
                 attributes->general_purpose_bit_flags |= lower_attributes.general_purpose_bit_flags & lower_attributes.general_purpose_bit_mask;
                 attributes->general_purpose_bit_mask |= lower_attributes.general_purpose_bit_mask;

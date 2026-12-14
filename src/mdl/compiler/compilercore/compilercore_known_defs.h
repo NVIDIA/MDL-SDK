@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file
 /// \brief Definition of compiler known types, state variables, state functions, etc.
@@ -1440,6 +1416,18 @@ BUILTIN_ENUM_BEGIN(tex_gamma_mode, BUILD_TYPE_ONLY)
     ENUM_VALUE(tex_gamma_mode, gamma_srgb,    2, 0)
 BUILTIN_ENUM_END(tex_gamma_mode)
 
+// This struct is declared in ::color_space, but texture type constructors are
+// builtin and must be able to reference it in every module.
+BUILTIN_STRUCT_BEGIN(color_space, BUILD_TYPE_ONLY)
+    STRUCT_FIELD(color_space,, float2, red_primary,   SINCE_1_12)
+    STRUCT_FIELD(color_space,, float2, green_primary, SINCE_1_12)
+    STRUCT_FIELD(color_space,, float2, blue_primary,  SINCE_1_12)
+    STRUCT_FIELD(color_space,, float2, white_point,   SINCE_1_12)
+    STRUCT_FIELD(color_space,, float,  gamma,         SINCE_1_12)
+    STRUCT_FIELD(color_space,, float,  linear_bias,   SINCE_1_12)
+    STRUCT_FIELD(color_space,, float2, adaptation_white_point, SINCE_1_12)
+BUILTIN_STRUCT_END(color_space)
+
 BUILTIN_TYPE_BEGIN(texture_2d, 0)
     // default constructor
     CONSTRUCTOR(IMPLICIT, texture_2d, ARG0(), DS_INVALID_REF_CONSTRUCTOR, 0)
@@ -1457,7 +1445,14 @@ BUILTIN_TYPE_BEGIN(texture_2d, 0)
             UARG(string, name,),
             UDEFARG(tex_gamma_mode, gamma,, EXPR_TEX_ENUM(gamma_default)),
             CDEFARG(string, selector,, EXPR_LITERAL(""))),
-        DS_TEXTURE_CONSTRUCTOR, SINCE_1_7)
+        DS_TEXTURE_CONSTRUCTOR, SINCE_1_7 | REMOVED_1_12)
+    // resource constructor since MDL 1.12
+    CONSTRUCTOR(EXPLICIT, texture_2d,
+        ARG3(
+            UARG(string, name,),
+            UARG(color_space, color_space,),
+            CDEFARG(string, selector,, EXPR_LITERAL(""))),
+        DS_TEXTURE_CONSTRUCTOR, SINCE_1_12)
 BUILTIN_TYPE_END(texture_2d)
 
 BUILTIN_TYPE_BEGIN(texture_3d, 0)
@@ -1477,7 +1472,14 @@ BUILTIN_TYPE_BEGIN(texture_3d, 0)
             UARG(string, name,),
             UDEFARG(tex_gamma_mode, gamma,, EXPR_TEX_ENUM(gamma_default)),
             CDEFARG(string, selector, , EXPR_LITERAL(""))),
-        DS_TEXTURE_CONSTRUCTOR, SINCE_1_7)
+        DS_TEXTURE_CONSTRUCTOR, SINCE_1_7 | REMOVED_1_12)
+    // resource constructor since MDL 1.12
+    CONSTRUCTOR(EXPLICIT, texture_3d,
+        ARG3(
+            UARG(string, name,),
+            UARG(color_space, color_space,),
+            CDEFARG(string, selector, , EXPR_LITERAL(""))),
+        DS_TEXTURE_CONSTRUCTOR, SINCE_1_12)
 BUILTIN_TYPE_END(texture_3d)
 
 BUILTIN_TYPE_BEGIN(texture_cube, 0)
@@ -1490,7 +1492,13 @@ BUILTIN_TYPE_BEGIN(texture_cube, 0)
         ARG2(
             UARG(string, name,),
             UDEFARG(tex_gamma_mode, gamma,, EXPR_TEX_ENUM(gamma_default))),
-        DS_TEXTURE_CONSTRUCTOR, 0)
+        DS_TEXTURE_CONSTRUCTOR, REMOVED_1_12)
+    // resource constructor since MDL 1.12
+    CONSTRUCTOR(EXPLICIT, texture_cube,
+        ARG2(
+            UARG(string, name,),
+            UARG(color_space, color_space,)),
+        DS_TEXTURE_CONSTRUCTOR, SINCE_1_12)
 BUILTIN_TYPE_END(texture_cube)
 
 BUILTIN_TYPE_BEGIN(texture_ptex, 0)
@@ -1503,7 +1511,13 @@ BUILTIN_TYPE_BEGIN(texture_ptex, 0)
         ARG2(
             UARG(string, name,),
             UDEFARG(tex_gamma_mode, gamma,, EXPR_TEX_ENUM(gamma_default))),
-        DS_TEXTURE_CONSTRUCTOR, 0)
+        DS_TEXTURE_CONSTRUCTOR, REMOVED_1_12)
+    // resource constructor since MDL 1.12
+    CONSTRUCTOR(EXPLICIT, texture_ptex,
+        ARG2(
+            UARG(string, name,),
+            UARG(color_space, color_space,)),
+        DS_TEXTURE_CONSTRUCTOR, SINCE_1_12)
 BUILTIN_TYPE_END(texture_ptex)
 
 // Material ----------------------------------------------------------------------

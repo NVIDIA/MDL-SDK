@@ -1,0 +1,3 @@
+mdl 1.11;
+
+export texture_2d passthrough(uniform texture_2d tex) = tex;

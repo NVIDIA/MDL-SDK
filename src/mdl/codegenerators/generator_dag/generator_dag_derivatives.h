@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_DAG_DERIVATIVES_H
@@ -216,15 +192,26 @@ public:
     IValue const *create_dual_comp_zero(IType const *type);
 
 private:
+    /// Clamp the negative components of a color valued node to zero.
+    ///
+    /// \param arg  the color valued node
+    ///
+    /// \returns the node itself if it is known to be non-negative already, else a node
+    ///          computing math::max(arg, 0.0f)
+    DAG_node const *clamp_color_to_non_negative(DAG_node const *arg);
+
     /// Apply spectral conversion to an argument using a known conversion semantic.
     ///
-    /// \param conv_semantic  the spectral conversion intrinsic to apply, or DS_UNKNOWN for none
-    /// \param arg            the argument node
+    /// \param conv_semantic   the spectral conversion intrinsic to apply, or DS_UNKNOWN for none
+    /// \param arg             the argument node
+    /// \param clamp_negative  if true, clamp negative components of \p arg to zero before the
+    ///                        conversion is applied
     ///
     /// \returns the argument node, potentially wrapped in a spectral conversion call
     DAG_node const *apply_spectral_conversion(
         IDefinition::Semantics  conv_semantic,
-        DAG_node const         *arg);
+        DAG_node const         *arg,
+        bool                    clamp_negative);
 
     /// Apply spectral conversion to an argument if needed.
     ///
@@ -278,26 +265,32 @@ private:
 /// SID_MATERIAL_VOLUME, df::color_bsdf_component, df::color_edf_component). BSDF/EDF/VDF call
 /// semantics are not considered here; use the DAG_call overload for those.
 ///
-/// \param struct_type  the struct type of the containing value or call
-/// \param param_name   the name of the field
+/// \param struct_type     the struct type of the containing value or call
+/// \param param_name      the name of the field
+/// \param clamp_negative  if non-NULL, receives true if negative components of the RGB value
+///                        must be clamped to zero before the conversion is applied
 ///
 /// \returns one of DS_INTRINSIC_DAG_RGB_TO_SPECTRAL_*, or DS_UNKNOWN if no conversion is needed
 IDefinition::Semantics get_spectral_conversion_type(
     IType_struct const *struct_type,
-    char const         *param_name);
+    char const         *param_name,
+    bool               *clamp_negative = NULL);
 
 /// Determine which spectral conversion intrinsic should be applied to a color parameter of a
 /// DAG call.
 ///
-/// \param call        the call containing the parameter
-/// \param param_name  the name of the parameter
-/// \param param_type  the type of the parameter
+/// \param call            the call containing the parameter
+/// \param param_name      the name of the parameter
+/// \param param_type      the type of the parameter
+/// \param clamp_negative  if non-NULL, receives true if negative components of the RGB value
+///                        must be clamped to zero before the conversion is applied
 ///
 /// \returns one of DS_INTRINSIC_DAG_RGB_TO_SPECTRAL_*, or DS_UNKNOWN if no conversion is needed
 IDefinition::Semantics get_spectral_conversion_type(
     DAG_call const *call,
     char const     *param_name,
-    IType const    *param_type);
+    IType const    *param_type,
+    bool           *clamp_negative = NULL);
 
 }  // mdl
 }  // mi

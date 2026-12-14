@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2014-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -1259,14 +1235,18 @@ bool MDL_name_mangler::demangle(char const *mangled_name, size_t len)
                 bool skip_parameter = false;
 
                 // skip reference and const qualifiers and pointers
-                char const *qualifier_start = ptr;
                 int num_qualifiers = 0;
                 int skip_from_qualifier = 0x7fffffff;
                 string qualifiers(m_alloc);
+                // the 'R'/'K'/'P' qualifier letters in the order they were encountered,
+                // with any vendor-extended 'U' qualifiers (e.g. uniform/varying) filtered
+                // out, since those are resolved into "qualifiers" above instead
+                string plain_qualifiers(m_alloc);
                 while (ptr < endptr && (*ptr == 'R' || *ptr == 'K' || *ptr == 'P' || *ptr == 'U')) {
                     if (*ptr == 'P') {
                         skip_parameter = true;
                         skip_from_qualifier = num_qualifiers;
+                        plain_qualifiers += *ptr;
                     } else if (*ptr == 'U') {
                         ++ptr;
                         string qualifier(m_alloc);
@@ -1277,6 +1257,8 @@ bool MDL_name_mangler::demangle(char const *mangled_name, size_t len)
                         qualifiers += ' ';
                         --ptr;
                         skip_from_qualifier = num_qualifiers;
+                    } else {
+                        plain_qualifiers += *ptr;
                     }
                     ++ptr, ++num_qualifiers;
                 }
@@ -1388,9 +1370,10 @@ bool MDL_name_mangler::demangle(char const *mangled_name, size_t len)
                     ++ptr;
 
                     // map "char const *" to string
-                    if (num_qualifiers == 2 &&
-                        qualifier_start[0] == 'P' &&
-                        qualifier_start[1] == 'K')
+                    // (a preceding vendor-extended 'U' qualifier, e.g. from a MDL
+                    // "uniform"/"varying" string parameter, has already been filtered
+                    // out of plain_qualifiers and does not affect this check)
+                    if (plain_qualifiers == "PK")
                     {
                         name = "string";
 
@@ -1615,6 +1598,9 @@ string DAG_mangler::mangle(
             break;
         case IMDL::MDL_VERSION_1_11:
             m_printer.print("$1.10");
+            break;
+        case IMDL::MDL_VERSION_1_12:
+            m_printer.print("$1.11");
             break;
         case IMDL::MDL_VERSION_EXP:
             m_printer.print("$99.99");

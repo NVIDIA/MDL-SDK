@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 # name of the target and the resulting library
@@ -70,11 +46,21 @@ set(PROJECT_HEADERS
     "compilercore_cc_conf.h"
     "compilercore_checker.h"
     "compilercore_code_cache.h"
+    "compilercore_comment.h"
+    "compilercore_comment_nodes.h"
+    "compilercore_comment_parser.h"
+    "compilercore_comment_replay.h"
     "compilercore_comparator.h"
     "compilercore_cstring_hash.h"
     "compilercore_debug_tools.h"
     "compilercore_def_table.h"
     "compilercore_dependency_graph.h"
+    "compilercore_doc_comment_checker.h"
+    "compilercore_doc_comment_table.h"
+    "compilercore_doxygen_commands.h"
+    "compilercore_doxygen_commands.inl"
+    "compilercore_doxygen_lexer.h"
+    "compilercore_doxygen_parser.h"
     "compilercore_dynamic_memory.h"
     "compilercore_encapsulator.h"
     "compilercore_errors.h"
@@ -88,6 +74,7 @@ set(PROJECT_HEADERS
     "compilercore_hash.h"
     "compilercore_hash_ptr.h"
     "compilercore_known_defs.h"
+    "compilercore_levenshtein_matcher.h"
     "compilercore_malloc_allocator.h"
     "compilercore_mangle.h"
     "compilercore_manifest.h"
@@ -128,11 +115,18 @@ set(PROJECT_SOURCES
     "compilercore_call_graph.cpp"
     "compilercore_checker.cpp"
     "compilercore_code_cache.cpp"
+    "compilercore_comment_nodes.cpp"
+    "compilercore_comment_replay.cpp"
     "compilercore_comparator.cpp"
     "compilercore_debug_tools.cpp"
     "compilercore_declarations.cpp"
     "compilercore_def_table.cpp"
     "compilercore_dependency_graph.cpp"
+    "compilercore_doc_comment_checker.cpp"
+    "compilercore_doc_comment_table.cpp"
+    "compilercore_doxygen_commands.cpp"
+    "compilercore_doxygen_lexer.cpp"
+    "compilercore_doxygen_parser.cpp"
     "compilercore_encapsulator.cpp"
     "compilercore_errors.cpp"
     "compilercore_expressions.cpp"
@@ -144,6 +138,7 @@ set(PROJECT_SOURCES
     "compilercore_half.cpp"
     "compilercore_hash.cpp"
     "compilercore_intrinsic_eval.cpp"
+    "compilercore_levenshtein_matcher.cpp"
     "compilercore_manifest.cpp"
     "compilercore_messages.cpp"
     "compilercore_mdl.cpp"
@@ -213,8 +208,8 @@ add_custom_command(
         ${_GENERATED_DIR}/Scanner.cpp
     COMMAND ${CMAKE_COMMAND} -E echo "Generate Files with COCO ..."
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
-    COMMAND ${coco_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/compilercore_parser.atg -no_misplaced_resolver -frames . -trace FX -o ${_GENERATED_DIR}
-    DEPENDS 
+    COMMAND ${coco_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/compilercore_parser.atg -no_misplaced_resolver -comment_hook -frames . -trace FX -o ${_GENERATED_DIR}
+    DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/compilercore_parser.atg
         ${CMAKE_CURRENT_SOURCE_DIR}/Scanner.frame 
         ${CMAKE_CURRENT_SOURCE_DIR}/Parser.frame 
@@ -230,6 +225,7 @@ set(_STANDARD_MDL
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/anno.mdl
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/state.mdl
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/math.mdl
+    ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/color_space.mdl
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/tex.mdl
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/df.mdl
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/scene.mdl
@@ -238,6 +234,7 @@ set(_STANDARD_MDL
     ${CMAKE_CURRENT_SOURCE_DIR}/../stdmodule/nvidia_baking.mdl
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../shaders/mdl/base/base.mdl
     )
+
 
 target_add_tool_dependency(TARGET ${PROJECT_NAME} TOOL python)
 add_custom_command(

@@ -39,7 +39,7 @@ class MainResolve(UnittestBase):
     def test_resolve_resource_absolute(self):
         config: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
         self.assertIsValidInterface(config)
-        er: pymdlsdk.IMdl_entity_resolver = config.get_entity_resolver()
+        er: pymdlsdk.IMdl_entity_resolver = config.get_builtin_entity_resolver()
         self.assertIsValidInterface(er)
         resourcePath: str = "/nvidia/sdk_examples/resources/example_roughness.png"
         resolved_resource: pymdlsdk.IMdl_resolved_resource = er.resolve_resource(
@@ -59,7 +59,7 @@ class MainResolve(UnittestBase):
         config: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
         imageApi: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
         self.assertIsValidInterface(config)
-        er: pymdlsdk.IMdl_entity_resolver = config.get_entity_resolver()
+        er: pymdlsdk.IMdl_entity_resolver = config.get_builtin_entity_resolver()
         self.assertIsValidInterface(er)
 
         # resolve first
@@ -225,7 +225,7 @@ class MainResolve(UnittestBase):
     def resolve_module(self, mdlName) -> str:
         config: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
         self.assertIsValidInterface(config)
-        er: pymdlsdk.IMdl_entity_resolver = config.get_entity_resolver()
+        er: pymdlsdk.IMdl_entity_resolver = config.get_builtin_entity_resolver()
         self.assertIsValidInterface(er)
         resolved_module: pymdlsdk.IMdl_resolved_module = er.resolve_module(mdlName, None, None, 0, 0, None)
         self.assertIsValidInterface(resolved_module)
@@ -243,7 +243,7 @@ class MainResolve(UnittestBase):
     def test_resolve_resource_relative(self):
         config: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
         self.assertIsValidInterface(config)
-        er: pymdlsdk.IMdl_entity_resolver = config.get_entity_resolver()
+        er: pymdlsdk.IMdl_entity_resolver = config.get_builtin_entity_resolver()
         self.assertIsValidInterface(er)
         resourcePath: str = "resources/metal_cast_iron_roughness.png"
         ownerName: str = "::nvidia::sdk_examples::tutorials_distilling"
@@ -280,7 +280,7 @@ class MainResolve(UnittestBase):
             if isinstance(a, pymdlsdk.IReader):
                 self.assertFalse(a.supports_lookahead())  # not implemented
             self.assertZero(a.get_error_number())
-            self.assertTrue(a.get_error_message() == 'No error' or a.get_error_message() == 'Success')  # depends on the OS, please check `get_error_number` first.
+            self.assertEqual(a.get_error_message(), os.strerror(0))  # depends on the OS, please check `get_error_number` first.
             self.assertNotEqual(a.get_file_size(), 0)
             self.assertFalse(a.eof())
             self.assertTrue(a.seek_end())

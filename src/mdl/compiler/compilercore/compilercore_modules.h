@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_MODULES_H
@@ -37,6 +13,7 @@
 
 #include "compilercore_cc_conf.h"
 #include "compilercore_allocator.h"
+#include "compilercore_comment.h"
 #include "compilercore_memory_arena.h"
 #include "compilercore_factories.h"
 #include "compilercore_messages.h"
@@ -49,11 +26,18 @@ namespace mi {
 namespace mdl {
 
 class Analysis;
+class Comment_run;
+class Doc_comment_checker;
+class Doc_comment_table;
 class File_resolver;
 class MDL;
 class Module_serializer;
 class Module_deserializer;
 class IResource_restriction_handler;
+
+namespace doc {
+class Full_comment;
+}
 
 /// An interface that allows to modify cloned AST.
 class IClone_modifier
@@ -144,15 +128,16 @@ class Module MDL_FINAL : public Allocator_interface_implement<IModule>
 public:
     /// Special module property flags.
     enum Module_flags {
-        MF_STANDARD   = 0,      ///< Standard flags.
-        MF_IS_STDLIB  = 1 << 0, ///< This is a standard library module.
-        MF_IS_BUILTIN = 1 << 1, ///< This is the builtins module.
-        MF_IS_OWNED   = 1 << 2, ///< This module is owned by the compiler.
-        MF_IS_DEBUG   = 1 << 3, ///< This is the debug module.
-        MF_IS_NATIVE  = 1 << 4, ///< This module is native.
-        MF_IS_HASHED  = 1 << 5, ///< This module has function hashes.
-        MF_IS_MDLE    = 1 << 6, ///< This is an MDLE module.
-        MF_IS_FOREIGN = 1 << 7, ///< This module is converted from a foreign language.
+        MF_STANDARD     = 0,      ///< Standard flags.
+        MF_IS_STDLIB    = 1 << 0, ///< This is a standard library module.
+        MF_IS_BUILTIN   = 1 << 1, ///< This is the builtins module.
+        MF_IS_OWNED     = 1 << 2, ///< This module is owned by the compiler.
+        MF_IS_DEBUG     = 1 << 3, ///< This is the debug module.
+        MF_IS_NATIVE    = 1 << 4, ///< This module is native.
+        MF_IS_HASHED    = 1 << 5, ///< This module has function hashes.
+        MF_IS_MDLE      = 1 << 6, ///< This is an MDLE module.
+        MF_IS_FOREIGN   = 1 << 7, ///< This module is converted from a foreign language.
+        MF_HAS_COMMENTS = 1 << 8, ///< The module has comments.
     };  // can be or'ed
 
     typedef set<Function_hash>::Type Function_hash_set;
@@ -537,6 +522,72 @@ public:
         return m_is_native;
     }
 
+    /// Returns true if this module has comments.
+    ///
+    /// If true, the comments were collected while the module was parsed, and are available
+    /// via get_comment_count() and get_comment(). If false, the comments were not collected,
+    /// so there are none available, even if the source text contains comments.
+    bool has_comments() const {
+        return m_has_comments;
+    }
+
+    /// Get the number of comments of this module.
+    size_t get_comment_count() const;
+
+    /// Get the comment at the given index. The comments are in source order. The text of the
+    /// comment is zero terminated and owned by the module.
+    ///
+    /// \param index  the index of the comment
+    ///
+    /// \return the comment at the given index or NULL if index is out of range
+    Comment const *get_comment(size_t index) const;
+
+    /// Add a comment to this module. Must be called in source order, only while the module
+    /// is parsed and only if has_comments() is true.
+    ///
+    /// \param comment  the comment to add, its text is copied to the module
+    void add_comment(Comment const &comment);
+
+    /// Parse and check the documentation comments of all top-level declarations of this module.
+    ///
+    /// The comment of a declaration is found by its position (see Doc_comment_table for the
+    /// rules) and attached to the definitions that the declaration introduces, a constant
+    /// declaration with several names documents all of them. The problems of a comment are
+    /// reported as warnings of the message class 'D' to the messages of this module: the problems
+    /// of its text, and what the comment says about the declaration (see Doc_comment_checker).
+    ///
+    /// A function or a material can have a prototype and a definition, each is a declaration with
+    /// its own definition (see IDefinition::get_prototype_declaration()). The comment of the
+    /// definition is the one that counts. If only the prototype has a comment, the definition gets
+    /// it. If both have a comment, the one of the prototype is ignored, this is reported.
+    ///
+    /// Must be called exactly once, by the compiler, when the module was parsed and analyzed and
+    /// before it is handed out. Afterwards the module does not change anymore. Does nothing if the
+    /// module has no comments (see has_comments()).
+    void parse_doc_comments();
+
+    /// Get the documentation comment of a definition of this module.
+    ///
+    /// The comments were parsed when the module was loaded, see parse_doc_comments(). This only
+    /// looks the result up, the module is not changed, so the method can be called by several
+    /// threads at the same time. The tree is owned by the module.
+    ///
+    /// \param definition  a definition of this module, introduced by a top-level declaration, or
+    ///                    the definition of a field of a struct or a value of an enum
+    ///
+    /// \return the parsed comment, or NULL if the module has no comments (see has_comments()), the
+    ///         definition has no documentation comment, or the comment is not a Doxygen comment
+    doc::Full_comment const *get_doc_comment(Definition const *definition) const;
+
+    /// Get the documentation comment of the module declaration of this module.
+    ///
+    /// The module declaration has no definition, so it cannot be asked for with
+    /// get_doc_comment(). Otherwise like get_doc_comment().
+    ///
+    /// \return the parsed comment, or NULL if the module has no comments (see has_comments()), has
+    ///         no module declaration, or the declaration has no documentation comment
+    doc::Full_comment const *get_module_doc_comment() const;
+
     /// Returns true if this is a owned module (by the compiler).
     bool is_compiler_owned() const {
         return m_is_compiler_owned;
@@ -574,6 +625,20 @@ public:
         int  minor,
         bool enable_mdl_next,
         bool enable_experimental);
+
+    /// Get the position of the version statement "mdl X.Y;", from the "mdl" to the ';'.
+    ///
+    /// A comment that begins in front of it is a header comment of the module. The position is
+    /// invalid if it is not known, for example if the module was not loaded from a source.
+    Position const &get_version_statement_position() const {
+        return m_version_statement_position;
+    }
+
+    /// Set the position of the version statement. Must be called only while the module is
+    /// parsed.
+    ///
+    /// \param position  the position of the statement
+    void set_version_statement_position(Position const &position);
 
     /// Access messages.
     Messages_impl &access_messages_impl();
@@ -1200,6 +1265,47 @@ private:
     /// \param deserializer  the module deserializer
     void deserialize_ast(Module_deserializer &deserializer);
 
+    /// Serialize the comments of this module. Nothing is written for the trees of the
+    /// documentation comments, they are derived data and built again after deserialization.
+    ///
+    /// \param serializer  the module serializer
+    void serialize_comments(Module_serializer &serializer) const;
+
+    /// Deserialize the comments of this module, see serialize_comments().
+    ///
+    /// \param deserializer  the module deserializer
+    void deserialize_comments(Module_deserializer &deserializer);
+
+    /// Parse the documentation comments of all top-level declarations, the work of
+    /// parse_doc_comments().
+    ///
+    /// \param messages  receives the warnings about the comments
+    void build_doc_comments(Messages_impl &messages);
+
+    /// Parse the comments of a run, the work of build_doc_comments().
+    ///
+    /// \param run       a run of comments of this module
+    /// \param messages  receives the warnings of the parser
+    ///
+    /// \return the parsed comment, or NULL if it is not a Doxygen comment
+    doc::Full_comment const *parse_doc_comment_run(
+        Comment_run const &run,
+        Messages_impl     &messages);
+
+    /// Parse and check the documentation comments of the members of a struct or an enum
+    /// declaration and remember them for the definitions of the members, the work of
+    /// build_doc_comments(). Does nothing for any other declaration.
+    ///
+    /// \param declaration  a top-level declaration of this module
+    /// \param table        tells which comments document the members
+    /// \param checker      checks a comment
+    /// \param messages     receives the warnings about the comments
+    void build_member_doc_comments(
+        IDeclaration const        &declaration,
+        Doc_comment_table const   &table,
+        Doc_comment_checker const &checker,
+        Messages_impl             &messages);
+
     /// Get the module for a given module id.
     ///
     /// \param id      the ID of the module
@@ -1307,6 +1413,9 @@ private:
     /// Set if this module has function hashes.
     bool m_is_hashed;
 
+    /// Set if this module has comments.
+    bool m_has_comments;
+
     /// Set if this module is deprecated.
     bool m_is_deprecated;
 
@@ -1316,7 +1425,7 @@ private:
     /// The MDL language version.
     IMDL::MDL_version m_mdl_version;
 
-    /// The compiler Messages of this module
+    /// The compiler Messages of this module.
     Messages_impl m_msg_list;
 
     /// The symbol table of this module.
@@ -1363,17 +1472,38 @@ private:
     /// If vector of all builtins, if this is the ::std module.
     Export_vector m_builtin_definitions;
 
+    // ----- Comments -----
+    typedef vector<Comment>::Type Comment_vector;
+
+    /// The comments of the module in source order, only filled if m_has_comments is set.
+    Comment_vector m_comments;
+
+    /// The position of the version statement "mdl X.Y;" from its "mdl" to its ';', invalid
+    /// (see Position_impl::is_invalid()) if not set. Serialized with the comments.
+    Position_impl m_version_statement_position;
+
+    typedef ptr_hash_map<Definition const, doc::Full_comment const *>::Type Doc_comment_map;
+
+    /// The documentation comments that were parsed, by definition. A definition without a
+    /// documentation comment is not in the map. Filled by parse_doc_comments(), never changed
+    /// afterwards. The trees are allocated in the arena of the module.
+    Doc_comment_map m_doc_comments;
+
+    /// The documentation comment of the module declaration, NULL if there is none. Set by
+    /// parse_doc_comments(), never changed afterwards.
+    doc::Full_comment const *m_module_doc_comment;
+
     typedef map<Definition const *, IValue_string const *>::Type Deprecated_msg_map;
 
     /// Contains deprecated messages for entities defined or imported in this module.
     Deprecated_msg_map m_deprecated_msg_map;
 
-    typedef Arena_vector<Archive_version>::Type Arc_version_vec;
-
     // ----- archive info -----
 
     /// The MDL version of the archive.
     IMDL::MDL_version m_arc_mdl_version;
+
+    typedef Arena_vector<Archive_version>::Type Arc_version_vec;
 
     /// The archive versions if any.
     Arc_version_vec m_archive_versions;
@@ -1419,6 +1549,40 @@ IType_name *create_type_name(
 IExpression const *promote_expressions_to_mdl_version(
     IModule           *owner,
     IExpression const *expr);
+
+/// Compute the parameter transforms needed when a call (represented by a definition)
+/// will be promoted from one MDL version to a target version.
+///
+/// \param[in]  dst_version  the target version
+/// \param[in]  src_version  the version of the source module (that owns the call)
+/// \param[in]  def          the call definition
+/// \param[out] xforms       receives the parameter transforms
+///
+/// \return the semantic effect of the promotion (e.g. call another bsdf function)
+Promotion_semantic get_promotion_rules(
+    IMDL::MDL_version   dst_version,
+    IMDL::MDL_version   src_version,
+    IDefinition const   *def,
+    Param_transform_vec &xforms);
+
+/// Promote a call reference from a given MDL version to the target MDL version.
+///
+/// \param[in]  dst_mod      the target module
+/// \param[in]  src_version  the version of the source module (that owns the call)
+/// \param[in]  ref          the callee reference
+/// \param[in]  modifier     a clone modifier for cloning expressions
+/// \param[out] xforms       output: parameter transforms to apply to the call arguments
+/// \param[out] semantic     output: semantic effect of the promotion
+///                          (e.g. call another bsdf function instead of fresnel_layer())
+///
+/// \return the (potentially modified) callee reference
+IExpression_reference const *promote_call_reference(
+    Module                      &dst_mod,
+    IMDL::MDL_version           src_version,
+    IExpression_reference const *ref,
+    IClone_modifier             *modifier,
+    Param_transform_vec         &xforms,
+    Promotion_semantic          &semantic);
 
 /// Apply parameter transforms to build the arguments of a promoted call.
 ///

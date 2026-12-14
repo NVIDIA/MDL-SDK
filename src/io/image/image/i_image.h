@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /// Important abstract interfaces in the IMAGE module are
@@ -78,6 +54,7 @@
 
 #include <mi/base/handle.h>
 #include <mi/base/interface_declare.h>
+#include <mi/neuraylib/vector_typedefs.h>
 
 #include <string>
 #include <vector>
@@ -90,6 +67,7 @@ class IMap;
 namespace neuraylib {
 class IBuffer;
 class ICanvas;
+class IColor_space;
 class IImage_plugin;
 class IReader;
 class ITile;
@@ -104,6 +82,120 @@ namespace SYSTEM { class Module_registration_entry; }
 namespace SERIAL { class Serializer; class Deserializer; }
 
 namespace IMAGE {
+
+/// \name Canonical color space properties
+///
+/// Keep in sync with src/mdl/compiler/stdmodule/color_space.mdl and
+/// src/shaders/plugin/openimageio/openimageio_utilities.cpp.
+//@{
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_REC709     = { 0.640f, 0.330f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_REC709   = { 0.300f, 0.600f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_REC709    = { 0.150f, 0.060f };
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_AP1        = { 0.713f, 0.293f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_AP1      = { 0.165f, 0.830f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_AP1       = { 0.128f, 0.044f };
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_AP0        = { 0.73470f, 0.26530f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_AP0      = { 0.0f, 1.0f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_AP0       = { 0.00010f, -0.07700f };
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_P3D65      = { 0.680f, 0.320f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_P3D65    = { 0.265f, 0.690f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_P3D65     = { 0.150f, 0.060f };
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_REC2020    = { 0.708f, 0.292f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_REC2020  = { 0.170f, 0.797f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_REC2020   = { 0.131f, 0.046f };
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_ADOBERGB   = { 0.640f, 0.330f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_ADOBERGB = { 0.210f, 0.710f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_ADOBERGB  = { 0.150f, 0.060f };
+
+const mi::Float32_2_struct COLOR_SPACE_RED_PRIMARY_CIEXYZ     = { 1.0f, 0.0f };
+const mi::Float32_2_struct COLOR_SPACE_GREEN_PRIMARY_CIEXYZ   = { 0.0f, 1.0f };
+const mi::Float32_2_struct COLOR_SPACE_BLUE_PRIMARY_CIEXYZ    = { 0.0f, 0.0f };
+
+const mi::Float32_2_struct COLOR_SPACE_WHITE_POINT_D60        = { 0.32168f, 0.33767f };
+const mi::Float32_2_struct COLOR_SPACE_WHITE_POINT_D65        = { 0.3127f, 0.3290f };
+const mi::Float32_2_struct COLOR_SPACE_WHITE_POINT_E          = { 1.0f/3.0f, 1.0f/3.0f };
+
+const mi::Float32 COLOR_SPACE_GAMMA_DATA            =  0.0f;
+const mi::Float32 COLOR_SPACE_GAMMA_METADATA        = -1.0f;
+const mi::Float32 COLOR_SPACE_GAMMA_LEGACY          = -2.0f;
+const mi::Float32 COLOR_SPACE_GAMMA_LINEAR          =  1.0f;
+const mi::Float32 COLOR_SPACE_GAMMA_G18             =  1.8f;
+const mi::Float32 COLOR_SPACE_GAMMA_G22             =  2.2f;
+const mi::Float32 COLOR_SPACE_GAMMA_G24             =  2.4f;
+const mi::Float32 COLOR_SPACE_GAMMA_ADOBERGB        = 563.0f / 256.0f;
+const mi::Float32 COLOR_SPACE_GAMMA_SRGB            =  2.4f;
+const mi::Float32 COLOR_SPACE_GAMMA_PROJECTION_SRGB = COLOR_SPACE_GAMMA_G22;
+
+const mi::Float32 COLOR_SPACE_LINEAR_BIAS_NONE        =  0.0f;
+const mi::Float32 COLOR_SPACE_LINEAR_BIAS_SRGB        =  0.055f;
+const mi::Float32 COLOR_SPACE_LINEAR_BREAKPOINT_SRGB  =  0.0031308f;
+const mi::Float32 COLOR_SPACE_ENCODED_BREAKPOINT_SRGB =  0.04045f;
+const mi::Float32 COLOR_SPACE_OFFSET_SRGB             =  0.055f;
+const mi::Float32 COLOR_SPACE_SCALE_SRGB              =  1.055f;
+const mi::Float32 COLOR_SPACE_LINEAR_SLOPE_SRGB       = 12.92f;
+
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_AP1       = "::color_space::cs_lin_ap1";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_AP0       = "::color_space::cs_lin_ap0";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_REC709    = "::color_space::cs_lin_rec709";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_P3D65     = "::color_space::cs_lin_p3d65";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_REC2020   = "::color_space::cs_lin_rec2020";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_ADOBERGB  = "::color_space::cs_lin_adobergb";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_CIEXYZD65 = "::color_space::cs_lin_ciexyzd65";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_REC709   = "::color_space::cs_srgb_rec709";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_G24_REC709    = "::color_space::cs_g24_rec709";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_G22_REC709    = "::color_space::cs_g22_rec709";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_G18_REC709    = "::color_space::cs_g18_rec709";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_AP1      = "::color_space::cs_srgb_ap1";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_G22_AP1       = "::color_space::cs_g22_ap1";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_P3D65    = "::color_space::cs_srgb_p3d65";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_G22_ADOBERGB  = "::color_space::cs_g22_adobergb";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_DATA          = "::color_space::cs_data";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_METADATA      = "::color_space::cs_metadata";
+const char* const COLOR_SPACE_ORIGIN_IDENTIFIER_LEGACY        = "::color_space::cs_legacy";
+
+//@}
+/// \name Free functions around #mi::neuraylib::IColor_space
+///
+/// Primarily intended for callers that do not have the IMAGE module available.
+//@{
+
+/// Creates a color space with the given properties.
+mi::neuraylib::IColor_space* create_color_space(
+    const mi::Float32_2_struct& red_primary,
+    const mi::Float32_2_struct& green_primary,
+    const mi::Float32_2_struct& blue_primary,
+    const mi::Float32_2_struct& white_point,
+    mi::Float32 gamma,
+    mi::Float32 linear_bias,
+    const mi::Float32_2_struct& adaptation_white_point,
+    const char* origin_identifier);
+
+/// Creates a predefined color space from its origin identifier.
+mi::neuraylib::IColor_space* create_color_space( const char* origin_identifier);
+
+/// Creates a color space from a legacy gamma value.
+mi::neuraylib::IColor_space* create_color_space( mi::Float32 gamma);
+
+/// Projects a color space to a legacy gamma value.
+mi::Float32 project_to_gamma( const mi::neuraylib::IColor_space* color_space);
+
+/// Creates a copy of the passed color space.
+mi::neuraylib::IColor_space* clone_color_space(
+    const mi::neuraylib::IColor_space* color_space);
+
+/// Compares two color spaces, ignoring their origin identifiers.
+mi::Sint32 compare_color_spaces(
+    const mi::neuraylib::IColor_space* lhs,
+    const mi::neuraylib::IColor_space* rhs,
+    mi::Float32 epsilon = 0.0f);
+
+//@}
 
 class IMdl_container_callback;
 class IMipmap;
@@ -121,17 +213,16 @@ public:
     // Factory methods to create mipmaps, canvases, and tiles (including file-based ones)
     // ==================================================================================
 
-    /// Creates a memory-based mipmap with given pixel type, width, height, and layers of the
-    /// base level.
+    /// Creates a memory-based mipmap with given pixel type, resolution, layers, and color space of
+    /// the base level.
     ///
     /// \param pixel_type         The desired pixel type.
     /// \param width              The desired width.
     /// \param height             The desired height.
     /// \param layers             The desired number of layers (depth).
     /// \param is_cubemap         Flag that indicates whether this mipmap represents a cubemap.
-    /// \param gamma              The desired gamma value. The special value 0.0 represents the
-    ///                           default gamma which is 1.0 for HDR pixel types and 2.2 for LDR
-    ///                           pixel types.
+    /// \param color_space        The desired color space. A null pointer selects the default color
+    ///                           space for the pixel type.
     /// \return                   The requested mipmap, or \c nullptr in case of invalid pixel type,
     ///                           width, height, layers, or cubemap flag, or memory allocation
     ///                           failures.
@@ -141,7 +232,7 @@ public:
         mi::Uint32 height,
         mi::Uint32 layers = 1,
         bool is_cubemap = false,
-        mi::Float32 gamma = 0.0f) const = 0;
+        const mi::neuraylib::IColor_space* color_space = nullptr) const = 0;
 
     /// Creates a file-based mipmap that represents the given file on disk.
     ///
@@ -228,28 +319,33 @@ public:
     ///
     /// \param mipmaps            A vector to which the created miplevels are written.
     /// \param base_canvas        The canvas to create the miplevels from.
-    /// \param gamma              An optional gamma value. If this value is different from
-    ///                           zero it is used instead of the canvas gamma.
+    /// \param gamma_override     An optional gamma value used for filtering. If this value is
+    ///                           zero, the base canvas color space is projected to a gamma value
+    ///                           once. The override does not affect the color-space metadata of
+    ///                           the generated levels.
     virtual void create_mipmap(
         std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& mipmaps,
         const mi::neuraylib::ICanvas* base_canvas,
-        mi::Float32 gamma = 0.0f) const = 0;
+        mi::Float32 gamma_override = 0.0f) const = 0;
 
     /// Creates a mipmap from the given canvases.
     ///
     /// This method wraps the given canvases into a mipmap. See the method above for creating them.
     ///
-    /// Note that the canvases are not copied, but shared. See copy_canvas() below if sharing is not
+    /// Note that the canvases are not copied, but shared. See clone_canvas() below if sharing is not
     /// desired.
     ///
     /// \param canvases           The array of canvases to create the mipmap from, starting with the
     ///                           base level.
     /// \param is_cubemap         Flag that indicates whether this mipmap represents a cubemap.
+    /// \param legacy_gamma       Legacy gamma value to preserve, or 0 to derive the default from
+    ///                           the pixel type of the base canvas.
     /// \return                   The requested mipmap, or \c nullptr in case of invalid pointers in
     ///                           \c canvases.
     virtual IMipmap* create_mipmap(
         std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases,
-        bool is_cubemap = false) const = 0;
+        bool is_cubemap = false,
+        mi::Float32 legacy_gamma = 0.0f) const = 0;
 
     /// Creates a dummy mipmap (1x1 pink pixel).
     virtual IMipmap* create_dummy_mipmap() = 0;
@@ -274,9 +370,30 @@ public:
         Pixel_type pixel_type,
         mi::Uint32 width,
         mi::Uint32 height,
+        mi::Uint32 layers,
+        bool is_cubemap,
+        mi::Float32 gamma) const = 0;
+
+    /// Creates a memory-based canvas with given pixel type, resolution, layers, and color space.
+    ///
+    /// \param pixel_type         The desired pixel type.
+    /// \param width              The desired width.
+    /// \param height             The desired height.
+    /// \param layers             The desired number of layers (depth).
+    /// \param is_cubemap         Flag that indicates whether this canvas represents a cubemap.
+    /// \param color_space        The desired color space. A null pointer selects the default color
+    ///                           space for the pixel type, which is \c cs_lin_rec709 for HDR pixel
+    ///                           types and \c cs_g22_rec709 for LDR pixel types.
+    /// \return                   The requested canvas, or \c nullptr in case of invalid pixel type,
+    ///                           width, height, layers, or cubemap flag, or memory allocation
+    ///                           failures.
+    virtual mi::neuraylib::ICanvas* create_canvas(
+        Pixel_type pixel_type,
+        mi::Uint32 width,
+        mi::Uint32 height,
         mi::Uint32 layers = 1,
         bool is_cubemap = false,
-        mi::Float32 gamma = 0.0f) const = 0;
+        const mi::neuraylib::IColor_space* color_space = nullptr) const = 0;
 
     /// Creates a file-based canvas that represents the given file on disk.
     ///
@@ -360,19 +477,19 @@ public:
         mi::Uint32 miplevel = 0,
         mi::Sint32* errors = nullptr) const = 0;
 
-    /// Creates a memory-based canvas with given array of tiles.
+    /// Creates a memory-based canvas with given array of tiles and color space.
     ///
     /// \param tile               The array of tiles the canvas will be made of (in z-direction).
-    ///                           Note that the tiles are not copied, but shared. See copy_tile()
+    ///                           Note that the tiles are not copied, but shared. See clone_tile()
     ///                           below if sharing is not desired.
-    /// \param gamma              The desired gamma value. The special value 0.0 represents the
-    ///                           default gamma which is 1.0 for HDR pixel types and 2.2 for LDR
-    ///                           pixel types. Note that the pixel data itself is not changed.
+    /// \param color_space        The desired color space. A null pointer selects the default color
+    ///                           space for the pixel type. Note that the pixel data itself is not
+    ///                           changed.
     /// \return                   The requested canvas, or \c nullptr in case of invalid \c tile
     ///                           pointers.
     virtual mi::neuraylib::ICanvas* create_canvas(
         const std::vector<mi::base::Handle<mi::neuraylib::ITile>>& tiles,
-        mi::Float32 gamma = 0.0f) const = 0;
+        const mi::neuraylib::IColor_space* color_space = nullptr) const = 0;
 
     /// Creates a tile with given pixel type, width, and height.
     ///
@@ -386,6 +503,26 @@ public:
         mi::Uint32 width,
         mi::Uint32 height) const = 0;
 
+    /// Creates a color space with the given properties.
+    virtual mi::neuraylib::IColor_space* create_color_space(
+        const mi::Float32_2_struct& red_primary,
+        const mi::Float32_2_struct& green_primary,
+        const mi::Float32_2_struct& blue_primary,
+        const mi::Float32_2_struct& white_point,
+        mi::Float32 gamma,
+        mi::Float32 linear_bias,
+        const mi::Float32_2_struct& adaptation_white_point,
+        const char* origin_identifier) const = 0;
+
+    /// Creates a predefined color space from its origin identifier.
+    ///
+    /// Returns \c nullptr if \p origin_identifier is \c nullptr, invalid, or unsupported.
+    virtual mi::neuraylib::IColor_space* create_color_space(
+        const char* origin_identifier) const = 0;
+
+    /// Creates a color space from a legacy gamma value.
+    virtual mi::neuraylib::IColor_space* create_color_space( mi::Float32 gamma) const = 0;
+
     // Methods to create copies of mipmaps, canvases, and tiles
     // ========================================================
 
@@ -397,17 +534,30 @@ public:
     ///
     /// Note that by default only the first mipmap level will actually be copied. The other levels
     /// will be recomputed when needed.
-    virtual IMipmap* copy_mipmap( const IMipmap* other, bool only_first_level = true) const = 0;
+    virtual IMipmap* clone_mipmap( const IMipmap* other, bool only_first_level = true) const = 0;
 
     /// Creates a copy of the passed canvas.
     ///
     /// Note that the copy created by this method is always a memory-based canvas (since there is
     /// no way to find out whether the canvas is file-based or memory-based). If you want to create
     /// a copy of a file-based canvas and know the file name, simply use #create_canvas() instead.
-    virtual mi::neuraylib::ICanvas* copy_canvas( const mi::neuraylib::ICanvas* other) const = 0;
+    virtual mi::neuraylib::ICanvas* clone_canvas( const mi::neuraylib::ICanvas* other) const = 0;
 
     /// Creates a copy of the passed tile.
-    virtual mi::neuraylib::ITile* copy_tile( const mi::neuraylib::ITile* other) const = 0;
+    virtual mi::neuraylib::ITile* clone_tile( const mi::neuraylib::ITile* other) const = 0;
+
+    /// Creates a copy of the passed color space.
+    virtual mi::neuraylib::IColor_space* clone_color_space(
+        const mi::neuraylib::IColor_space* color_space) const = 0;
+
+    /// Compares two color spaces.
+    ///
+    /// The numeric properties are compared lexicographically. The origin identifier is ignored.
+    /// If one argument is \c nullptr, it is ordered before the non-\c nullptr argument.
+    virtual mi::Sint32 compare_color_spaces(
+        const mi::neuraylib::IColor_space* lhs,
+        const mi::neuraylib::IColor_space* rhs,
+        mi::Float32 epsilon = 0.0f) const = 0;
 
     /// Copies pixel data between two mipmaps.
     ///
@@ -502,8 +652,8 @@ public:
         const mi::neuraylib::ITile* tile,
         Pixel_type pixel_type) const = 0;
 
-    // Methods to adjust gamma value of tiles and canvases
-    // ===================================================
+    // Methods to convert gamma values and color spaces of tiles and canvases
+    // ======================================================================
 
     /// Sets the gamma value of a tile and adjusts the pixel data accordingly.
     ///
@@ -523,9 +673,128 @@ public:
     ///       the pixel data is converted forth and back automatically (which needs temporary
     ///       buffers).
     ///
+    /// The old gamma is obtained by projecting the current canvas color space. On success, the
+    /// canvas color space is replaced by the color space created from \p new_gamma.
+    ///
     /// \param canvas           The canvas whose pixel data is to adjust.
     /// \param new_gamma        The new gamma value.
     virtual void adjust_gamma( mi::neuraylib::ICanvas* canvas, mi::Float32 new_gamma) const = 0;
+
+    /// Converts raw floating-point pixel data from one color space to another one.
+    ///
+    /// \param data             The pixel data to convert.
+    /// \param count            The number of pixels in \p data.
+    /// \param channels         The number of channels per pixel to convert (between 1 and 3).
+    /// \param stride           The distance between consecutive pixels in units of #mi::Float32
+    ///                         elements. Must be at least \p channels.
+    /// \param old_color_space  The color space in which the pixel data is currently encoded.
+    /// \param new_color_space  The color space in which the pixel data is to be encoded.
+    /// \param adapt_white_point Indicates whether to adapt between different white points using
+    ///                          Bradford chromatic adaptation.
+    /// \return
+    ///           -  0: Success.
+    ///           - -1: Invalid parameters (one of the pointer arguments is \c nullptr).
+    ///           - -2: Unsupported color space.
+    ///           - -3: Unusable color space.
+    ///           - -5: Invalid channel count or stride.
+    ///
+    /// \see #mi::neuraylib::IImage_api::convert_color_space(mi::neuraylib::ICanvas*,const
+    ///      mi::neuraylib::IColor_space*,const mi::neuraylib::IColor_space*,bool)const for an
+    ///      explanation of unsupported and unusable color spaces.
+    virtual mi::Sint32 convert_color_space(
+        mi::Float32* data,
+        mi::Size count,
+        mi::Size channels,
+        mi::Size stride,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const = 0;
+
+    /// Converts a tile from one color space to another one.
+    ///
+    /// Alpha channels are not affected. Single- and two-channel pixel types only undergo transfer
+    /// function conversion.
+    ///
+    /// \param tile             The tile whose pixel data is to be converted.
+    /// \param old_color_space  The color space in which the pixel data is currently encoded.
+    /// \param new_color_space  The color space in which the pixel data is to be encoded.
+    /// \param adapt_white_point Indicates whether to adapt between different white points using
+    ///                          Bradford chromatic adaptation.
+    /// \return
+    ///           -  0: Success.
+    ///           - -1: Invalid parameters (one of the pointer arguments is \c nullptr).
+    ///           - -2: Unsupported color space.
+    ///           - -3: Unusable color space.
+    ///           - -4: Invalid pixel type.
+    ///
+    /// \see #mi::neuraylib::IImage_api::convert_color_space(mi::neuraylib::ICanvas*,const
+    ///      mi::neuraylib::IColor_space*,const mi::neuraylib::IColor_space*,bool)const for an
+    ///      explanation of unsupported and unusable color spaces.
+    virtual mi::Sint32 convert_color_space(
+        mi::neuraylib::ITile* tile,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const = 0;
+
+    /// Converts a canvas from one color space to another one.
+    ///
+    /// This overload ignores the color space of \p canvas in favor of \p old_color_space.
+    /// On success, the color space of \p canvase is set to \p new_color_space.
+    ///
+    /// Alpha channels are not affected. Single- and two-channel pixel types only undergo transfer
+    /// function conversion.
+    ///
+    /// \param canvas           The canvas whose pixel data is to be converted.
+    /// \param old_color_space  The color space in which the pixel data is currently encoded.
+    /// \param new_color_space  The color space in which the pixel data is to be encoded.
+    /// \param adapt_white_point Indicates whether to adapt between different white points using
+    ///                          Bradford chromatic adaptation.
+    /// \return
+    ///           -  0: Success.
+    ///           - -1: Invalid parameters (one of the pointer arguments is \c nullptr).
+    ///           - -2: Unsupported color space.
+    ///           - -3: Unusable color space.
+    ///           - -4: Invalid pixel type.
+    ///
+    /// \see #mi::neuraylib::IImage_api::convert_color_space(mi::neuraylib::ICanvas*,const
+    ///      mi::neuraylib::IColor_space*,const mi::neuraylib::IColor_space*,bool)const for an
+    ///      explanation of unsupported and unusable color spaces.
+    virtual mi::Sint32 convert_color_space(
+        mi::neuraylib::ICanvas* canvas,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const = 0;
+
+    /// Converts a canvas from one color space to another one.
+    ///
+    /// This overload uses the color space if \p canvas instead of an explicit argument for
+    /// the old color space. On success the color space of \p canvase is set to \p new_color_space.
+    ///
+    /// Alpha channels are not affected. Single- and two-channel pixel types only undergo transfer
+    /// function conversion.
+    ///
+    /// \param canvas           The canvas whose pixel data is to be converted.
+    /// \param new_color_space  The color space in which the pixel data is to be encoded.
+    /// \param adapt_white_point Indicates whether to adapt between different white points using
+    ///                          Bradford chromatic adaptation.
+    /// \return
+    ///           -  0: Success.
+    ///           - -1: Invalid parameters (one of the pointer arguments is \c nullptr).
+    ///           - -2: Unsupported color space.
+    ///           - -3: Unusable color space.
+    ///           - -4: Invalid pixel type.
+    ///
+    /// \see #mi::neuraylib::IImage_api::convert_color_space(mi::neuraylib::ICanvas*,const
+    ///      mi::neuraylib::IColor_space*,const mi::neuraylib::IColor_space*,bool)const for an
+    ///      explanation of unsupported and unusable color spaces.
+    virtual mi::Sint32 convert_color_space(
+        mi::neuraylib::ICanvas* canvas,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const = 0;
+
+    /// Projects a color space to a legacy gamma value.
+    virtual mi::Float32 project_to_gamma(
+        const mi::neuraylib::IColor_space* color_space) const = 0;
 
     // Methods to select "R", "G", "B", or "A" channel of mipmaps, canvases, and tiles
     // ===============================================================================
@@ -573,8 +842,8 @@ public:
     virtual mi::neuraylib::ITile* extract_channel(
         const mi::neuraylib::ITile* tile, const char* selector) const = 0;
 
-    // Methods to serialize/deserialize canvases and tiles
-    // ===================================================
+    // Methods to serialize/deserialize mipmaps, canvases, tiles and color spaces
+    // ==========================================================================
 
     /// Serializes a mipmap to the given serializer.
     ///
@@ -611,6 +880,15 @@ public:
 
     /// Deserializes a tile from the given deserializer.
     virtual mi::neuraylib::ITile* deserialize_tile(
+        SERIAL::Deserializer* deserializer) const = 0;
+
+    /// Serializes a color space to the given serializer.
+    virtual void serialize_color_space(
+        SERIAL::Serializer* serializer,
+        const mi::neuraylib::IColor_space* color_space) const = 0;
+
+    /// Deserializes a color space from the given deserializer.
+    virtual mi::neuraylib::IColor_space* deserialize_color_space(
         SERIAL::Deserializer* deserializer) const = 0;
 
     // Methods to export mipmaps and canvases
@@ -695,8 +973,8 @@ public:
     /// Creates the next miplevel from the given canvas.
     ///
     /// \param prev_canvas      The canvas to create a miplevel from.
-    /// \param gamma_override   Canvas gamma override. If it is different from zero
-    ///                         it is used instead of the canvas gamma.
+    /// \param gamma_override   The gamma value used by the filtering algorithm. The complete
+    ///                         color-space metadata is copied from \p prev_canvas.
     /// \return The canvas created for the next miplevel
     virtual mi::neuraylib::ICanvas* create_miplevel(
         const mi::neuraylib::ICanvas* prev_canvas, float gamma_override) const = 0;

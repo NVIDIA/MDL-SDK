@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -38,6 +14,7 @@
 #include <vector>
 
 #include <mi/neuraylib/icanvas.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/itile.h>
 #include <mi/neuraylib/imdl_backend.h>
 #include <mi/neuraylib/itransaction.h>
@@ -101,32 +78,35 @@ bool are_all_pixels_equal_host(
 
 // Owns one device allocation.
 struct Scoped_dptr {
-    Scoped_dptr() = default;
-    ~Scoped_dptr() { if (p) cuMemFree(p); }
+    explicit Scoped_dptr(const nvcuda::Driver_functions& cuda) : cuda(cuda) {}
+    ~Scoped_dptr() { if (p) cuda.cuMemFree(p); }
     Scoped_dptr(const Scoped_dptr&) = delete;
     Scoped_dptr& operator=(const Scoped_dptr&) = delete;
 
+    const nvcuda::Driver_functions& cuda;
     CUdeviceptr p = 0;
 };
 
 // Owns a CUDA JIT link state. The state also owns the cubin returned by
 // cuLinkComplete, so it must stay alive until cuModuleLoadDataEx has run.
 struct Scoped_link_state {
-    Scoped_link_state() = default;
-    ~Scoped_link_state() { if (state) cuLinkDestroy(state); }
+    explicit Scoped_link_state(const nvcuda::Driver_functions& cuda) : cuda(cuda) {}
+    ~Scoped_link_state() { if (state) cuda.cuLinkDestroy(state); }
     Scoped_link_state(const Scoped_link_state&) = delete;
     Scoped_link_state& operator=(const Scoped_link_state&) = delete;
 
+    const nvcuda::Driver_functions& cuda;
     CUlinkState state = nullptr;
 };
 
 // Owns a loaded CUDA module.
 struct Scoped_module {
-    Scoped_module() = default;
-    ~Scoped_module() { if (handle) cuModuleUnload(handle); }
+    explicit Scoped_module(const nvcuda::Driver_functions& cuda) : cuda(cuda) {}
+    ~Scoped_module() { if (handle) cuda.cuModuleUnload(handle); }
     Scoped_module(const Scoped_module&) = delete;
     Scoped_module& operator=(const Scoped_module&) = delete;
 
+    const nvcuda::Driver_functions& cuda;
     CUmodule handle = nullptr;
 };
 
@@ -148,11 +128,11 @@ struct Scoped_tex_resources {
 // Allocates device memory into `out` and copies `bytes` from `src`.
 bool gpu_dup(Scoped_dptr &out, const void *src, size_t bytes)
 {
-    if (cuMemAlloc(&out.p, bytes) != CUDA_SUCCESS) {
+    if (out.cuda.cuMemAlloc(&out.p, bytes) != CUDA_SUCCESS) {
         out.p = 0;
         return false;
     }
-    return cuMemcpyHtoD(out.p, src, bytes) == CUDA_SUCCESS;
+    return out.cuda.cuMemcpyHtoD(out.p, src, bytes) == CUDA_SUCCESS;
 }
 
 // ----------------------------------------------------------------------------
@@ -160,15 +140,15 @@ bool gpu_dup(Scoped_dptr &out, const void *src, size_t bytes)
 // ----------------------------------------------------------------------------
 
 // Upload a single uv-tile mipmap (level 0) as a pair of CUDA texture objects.
-// `effective_gamma` linearises the data (see note below). On a hard CUDA error
+// `source_color_space` linearises the data (see note below). On a hard CUDA error
 // returns false; for soft issues (no canvas / zero size) leaves `out` zeroed
 // and returns true (so the tile reads back as black / invalid).
 bool upload_tile_canvas(
-    IMAGE::Image_module          *image_module,
-    const mi::neuraylib::ICanvas *canvas_in,
-    mi::Float32                   effective_gamma,
-    Scoped_tex_resources         &res,
-    Texture                      &out)
+    IMAGE::Image_module              *image_module,
+    const mi::neuraylib::ICanvas     *canvas_in,
+    const TEXTURE::Color_space       &source_color_space,
+    Scoped_tex_resources             &res,
+    Texture                          &out)
 {
     out = Texture();
     if (!canvas_in) return true;
@@ -193,9 +173,26 @@ bool upload_tile_canvas(
     // runtime in texture_support_cuda.h does NOT. If we skipped this the
     // GPU bake would come out brighter than the CPU bake for any sRGB or
     // gamma-2.2 input texture.
-    if (effective_gamma > 0.0f && effective_gamma != 1.0f) {
-        rgba_canvas->set_gamma(effective_gamma);
-        image_module->adjust_gamma(rgba_canvas.get(), /*new_gamma=*/1.0f);
+    //
+    // cs_data holds numbers rather than colors and must never be converted.
+    // get_effective_color_space() resolves cs_metadata and cs_legacy, but they
+    // are excluded as well because convert_color_space() rejects them (-2).
+    if (!source_color_space.is_data()
+        && !source_color_space.is_metadata()
+        && !source_color_space.is_legacy()
+        && !source_color_space.is_lin_rec709()) {
+        mi::base::Handle<mi::neuraylib::IColor_space> source(
+            source_color_space.create_interface());
+        mi::base::Handle<mi::neuraylib::IColor_space> target(
+            TEXTURE::Color_space::create_lin_rec709().create_interface());
+        if (image_module->convert_color_space(
+                rgba_canvas.get(), source.get(), target.get()) != 0) {
+            // Only reachable for an unusable custom color space (singular
+            // matrix, invalid chromaticities, ...). Bake the data unconverted
+            // rather than failing the whole bake, but say so.
+            log_warning("Baker_cuda_oss: failed to convert texture from color space "
+                "'%s' to linear Rec. 709.", source_color_space.dump().c_str());
+        }
     }
 
     mi::base::Handle<const mi::neuraylib::ITile> tile(rgba_canvas->get_tile());
@@ -330,8 +327,9 @@ bool upload_one_texture(
             if (!mipmap) continue;
             mi::base::Handle<const mi::neuraylib::ICanvas> canvas(mipmap->get_level(0));
 
-            const mi::Float32 gamma = tex->get_effective_gamma(transaction, f, i);
-            if (!upload_tile_canvas(image_module.get(), canvas.get(), gamma,
+            const TEXTURE::Color_space color_space
+                = tex->get_effective_color_space(transaction, f, i);
+            if (!upload_tile_canvas(image_module.get(), canvas.get(), color_space,
                                     res, host_tiles[grid_base + slot]))
                 return false;
         }
@@ -368,8 +366,9 @@ bool link_and_load_module(
     TIME::Stopwatch sw_link;
     sw_link.start();
 
-    Scoped_link_state link;
-    if (cuLinkCreate(0, nullptr, nullptr, &link.state) != CUDA_SUCCESS) {
+    const nvcuda::Driver_functions& cuda = out_module.cuda;
+    Scoped_link_state link(cuda);
+    if (cuda.cuLinkCreate(0, nullptr, nullptr, &link.state) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuLinkCreate failed.");
         return false;
     }
@@ -383,14 +382,14 @@ bool link_and_load_module(
     const std::string kernel_ptx(
         reinterpret_cast<const char*>(g_baker_kernel_oss_ptx),
         g_baker_kernel_oss_ptx_len);
-    if (cuLinkAddData(
+    if (cuda.cuLinkAddData(
             link.state, CU_JIT_INPUT_PTX,
             (void*)kernel_ptx.c_str(), kernel_ptx.size() + 1,
             "baker_kernel_oss.ptx", 0, nullptr, nullptr) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuLinkAddData (kernel) failed.");
         return false;
     }
-    if (cuLinkAddData(
+    if (cuda.cuLinkAddData(
             link.state, CU_JIT_INPUT_PTX,
             (void*)target_code->get_code(),
             target_code->get_code_size(),
@@ -401,13 +400,13 @@ bool link_and_load_module(
 
     void*  cubin     = nullptr;
     size_t cubin_len = 0;
-    if (cuLinkComplete(link.state, &cubin, &cubin_len) != CUDA_SUCCESS) {
+    if (cuda.cuLinkComplete(link.state, &cubin, &cubin_len) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuLinkComplete failed.");
         return false;
     }
     // `link` owns the cubin buffer, so the module is loaded before it goes
     // out of scope.
-    if (cuModuleLoadDataEx(&out_module.handle, cubin, 0, nullptr, nullptr)
+    if (cuda.cuModuleLoadDataEx(&out_module.handle, cubin, 0, nullptr, nullptr)
         != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuModuleLoadDataEx failed.");
         return false;
@@ -423,27 +422,28 @@ bool link_and_load_module(
 // holding the address of tex_vtable — the unmangled name of `tex_vtable`
 // itself depends on the C++ ABI, so the pointer indirection is reliable.
 bool resolve_kernel(
+    const nvcuda::Driver_functions& cuda,
     CUmodule      module,
     bool          is_environment,
     CUfunction   &out_bake,
     CUdeviceptr  &out_vtable)
 {
     const char* entry = is_environment ? "bake_environment" : "bake_surface";
-    if (cuModuleGetFunction(&out_bake, module, entry) != CUDA_SUCCESS) {
+    if (cuda.cuModuleGetFunction(&out_bake, module, entry) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuModuleGetFunction(%s) failed.", entry);
         return false;
     }
 
     CUdeviceptr d_vtable_ptr_var = 0;
     size_t      vtable_ptr_var_size = 0;
-    if (cuModuleGetGlobal(
+    if (cuda.cuModuleGetGlobal(
             &d_vtable_ptr_var, &vtable_ptr_var_size, module,
             "baker_oss_tex_vtable_addr") != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuModuleGetGlobal(baker_oss_tex_vtable_addr) failed.");
         return false;
     }
     void* d_vtable_raw = nullptr;
-    if (cuMemcpyDtoH(&d_vtable_raw, d_vtable_ptr_var, sizeof(void*))
+    if (cuda.cuMemcpyDtoH(&d_vtable_raw, d_vtable_ptr_var, sizeof(void*))
         != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuMemcpyDtoH(vtable address) failed.");
         return false;
@@ -537,7 +537,8 @@ Baker_cuda_oss::Baker_cuda_oss(
     unsigned int                       state_flags,
     bool                               is_environment,
     bool                               want_constant_detection)
-  : m_target_code(target_code, mi::base::DUP_INTERFACE),
+  : m_cuda(baker_module->get_cuda_driver_oss()),
+    m_target_code(target_code, mi::base::DUP_INTERFACE),
     m_texture(texture, mi::base::DUP_INTERFACE),
     m_samples(samples),
     m_min_u(min_u),
@@ -551,14 +552,16 @@ Baker_cuda_oss::Baker_cuda_oss(
     m_is_environment(is_environment),
     m_want_constant_detection(want_constant_detection)
 {
+    if (!m_cuda) return;
+
     // Resolve / cache the per-device CUDA context. baker_module owns the
-    // cache and the Cuda_dynload — we just push the context.
+    // cache and the dynamically loaded driver — we just push the context.
     CUcontext ctx = baker_module->get_dev_context_oss(dev_id);
     if (!ctx) {
         log_debug("Baker_cuda_oss: failed to obtain CUDA context.");
         return;
     }
-    if (cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
+    if (m_cuda->cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuCtxPushCurrent failed.");
         return;
     }
@@ -567,7 +570,7 @@ Baker_cuda_oss::Baker_cuda_oss(
     // Validate the device id before marking ready; the compute-capability
     // check was already performed by ensure_cuda_loaded_oss().
     CUdevice device = 0;
-    if (cuDeviceGet(&device, dev_id) != CUDA_SUCCESS) {
+    if (m_cuda->cuDeviceGet(&device, dev_id) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuDeviceGet failed.");
         return;
     }
@@ -578,7 +581,7 @@ Baker_cuda_oss::~Baker_cuda_oss()
 {
     if (m_pushed_ctx) {
         CUcontext popped = nullptr;
-        cuCtxPopCurrent(&popped);
+        m_cuda->cuCtxPopCurrent(&popped);
     }
 }
 
@@ -623,19 +626,19 @@ bool Baker_cuda_oss::bake_texture(DB::Transaction* transaction)
     const float dv = (float)(1.0 / (double)tex_h);
 
     // ---- Link kernel PTX + MDL PTX into a single module ----
-    Scoped_module module;
+    Scoped_module module(*m_cuda);
     if (!link_and_load_module(m_target_code.get(), module))
         return false;
 
     // ---- Resolve kernel entry point and tex_vtable address ----
     CUfunction  f_bake   = nullptr;
     CUdeviceptr d_vtable = 0;
-    if (!resolve_kernel(module.handle, m_is_environment, f_bake, d_vtable))
+    if (!resolve_kernel(*m_cuda, module.handle, m_is_environment, f_bake, d_vtable))
         return false;
 
     // ---- Upload textures (descriptors + flat per-tile / per-frame arrays) ----
     Scoped_tex_resources tex_res;
-    Scoped_dptr d_tiles, d_frames, d_descs, d_handler;
+    Scoped_dptr d_tiles(*m_cuda), d_frames(*m_cuda), d_descs(*m_cuda), d_handler(*m_cuda);
     if (!upload_texture_handler(transaction, m_target_code.get(), d_vtable,
                                 tex_res, d_tiles, d_frames, d_descs, d_handler))
         return false;
@@ -648,12 +651,12 @@ bool Baker_cuda_oss::bake_texture(DB::Transaction* transaction)
         du, dv, m_min_u, m_max_u, m_min_v, m_max_v,
         m_animation_time
     };
-    Scoped_dptr d_params;
+    Scoped_dptr d_params(*m_cuda);
     if (!gpu_dup(d_params, &h_params, sizeof(h_params)))
         return false;
 
     // ---- Upload captured arguments (may be null) ----
-    Scoped_dptr d_args;
+    Scoped_dptr d_args(*m_cuda);
     mi::base::Handle<const mi::neuraylib::ITarget_argument_block> args(
         m_target_code->get_argument_block(0));
     if (args && !gpu_dup(d_args, args->get_data(), args->get_size()))
@@ -662,8 +665,8 @@ bool Baker_cuda_oss::bake_texture(DB::Transaction* transaction)
     // ---- Allocate result buffer (always float4 per pixel) ----
     const size_t pixel_count = (size_t)tex_w * (size_t)tex_h;
     const size_t result_bytes = pixel_count * sizeof(float4);
-    Scoped_dptr d_results;
-    if (cuMemAlloc(&d_results.p, result_bytes) != CUDA_SUCCESS)
+    Scoped_dptr d_results(*m_cuda);
+    if (m_cuda->cuMemAlloc(&d_results.p, result_bytes) != CUDA_SUCCESS)
         return false;
 
     // ---- Launch ----
@@ -680,21 +683,20 @@ bool Baker_cuda_oss::bake_texture(DB::Transaction* transaction)
         &d_args.p,
         &d_handler.p
     };
-    CUresult launch_res = cuLaunchKernel(
+    CUresult launch_res = m_cuda->cuLaunchKernel(
         f_bake,
         grid_x, grid_y, 1,
         block_x, block_y, 1,
         0, nullptr,
         kernel_args, nullptr);
     if (launch_res == CUDA_SUCCESS) {
-        launch_res = cuStreamSynchronize(nullptr);
+        launch_res = m_cuda->cuStreamSynchronize(nullptr);
     }
 
     sw_kernel.stop();
 
     if (launch_res != CUDA_SUCCESS) {
-        const char* err = nullptr;
-        cuGetErrorString(launch_res, &err);
+        const char* err = m_cuda->cuGetErrorString(launch_res);
         log_debug("Baker_cuda_oss: kernel launch/sync failed: %s",
                   err ? err : "<unknown>");
         return false;
@@ -703,7 +705,7 @@ bool Baker_cuda_oss::bake_texture(DB::Transaction* transaction)
 
     // ---- Read back and write canvas/constant target ----
     std::vector<float4> readback(pixel_count);
-    if (cuMemcpyDtoH(readback.data(), d_results.p, result_bytes) != CUDA_SUCCESS) {
+    if (m_cuda->cuMemcpyDtoH(readback.data(), d_results.p, result_bytes) != CUDA_SUCCESS) {
         log_debug("Baker_cuda_oss: cuMemcpyDtoH failed.");
         return false;
     }

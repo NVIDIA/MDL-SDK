@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_core/code_gen/example_code_gen.cpp
@@ -254,10 +230,12 @@ void code_generation(mi::mdl::IMDL* mdl_compiler, Options& options)
                 opacity(mat_instance->get_opacity()) << "\n";
             std::cout << "Surface opacity of this instance: " <<
                 opacity(mat_instance->get_surface_opacity()) << "\n";
-            const mi::mdl::IValue_float* cutout_opacity = mat_instance->get_cutout_opacity();
-            std::cout << "Has constant cutout opacity: " << (cutout_opacity ? "YES" : "NO") << "\n";
-            if (cutout_opacity)
-                std::cout << "Cutout opacity of this instance: " << cutout_opacity->get_value() << "\n";
+            float cutout_opacity = 0.0f;
+            bool has_cutout_opacity = mat_instance->get_cutout_opacity(cutout_opacity);
+            std::cout << "Has constant cutout opacity: " << (has_cutout_opacity ? "YES" : "NO") << "\n";
+            if (has_cutout_opacity) {
+                std::cout << "Cutout opacity of this instance: " << cutout_opacity << "\n";
+            }
         }
     }
     else // For all other backends
@@ -378,6 +356,13 @@ void code_generation(mi::mdl::IMDL* mdl_compiler, Options& options)
         Material_instance mat_instance(
             mc.create_and_init_material_instance(options.m_qualified_material_name.c_str(),
             options.m_use_class_compilation, flags));
+
+        if (!mat_instance)
+        {
+            std::cerr << "Error: Failed to create and initialize material instance '"
+                << options.m_qualified_material_name << "'.\n";
+            return;
+        }
 
         // Apply distilling?
         if (!options.m_distilling_target.empty())
@@ -517,7 +502,7 @@ options:
   -d|--derivatives              Generate code with derivative support.
   -i|--instance_compilation     Use instance compilation instead of class compilation.
   -t|--text_results <num>       Number of float4 texture result slots in the state. Default: 16
-  -M|--dump-meta-data           Print all generated meta data tables.
+  -M|--dump_meta_data           Print all generated meta data tables.
   --ft                          Fold ternary operators when used on distribution functions.
   --fb                          Fold boolean parameters.
   --fe                          Fold enum parameters.
@@ -543,6 +528,21 @@ options:
   --distill <target>            Distill the material before running the code generation.)";
 
     s << std::endl;
+}
+
+static bool ends_with(const std::string& s, const std::string& potential_end)
+{
+    size_t n = potential_end.size();
+    size_t sn = s.size();
+
+    if (sn < n)
+        return false;
+
+    for (size_t i = 0; i < n; ++i)
+        if (s[sn - i - 1] != potential_end[n - i - 1])
+            return false;
+
+    return true;
 }
 
 /// Parse command line options
@@ -589,7 +589,8 @@ bool Options::parse(int argc, char* argv[])
                     std::cerr << "error: Argument for --max_const_data missing." << std::endl;
                     return false;
                 }
-                m_max_const_data = argv[++i];
+                m_max_const_data = std::to_string(
+                    parse_number<int>(argv[++i], "--max_const_data", 0));
             }
             else if (arg == "--lambda_return_mode")
             {
@@ -665,7 +666,7 @@ bool Options::parse(int argc, char* argv[])
                     std::cerr << "error: Argument for -t|--text_results missing." << std::endl;
                     return false;
                 }
-                m_num_texture_results = std::max(atoi(argv[++i]), 0);
+                m_num_texture_results = parse_number<int>(argv[++i], "--text_results", 0);
             }
             else if (arg == "-M" || arg == "--dump_meta_data")
             {
@@ -716,6 +717,13 @@ bool Options::parse(int argc, char* argv[])
             std::cerr << "error: Back-end is missing or invalid." << std::endl;
             return false;
         }
+    }
+
+    // is it an mdle?
+    if (ends_with(m_qualified_material_name, ".mdle"))
+    {
+        // append ::main to the material name
+        m_qualified_material_name += "::main";
     }
     return true;
 }

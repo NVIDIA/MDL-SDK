@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_JIT_GENERATED_CODE
@@ -48,6 +24,7 @@
 #include "generator_jit_generated_code_value_layout.h"
 
 #include <llvm/ExecutionEngine/Orc/Core.h>
+#include <llvm/IR/LLVMContext.h>
 
 namespace llvm {
     class Module;
@@ -56,6 +33,7 @@ namespace llvm {
 namespace mi {
 namespace mdl {
 
+class IMDL;
 class IModule_cache;
 class LLVM_code_generator;
 
@@ -225,12 +203,15 @@ class Generated_code_lambda_function :
     public:
         /// Constructor.
         Resource_entry(
+            Memory_arena                 &arena,
             mi::Uint32                  tag,
             Resource_tag_tuple::Kind    kind,
-            IType_texture::Shape        shape = IType_texture::TS_2D)
+            IType_texture::Shape        shape = IType_texture::TS_2D,
+            Resource_texture_color_space const &color_space = Resource_texture_color_space())
         : m_tag(tag)
         , m_kind(kind)
         , m_tex_shape(shape)
+        , m_color_space(arena, color_space)
         {
         }
 
@@ -243,32 +224,8 @@ class Generated_code_lambda_function :
         /// Get the shape of this texture entry.
         IType_texture::Shape get_shape() const { return m_tex_shape; }
 
-        /// Get the gamma mode of this texture entry.
-        IValue_texture::gamma_mode get_gamma_mode() const {
-            switch (m_kind) {
-            case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-                return IValue_texture::gamma_default;
-            case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-                return IValue_texture::gamma_linear;
-            case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
-                return IValue_texture::gamma_srgb;
-            case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
-            case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
-            case Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
-            case Resource_tag_tuple::RK_GGX_SMITH_MULTISCATTER:
-            case Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
-            case Resource_tag_tuple::RK_GGX_VC_MULTISCATTER:
-            case Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
-            case Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
-            case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
-            case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
-                // always linear for BSDF data
-                return IValue_texture::gamma_linear;
-            default:
-                // not a real texture
-                return IValue_texture::gamma_default;
-            }
-        }
+        /// Get the source color space of this texture entry.
+        Resource_texture_color_space const &get_color_space() const { return m_color_space; }
 
     private:
         /// The tag.
@@ -277,6 +234,8 @@ class Generated_code_lambda_function :
         Resource_tag_tuple::Kind   m_kind;
         /// If the kind is a texture kind, the shape of this texture.
         IType_texture::Shape       m_tex_shape;
+        /// If the kind is a texture kind, its complete source color space.
+        Resource_texture_color_space m_color_space;
     };
 
 public:
@@ -285,7 +244,9 @@ public:
     /// This version registers all resource values with the compiled lambda function, so
     /// resource-callbacks can be used.
     class Lambda_res_manag MDL_FINAL : public IResource_manager {
-        typedef mi::mdl::hash_map<unsigned, size_t>::Type        Tag_index_map;
+        typedef mi::mdl::hash_map<
+            Resource_tag_tuple, size_t, Resource_hasher, Resource_equal_to>::Type
+                Resource_index_map;
         typedef mi::mdl::hash_map<
             mi::mdl::string, size_t, string_hash<string> >::Type String_index_map;
     public:
@@ -304,7 +265,7 @@ public:
         /// \param url         the resource url (might be NULL)
         /// \param tag         the resource tag (if assigned)
         /// \param shape       if the resource is a texture: its shape
-        /// \param gamma_mode  if the resource is a texture: its gamma mode
+        /// \param color_space if the resource is a texture: its color space
         /// \param selector    if the resource is a texture: its selector
         ///
         /// \returns a resource index or 0 if no resource index can be returned
@@ -313,7 +274,7 @@ public:
             char const                 *url,
             int                        tag,
             IType_texture::Shape       shape,
-            IValue_texture::gamma_mode gamma_mode,
+            IValue_struct const        *color_space,
             char const                 *selector) MDL_FINAL;
 
         /// Register a string constant and return its 1 based index in the string table.
@@ -341,7 +302,7 @@ public:
         Resource_attr_map             *m_resource_map;
 
         /// Lookup-table for resource indexes.
-        Tag_index_map                  m_res_indexes;
+        Resource_index_map             m_res_indexes;
 
         /// Lookup-table for string indexes.
         String_index_map               m_string_indexes;
@@ -410,6 +371,34 @@ public:
     };
 
 public:
+    /// Acquires a const interface.
+    ///
+    ///
+    /// If this interface is derived from or is the interface with the passed
+    /// \p interface_id, then return a non-\c NULL \c const #mi::base::IInterface* that
+    /// can be casted via \c static_cast to an interface pointer of the interface type
+    /// corresponding to the passed \p interface_id. Otherwise return \c NULL.
+    ///
+    /// In the case of a non-\c NULL return value, the caller receives ownership of the
+    /// new interface pointer, whose reference count has been retained once. The caller
+    /// must release the returned interface pointer at the end to prevent a memory leak.
+    mi::base::IInterface const *get_interface(
+        mi::base::Uuid const &interface_id) const MDL_FINAL;
+
+    /// Acquires a mutable interface.
+    ///
+    ///
+    /// If this interface is derived from or is the interface with the passed
+    /// \p interface_id, then return a non-\c NULL \c const #mi::base::IInterface* that
+    /// can be casted via \c static_cast to an interface pointer of the interface type
+    /// corresponding to the passed \p interface_id. Otherwise return \c NULL.
+    ///
+    /// In the case of a non-\c NULL return value, the caller receives ownership of the
+    /// new interface pointer, whose reference count has been retained once. The caller
+    /// must release the returned interface pointer at the end to prevent a memory leak.
+    mi::base::IInterface *get_interface(
+        mi::base::Uuid const &interface_id) MDL_FINAL;
+
     // -------------------from IGenerated_code -------------------
 
     /// Get the kind of code generated.
@@ -671,6 +660,20 @@ public:
     /// \param address  the function address
     void add_entry_point(void *address);
 
+    /// Returns the number of registered JIT-compiled entry points
+    /// (the size of m_jitted_funcs).
+    size_t get_jitted_function_count() const { return m_jitted_funcs.size(); }
+
+    /// Returns the address of the i-th JIT-compiled entry point, or
+    /// nullptr if \p index is out of range. Used by the native
+    /// disassembler printer to route a runtime address back to its
+    /// containing JIT object via Dwarf_helper::resolve_address().
+    void const *get_jitted_function_address(size_t index) const {
+        return index < m_jitted_funcs.size()
+            ? reinterpret_cast<void const *>(m_jitted_funcs[index])
+            : nullptr;
+    }
+
     /// Set the Read-Only data segment.
     void set_ro_segment(char const *data, size_t size);
 
@@ -693,11 +696,11 @@ private:
     ///
     /// \param tag         the texture tag
     /// \param tex_shape   the shape of this texture
-    /// \param gamma_mode  the MDL gamma mode
+    /// \param color_space the texture color space
     size_t register_texture_tag(
         unsigned                   tag,
         IType_texture::Shape       tex_shape,
-        IValue_texture::gamma_mode gamma_mode);
+        Resource_texture_color_space const &color_space);
 
     /// Register a resource for a given index.
     /// Used when the integration already provided a resource map.
@@ -719,7 +722,10 @@ private:
     /// Constructor.
     ///
     /// \param jitted_code  The jitted_code.
-    Generated_code_lambda_function(Jitted_code *jitted_code);
+    /// \param mdl          The MDL compiler instance that owns the lambda.
+    ///
+    /// \note \p mdl is solely used to create debug info from the builtin modules.
+    Generated_code_lambda_function(Jitted_code *jitted_code, IMDL *mdl);
 
     /// Destructor.
     ~Generated_code_lambda_function() MDL_OVERRIDE;
@@ -735,6 +741,9 @@ private:
 private:
     /// The jitted code singleton.
     mi::base::Handle<Jitted_code> m_jitted_code;
+
+    /// The MDL compiler.
+    mi::base::Handle<IMDL> m_mdl;
 
     /// The LLVM context of the LLVM module.
     llvm::LLVMContext m_context;
@@ -936,6 +945,9 @@ private:
     /// The list of JIT compiled functions.
     mi::mdl::vector<Jitted_func *>::Type m_jitted_funcs;
 
+    /// Owns strings referenced by resource color-space snapshots.
+    Memory_arena m_resource_arena;
+
     /// Collected resource entries used for the IResource_handler interface
     mi::mdl::vector<Resource_entry>::Type m_res_entries;
 
@@ -963,6 +975,21 @@ private:
     /// The potential render state usage of the generated code.
     IGenerated_code_lambda_function::State_usage m_render_state_usage;
 };
+
+// Allow impl_cast on Generated_code_lambda_function.
+template<>
+inline Generated_code_lambda_function const *impl_cast(
+    IGenerated_code_lambda_function const *t)
+{
+    return static_cast<Generated_code_lambda_function const *>(t);
+}
+
+template<>
+inline Generated_code_lambda_function *impl_cast(
+    IGenerated_code_lambda_function *t)
+{
+    return static_cast<Generated_code_lambda_function *>(t);
+}
 
 }  // mdl
 }  // mi

@@ -1,0 +1,8 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// Overflow must be detected even if subsequent digits would wrap back to zero.
+rules Integer_long_overflow bottomup {
+    bsdf() --> bsdf() [[ value = 184467440737095516160000 ]]; // expect-error: overflow
+}

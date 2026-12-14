@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/execution_glsl/example_execution_glsl.cpp
@@ -38,10 +14,13 @@
 #include <vector>
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "example_glsl_shared.h"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+
+using mi::examples::io::parse_number;
 
 // Enable this to dump the generated GLSL code to stdout.
 //#define DUMP_GLSL
@@ -109,20 +88,19 @@ static GLFWwindow *init_opengl(Options const &options)
 {
     glfwSetErrorCallback(handle_glfw_error);
 
-    // Initialize GLFW
-    check_success(glfwInit());
+    // SSBO requires GLSL 4.30; otherwise GLSL 3.30 is sufficient.
+    const int gl_major = options.use_ssbo ? 4 : 3;
+    const int gl_minor = 3;
+    const bool headless = options.no_window && headless_gl_begin(gl_major, gl_minor);
+    if (!headless)
+        check_success(glfwInit());
 
-    if (options.use_ssbo) {
-        // SSBO requires GLSL 4.30
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    } else {
-        // else GLSL 3.30 is sufficient
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, gl_major);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, gl_minor);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    if (headless)
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 
     // Hide window in no-window mode
     if (options.no_window)
@@ -137,18 +115,16 @@ static GLFWwindow *init_opengl(Options const &options)
         terminate();
     }
 
-    // Attach context to window
-    glfwMakeContextCurrent(window);
+    // EGL already made its context current in headless mode.
+    if (!headless)
+        glfwMakeContextCurrent(window);
 
     // Initialize GLEW to get OpenGL extensions
-    GLenum res = glewInit();
-    if (res != GLEW_OK) {
-        std::cerr << "GLEW error: " << glewGetErrorString(res) << std::endl;
-        terminate();
-    }
+    init_glew(headless);
 
     // Enable VSync
-    glfwSwapInterval(1);
+    if (!headless)
+        glfwSwapInterval(1);
 
     check_gl_success();
 
@@ -558,7 +534,6 @@ bool Material_opengl_context::prepare_texture(
     mi::Uint32 tex_width = canvas->get_resolution_x();
     mi::Uint32 tex_height = canvas->get_resolution_y();
     mi::Uint32 tex_layers = canvas->get_layers_size();
-    char const *image_type = image->get_type(0, 0);
 
     if (image->is_uvtile() || image->is_animated()) {
         std::cerr << "The example does not support uvtile and/or animated textures!" << std::endl;
@@ -569,21 +544,13 @@ bool Material_opengl_context::prepare_texture(
         return false;
     }
 
-    // For simplicity, the texture access functions are only implemented for float4 and gamma
-    // is pre-applied here (all images are converted to linear space).
-
-    // Convert to linear color space if necessary
-    if (texture->get_effective_gamma(0, 0) != 1.0f) {
-        // Copy/convert to float4 canvas and adjust gamma from "effective gamma" to 1.
-        mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-            image_api->convert(canvas.get(), "Color"));
-        gamma_canvas->set_gamma(texture->get_effective_gamma(0, 0));
-        image_api->adjust_gamma(gamma_canvas.get(), 1.0f);
-        canvas = gamma_canvas;
-    } else if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0) {
-        // Convert to expected format
-        canvas = image_api->convert(canvas.get(), "Color");
-    }
+    // For simplicity, the texture access functions are only implemented for float4, so the
+    // texture data is converted into the operating color space and to "Color" here.
+    const char* texture_name = code->get_texture(texture_index);
+    if (mi::examples::color_space::convert_to_operating_color_space(
+            image_api.get(), texture.get(), /*frame_id*/ 0, /*uvtile_id*/ 0, "Color",
+            canvas, texture_name) != 0)
+        return false;
 
     // This example supports only 2D textures
     mi::neuraylib::ITarget_code::Texture_shape texture_shape =
@@ -649,7 +616,8 @@ bool Material_opengl_context::set_material_data(unsigned max_textures)
     }
 
     if (m_use_ssbo) {
-        if (glfwExtensionSupported("GL_ARB_bindless_texture")) {
+        // GLFW owns no OpenGL context when headless EGL is active.
+        if (glewIsSupported("GL_ARB_bindless_texture")) {
             if (total_textures > 0) {
                 std::vector<GLuint64> texture_handles;
                 texture_handles.resize(total_textures);
@@ -668,7 +636,7 @@ bool Material_opengl_context::set_material_data(unsigned max_textures)
                     GLsizei(m_material_texture_starts.size()),
                     &m_material_texture_starts[0]);
             }
-        } else if (glfwExtensionSupported("GL_NV_bindless_texture")) {
+        } else if (glewIsSupported("GL_NV_bindless_texture")) {
             if (total_textures > 0) {
                 std::vector<GLuint64> texture_handles;
                 texture_handles.resize(total_textures);
@@ -786,8 +754,7 @@ mi::neuraylib::IFunction_call* Material_compiler::create_material_instance(
     if (result != 0)
         exit_failure("Failed to instantiate material '%s'.", material_db_name.c_str());
 
-    material_instance->retain();
-    return material_instance.get();
+    return material_instance.extract();
 }
 
 // Compiles the given material instance in the given compilation modes.
@@ -804,8 +771,7 @@ mi::neuraylib::ICompiled_material *Material_compiler::compile_material_instance(
         material_instance2->create_compiled_material(flags, m_context.get()));
     check_success(print_messages(m_context.get()));
 
-    compiled_material->retain();
-    return compiled_material.get();
+    return compiled_material.extract();
 }
 
 // Generates GLSL target code for a subexpression of a given compiled material.
@@ -1068,14 +1034,16 @@ void show_and_animate_scene(
     check_gl_success();
     glfwDestroyWindow(window);
     glfwTerminate();
+    headless_gl_end();
 }
 
 
-static void usage(char const *prog_name, bool default_ssbo)
+static void usage(char const *prog_name, bool default_ssbo, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << prog_name << " [options] [<material_pattern>]\n"
         << "Options:\n"
+        << "  -h|--help           print this text and exit\n"
         << "  --no_window         don't show interactive display\n"
         << "  --res <x> <y>       resolution (default: 1024x768)\n"
         << "  --with-ssbo         Enable SSBO" << (default_ssbo ? " (default)\n" : "\n")
@@ -1083,8 +1051,10 @@ static void usage(char const *prog_name, bool default_ssbo)
         << "  --no-noise-remap    Do not remap MDL ::base noise functions\n"
         << "  -o <outputfile>     image file to write result when --no_window is used (default:\n"
         << "                      output.png)\n"
-        << "  <material_pattern>  a number from 1 to 7 choosing which material combination to use"
+        << "  <material_pattern>  a number from 1 to 7 choosing which material combination to use (default: 7)"
         << std::endl;
+    if (exit_code == EXIT_SUCCESS)
+        exit(EXIT_SUCCESS);
     exit_failure();
 }
 
@@ -1104,7 +1074,9 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         char const *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "--no_window") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], default_ssbo, EXIT_SUCCESS);
+            } else if (strcmp(opt, "--no_window") == 0) {
                 options.no_window = true;
             } else if (strcmp(opt, "-o") == 0) {
                 if (i < argc - 1) {
@@ -1120,8 +1092,8 @@ int MAIN_UTF8(int argc, char* argv[])
                 options.remap_noise_functions = false;
             } else if (strcmp(opt, "--res") == 0) {
                 if (i < argc - 2) {
-                    options.res_x = std::max(atoi(argv[++i]), 1);
-                    options.res_y = std::max(atoi(argv[++i]), 1);
+                    options.res_x = parse_number<int>(argv[++i], "--res", 1);
+                    options.res_y = parse_number<int>(argv[++i], "--res", 1);
                 } else {
                     usage(argv[0], default_ssbo);
                 }
@@ -1129,7 +1101,7 @@ int MAIN_UTF8(int argc, char* argv[])
                 usage(argv[0], default_ssbo);
             }
         } else {
-            options.material_pattern = atoi(opt);
+            options.material_pattern = parse_number<int>(opt, "material_pattern", 1, 7);
             if (options.material_pattern < 1 || options.material_pattern > 7) {
                 std::cerr << "Invalid material_pattern parameter." << std::endl;
                 usage(argv[0], default_ssbo);

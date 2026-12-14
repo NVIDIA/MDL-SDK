@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_core/df_vulkan/mdl_runtime.glsl
@@ -34,6 +10,7 @@
 //   MDL_SET_MATERIAL_ARGUMENT_BLOCK      : The set index for the material argument block buffer
 //   MDL_SET_MATERIAL_RO_DATA_SEGMENT     : The set index for the material read-only data segment buffer
 //   MDL_SET_MBSDF_DATA                   : The set index for the measured BSDF resources
+//   MDL_SET_LIGHTPROFILE_DATA            : The set index for the light profile resources
 //   MDL_BINDING_MATERIAL_TEXTURES_2D     : The binding index for the array of material 2D textures
 //   MDL_BINDING_MATERIAL_TEXTURES_3D     : The binding index for the array of material 3D textures
 //   MDL_BINDING_MATERIAL_ARGUMENT_BLOCK  : The binding index for the material argument block buffer
@@ -42,9 +19,14 @@
 //   MDL_BINDING_MBSDF_EVAL_DATA          : The binding index for the array of measured-BSDF 3D eval volumes
 //   MDL_BINDING_MBSDF_SAMPLE_DATA        : The binding index for the array of measured-BSDF CDF SSBOs
 //   MDL_BINDING_MBSDF_ALBEDO_DATA        : The binding index for the array of measured-BSDF albedo SSBOs
+//   MDL_BINDING_LIGHTPROFILE_DATA        : The binding index for the light-profile metadata SSBO
+//   MDL_BINDING_LIGHTPROFILE_EVAL_DATA   : The binding index for the array of light-profile 2D eval textures
+//   MDL_BINDING_LIGHTPROFILE_SAMPLE_DATA : The binding index for the array of light-profile CDF SSBOs
 //   NUM_TEX_RESULTS                      : The size of the texture results cache (only defined if size > 0)
 //   USE_RO_DATA_SEGMENT                  : Defined if the read-only data segment is enabled
 //   MDL_NUM_MBSDFS                       : Number of measured-BSDF resources, excluding slot 0 (invalid).
+//                                          Defaults to 0 if not provided by the host.
+//   MDL_NUM_LIGHTPROFILES                : Number of light-profile resources, excluding slot 0 (invalid).
 //                                          Defaults to 0 if not provided by the host.
 //   MDL_SPECTRAL_RENDERING               : Defined to enable spectral rendering mode
 //   MDL_DF_SPECTRAL_SAMPLES              : Number of spectral samples per path (must be propagated by
@@ -63,6 +45,10 @@
 
 #ifndef MDL_NUM_MBSDFS
 #define MDL_NUM_MBSDFS 0
+#endif
+
+#ifndef MDL_NUM_LIGHTPROFILES
+#define MDL_NUM_LIGHTPROFILES 0
 #endif
 
 // Mathematical constants used by the runtime helpers below.
@@ -248,7 +234,7 @@ vec4 tex_lookup_float4_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop
     coord.y = apply_wrap_and_crop(coord.y, wrap_v, crop_v, tex_size.y);
     coord = apply_smootherstep_filter(coord, tex_size);
 
-    return texture(uMaterialTextures2D[nonuniformEXT(tex - 1)], coord);
+    return textureLod(uMaterialTextures2D[nonuniformEXT(tex - 1)], coord, 0.0);
 }
 
 vec3 tex_lookup_float3_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
@@ -270,6 +256,51 @@ float tex_lookup_float_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop
 {
     return tex_lookup_float4_2d(tex, coord, wrap_u, wrap_v, crop_u, crop_v, frame).x;
 }
+
+#ifdef ENABLE_DERIVATIVES
+vec4 tex_lookup_deriv_float4_2d(
+    int tex, Derived_float2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
+{
+    if (tex == 0) return vec4(0.0);
+
+    if (wrap_u == TEX_WRAP_CLIP && (coord.val.x < 0.0 || coord.val.x >= 1.0))
+        return vec4(0.0);
+    if (wrap_v == TEX_WRAP_CLIP && (coord.val.y < 0.0 || coord.val.y >= 1.0))
+        return vec4(0.0);
+
+    ivec2 tex_size = textureSize(uMaterialTextures2D[nonuniformEXT(tex - 1)], 0);
+    coord.val.x = apply_wrap_and_crop(coord.val.x, wrap_u, crop_u, tex_size.x);
+    coord.val.y = apply_wrap_and_crop(coord.val.y, wrap_v, crop_v, tex_size.y);
+    coord.val = apply_smootherstep_filter(coord.val, tex_size);
+
+    // Use the original gradients for the texture footprint after wrapping and cropping.
+    return textureGrad(uMaterialTextures2D[nonuniformEXT(tex - 1)], coord.val, coord.dx, coord.dy);
+}
+
+vec3 tex_lookup_deriv_float3_2d(
+    int tex, Derived_float2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
+{
+    return tex_lookup_deriv_float4_2d(tex, coord, wrap_u, wrap_v, crop_u, crop_v, frame).xyz;
+}
+
+vec3 tex_lookup_deriv_color_2d(
+    int tex, Derived_float2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
+{
+    return tex_lookup_deriv_float4_2d(tex, coord, wrap_u, wrap_v, crop_u, crop_v, frame).xyz;
+}
+
+vec2 tex_lookup_deriv_float2_2d(
+    int tex, Derived_float2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
+{
+    return tex_lookup_deriv_float4_2d(tex, coord, wrap_u, wrap_v, crop_u, crop_v, frame).xy;
+}
+
+float tex_lookup_deriv_float_2d(
+    int tex, Derived_float2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
+{
+    return tex_lookup_deriv_float4_2d(tex, coord, wrap_u, wrap_v, crop_u, crop_v, frame).x;
+}
+#endif
 
 // corresponds to ::tex::texel_float4(uniform texture_2d tex, int2 coord, int2 uv_tile, float frame)
 vec4 tex_texel_float4_2d(int tex, ivec2 coord, ivec2 uv_tile, float frame)
@@ -502,38 +533,36 @@ float tex_lookup_float_ptex(int tex, int channel)
 
 
 // ------------------------------------------------------------------------------------------------
-// Light Profiles function implementations (not supported by this example)
+// Light Profiles resource layouts
 // ------------------------------------------------------------------------------------------------
+// Declared independently of MDL_NUM_MBSDFS so IES-only materials still compile. Empty arrays
+// are fine via the partially-bound descriptor flag when MDL_NUM_LIGHTPROFILES == 0.
 
-bool df_light_profile_isvalid(int lp_idx)
+struct LightprofileData
 {
-    return false;
-}
+    uvec2 angular_resolution;      // (theta count, phi count)
+    vec2  inv_angular_resolution;  // (1/theta, 1/phi)
+    vec2  theta_phi_start;         // start of the grid
+    vec2  theta_phi_delta;         // angular step size
+    vec2  theta_phi_inv_delta;     // inverse step size
+    float candela_multiplier;      // factor to rescale the normalized data
+    float total_power;
+};
 
-float df_light_profile_power(int lp_idx)
+layout(std430, set = MDL_SET_LIGHTPROFILE_DATA, binding = MDL_BINDING_LIGHTPROFILE_DATA)
+readonly restrict buffer LightprofileDataBuffer
 {
-    return 0.0;
-}
+    LightprofileData uLightprofileData[];
+};
 
-float df_light_profile_maximum(int lp_idx)
-{
-    return 0.0;
-}
+layout(set = MDL_SET_LIGHTPROFILE_DATA, binding = MDL_BINDING_LIGHTPROFILE_EVAL_DATA)
+uniform sampler2D uLightprofileEvalData[];
 
-float df_light_profile_evaluate(int lp_idx, vec2 theta_phi)
+layout(std430, set = MDL_SET_LIGHTPROFILE_DATA, binding = MDL_BINDING_LIGHTPROFILE_SAMPLE_DATA)
+readonly restrict buffer LightprofileSampleDataBuffer
 {
-    return 0.0;
-}
-
-vec3 df_light_profile_sample(int lp_idx, vec3 xi)
-{
-    return vec3(0.0);
-}
-
-float df_light_profile_pdf(int lp_idx, vec2 theta_phi)
-{
-    return 0.0;
-}
+    float data[];
+} uLightprofileSampleData[];
 
 
 // ------------------------------------------------------------------------------------------------
@@ -744,7 +773,8 @@ vec3 df_bsdf_measurement_sample(int bm_idx, vec2 theta_phi_out, vec3 xi, int par
     float cos_theta_0 = cos(float(idx_theta_in)      * s_theta);
     float cos_theta_1 = cos(float(idx_theta_in + 1u) * s_theta);
 
-    float cos_theta = cos_theta_0 * (1.0 - xi1) + cos_theta_1 * xi1;
+    // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+    float cos_theta = cos_theta_0 + xi1 * (cos_theta_1 - cos_theta_0);
     result.x = acos(cos_theta);
     result.y = (float(idx_phi) + xi0) * s_phi;
 
@@ -850,6 +880,192 @@ vec4 df_bsdf_measurement_albedos(int bm_idx, vec2 theta_phi)
 
 
 // ------------------------------------------------------------------------------------------------
+// Light Profiles function implementations
+// ------------------------------------------------------------------------------------------------
+//
+// Each light profile binds:
+//   * one metadata entry in uLightprofileData[lp_idx - 1]
+//   * one 2D R32F eval texture in uLightprofileEvalData[lp_idx - 1]
+//   * one CDF SSBO in uLightprofileSampleData[lp_idx - 1]
+// Slot 0 is the reserved "invalid" light profile.
+
+uint lightprofile_sample_cdf(int slot, uint base_offset, uint cdf_size, float xi)
+{
+    uint li = 0u;
+    uint ri = cdf_size - 1u;
+    uint m = (li + ri) / 2u;
+    while (ri > li)
+    {
+        if (xi < uLightprofileSampleData[nonuniformEXT(slot)].data[base_offset + m])
+            ri = m;
+        else
+            li = m + 1u;
+        m = (li + ri) / 2u;
+    }
+    return m;
+}
+
+bool df_light_profile_isvalid(int lp_idx)
+{
+    // assuming that there is no indexing out of bounds of the lightprofile arrays
+    return lp_idx != 0; // 0 is the invalid light profile
+}
+
+float df_light_profile_power(int lp_idx)
+{
+    if (lp_idx == 0) return 0.0; // invalid light profile
+
+    return uLightprofileData[lp_idx - 1].total_power;
+}
+
+float df_light_profile_maximum(int lp_idx)
+{
+    if (lp_idx == 0) return 0.0; // invalid light profile
+
+    return uLightprofileData[lp_idx - 1].candela_multiplier;
+}
+
+float df_light_profile_evaluate(int lp_idx, vec2 theta_phi)
+{
+    if (lp_idx == 0) return 0.0; // invalid light profile
+
+    int slot = lp_idx - 1;
+    LightprofileData lp = uLightprofileData[slot];
+
+    // map theta to 0..1 range
+    float u = (theta_phi.x - lp.theta_phi_start.x) *
+        lp.theta_phi_inv_delta.x * lp.inv_angular_resolution.x;
+
+    // converting input phi from -pi..pi to 0..2pi
+    float phi = (theta_phi.y > 0.0) ? theta_phi.y : (2.0 * MDL_PI + theta_phi.y);
+
+    // floor wraps phi range into 0..2pi
+    phi = phi - lp.theta_phi_start.y -
+        floor((phi - lp.theta_phi_start.y) * (0.5 * MDL_ONE_OVER_PI)) * (2.0 * MDL_PI);
+
+    // (phi < 0.0) is no problem, this is handled by the (black) border
+    // since it implies lp.theta_phi_start.y > 0 (and we really have "no data" below that)
+    float v = phi * lp.theta_phi_inv_delta.y * lp.inv_angular_resolution.y;
+
+    // half pixel offset for linear filtering
+    u += 0.5 * lp.inv_angular_resolution.x;
+    v += 0.5 * lp.inv_angular_resolution.y;
+
+    // wrap_mode: border black would be an alternative (but it produces artifacts at low res)
+    if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) return 0.0;
+
+    return texture(uLightprofileEvalData[nonuniformEXT(slot)], vec2(u, v)).x * lp.candela_multiplier;
+}
+
+vec3 df_light_profile_sample(int lp_idx, vec3 xi)
+{
+    // negative theta means no emission
+    vec3 result = vec3(-1.0, -1.0, 0.0);
+    if (lp_idx == 0) return result; // invalid light profile
+
+    int slot = lp_idx - 1;
+    LightprofileData lp = uLightprofileData[slot];
+    uvec2 res = lp.angular_resolution;
+    if (res.x <= 2u || res.y <= 2u)
+        return result; // invalid resolution
+
+    // sample theta_out
+    float xi0 = xi.x;
+    uint idx_theta = lightprofile_sample_cdf(slot, 0u, res.x - 1u, xi0);
+
+    float prob_theta = uLightprofileSampleData[nonuniformEXT(slot)].data[idx_theta];
+    if (idx_theta > 0u)
+    {
+        float tmp = uLightprofileSampleData[nonuniformEXT(slot)].data[idx_theta - 1u];
+        prob_theta -= tmp;
+        xi0 -= tmp;
+    }
+    xi0 /= prob_theta; // rescale for re-usage
+
+    // sample phi_out
+    float xi1 = xi.y;
+    uint phi_data_offset = (res.x - 1u) + (idx_theta * (res.y - 1u));
+    uint idx_phi = lightprofile_sample_cdf(slot, phi_data_offset, res.y - 1u, xi1);
+
+    float prob_phi = uLightprofileSampleData[nonuniformEXT(slot)].data[phi_data_offset + idx_phi];
+    if (idx_phi > 0u)
+    {
+        float tmp = uLightprofileSampleData[nonuniformEXT(slot)].data[phi_data_offset + idx_phi - 1u];
+        prob_phi -= tmp;
+        xi1 -= tmp;
+    }
+    xi1 /= prob_phi; // rescale for re-usage
+
+    // sample uniformly within the patch (grid cell)
+    vec2 start = lp.theta_phi_start;
+    vec2 delta = lp.theta_phi_delta;
+
+    float cos_theta_0 = cos(start.x + float(idx_theta) * delta.x);
+    float cos_theta_1 = cos(start.x + float(idx_theta + 1u) * delta.x);
+
+    // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+    float cos_theta = cos_theta_0 + xi1 * (cos_theta_1 - cos_theta_0);
+    result.x = acos(cos_theta);
+    result.y = start.y + (float(idx_phi) + xi0) * delta.y;
+
+    // align phi
+    if (result.y > 2.0 * MDL_PI) result.y -= 2.0 * MDL_PI;              // wrap
+    if (result.y > 1.0 * MDL_PI) result.y = -2.0 * MDL_PI + result.y;  // to [-pi, pi]
+
+    result.z = prob_theta * prob_phi / (delta.y * (cos_theta_0 - cos_theta_1));
+    return result;
+}
+
+float df_light_profile_pdf(int lp_idx, vec2 theta_phi)
+{
+    if (lp_idx == 0) return 0.0; // invalid light profile
+
+    int slot = lp_idx - 1;
+    LightprofileData lp = uLightprofileData[slot];
+    uvec2 res = lp.angular_resolution;
+
+    // map theta to 0..1 range
+    float theta = theta_phi.x - lp.theta_phi_start.x;
+    int idx_theta = int(theta * lp.theta_phi_inv_delta.x);
+
+    // converting input phi from -pi..pi to 0..2pi
+    float phi = (theta_phi.y > 0.0) ? theta_phi.y : (2.0 * MDL_PI + theta_phi.y);
+
+    // floor wraps phi range into 0..2pi
+    phi = phi - lp.theta_phi_start.y -
+        floor((phi - lp.theta_phi_start.y) * (0.5 * MDL_ONE_OVER_PI)) * (2.0 * MDL_PI);
+
+    int idx_phi = int(phi * lp.theta_phi_inv_delta.y);
+
+    if (idx_theta < 0 || idx_theta > int(res.x) - 2 || idx_phi < 0 || idx_phi > int(res.y) - 2)
+        return 0.0;
+
+    float prob_theta = uLightprofileSampleData[nonuniformEXT(slot)].data[idx_theta];
+    if (idx_theta > 0)
+    {
+        float tmp = uLightprofileSampleData[nonuniformEXT(slot)].data[idx_theta - 1];
+        prob_theta -= tmp;
+    }
+
+    uint phi_data_offset = (res.x - 1u) + (uint(idx_theta) * (res.y - 1u));
+    float prob_phi = uLightprofileSampleData[nonuniformEXT(slot)].data[phi_data_offset + uint(idx_phi)];
+    if (idx_phi > 0)
+    {
+        float tmp = uLightprofileSampleData[nonuniformEXT(slot)].data[phi_data_offset + uint(idx_phi) - 1u];
+        prob_phi -= tmp;
+    }
+
+    vec2 start = lp.theta_phi_start;
+    vec2 delta = lp.theta_phi_delta;
+
+    float cos_theta_0 = cos(start.x + float(idx_theta) * delta.x);
+    float cos_theta_1 = cos(start.x + float(idx_theta + 1) * delta.x);
+
+    return prob_theta * prob_phi / (delta.y * (cos_theta_0 - cos_theta_1));
+}
+
+
+// ------------------------------------------------------------------------------------------------
 // Scene Data API function implementations (not supported by this example)
 // ------------------------------------------------------------------------------------------------
 
@@ -909,6 +1125,39 @@ mat4 scene_data_lookup_float4x4(State_core state, int scene_data_id, mat4 defaul
 }
 
 
+#ifdef ENABLE_DERIVATIVES
+// Scene data is unavailable, so preserve the default's value and derivatives.
+Derived_float scene_data_lookup_deriv_float(
+    State_core state, int scene_data_id, Derived_float default_value, bool uniform_lookup)
+{
+    return default_value;
+}
+
+Derived_float2 scene_data_lookup_deriv_float2(
+    State_core state, int scene_data_id, Derived_float2 default_value, bool uniform_lookup)
+{
+    return default_value;
+}
+
+Derived_float3 scene_data_lookup_deriv_float3(
+    State_core state, int scene_data_id, Derived_float3 default_value, bool uniform_lookup)
+{
+    return default_value;
+}
+
+Derived_float4 scene_data_lookup_deriv_float4(
+    State_core state, int scene_data_id, Derived_float4 default_value, bool uniform_lookup)
+{
+    return default_value;
+}
+
+Derived_float3 scene_data_lookup_deriv_color(
+    State_core state, int scene_data_id, Derived_float3 default_value, bool uniform_lookup)
+{
+    return default_value;
+}
+#endif
+
 // ------------------------------------------------------------------------------------------------
 // Spectral rendering runtime functions
 // Called by MDL-generated GLSL code when libbsdf_enable_spectral is active.
@@ -954,7 +1203,8 @@ float lookup_d65(float lambda)
     int b0 = min(int(f), 95 - 1);
     int b1 = (b0 < (95 - 1)) ? (b0 + 1) : b0;
     float w1 = f - float(b0);
-    return s_cie_d65[b0] * (1.0 - w1) + s_cie_d65[b1] * w1;
+    // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+    return s_cie_d65[b0] + w1 * (s_cie_d65[b1] - s_cie_d65[b0]);
 }
 
 // RGB-to-spectral conversion.
@@ -981,12 +1231,13 @@ Spectral_sample mdl_rgb_to_spectral_ior(inout State_core state, vec3 rgb)
     for (int i = 0; i < MDL_DF_SPECTRAL_SAMPLES; ++i)
     {
         float lambda = state.spectral_wavelengths.values[i];
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (lambda > 546.0) {
             float t = min((lambda - 546.0) * (1.0 / (700.0 - 546.0)), 1.0);
-            s.values[i] = t * rgb.r + (1.0 - t) * rgb.g;
+            s.values[i] = rgb.g + t * (rgb.r - rgb.g);
         } else {
             float t = max((lambda - 435.0) * (1.0 / (546.0 - 435.0)), 0.0);
-            s.values[i] = t * rgb.g + (1.0 - t) * rgb.b;
+            s.values[i] = rgb.b + t * (rgb.g - rgb.b);
         }
     }
     return s;

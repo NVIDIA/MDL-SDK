@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -89,21 +65,11 @@ bool equal_coordinate_space(
 
 // Convert a IValue_texture::Bsdf_data_kind to a Resource_tag_tuple kind.
 Resource_tag_tuple::Kind kind_from_bsdf_data_kind(
-    IValue_texture::Bsdf_data_kind kind,
-    IValue_texture::gamma_mode     gamma)
+    IValue_texture::Bsdf_data_kind kind)
 {
     switch (kind) {
     case IValue_texture::BDK_NONE:
-        switch (gamma) {
-        case IValue_texture::gamma_default:
-            return Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
-        case IValue_texture::gamma_linear:
-            return Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR;
-        case IValue_texture::gamma_srgb:
-            return Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB;
-        }
-        MDL_ASSERT(!"unsupported gamma mode");
-        return Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT;
+        return Resource_tag_tuple::RK_TEXTURE;
     case IValue_texture::BDK_SIMPLE_GLOSSY_MULTISCATTER:
         return Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER;
     case IValue_texture::BDK_BACKSCATTERING_GLOSSY_MULTISCATTER:
@@ -167,9 +133,7 @@ Resource_tag_tuple::Kind kind_from_value(IValue const *val) {
     case IValue::VK_TEXTURE:
         {
             IValue_texture const *tex = cast<IValue_texture>(val);
-            return kind_from_bsdf_data_kind(
-                tex->get_bsdf_data_kind(),
-                tex->get_gamma_mode());
+            return kind_from_bsdf_data_kind(tex->get_bsdf_data_kind());
         }
         break;
     case IValue::VK_BSDF_MEASUREMENT:

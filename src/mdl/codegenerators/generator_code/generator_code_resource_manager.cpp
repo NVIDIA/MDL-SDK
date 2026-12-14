@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2025-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -40,7 +16,7 @@ Source_res_manag::Source_res_manag(
 : m_alloc(alloc)
 , m_resource_attr_map(alloc)
 , m_res_indexes(
-    0, Tag_index_map::hasher(), Tag_index_map::key_equal(), alloc)
+    0, Resource_index_map::hasher(), Resource_index_map::key_equal(), alloc)
 , m_string_indexes(
     0, String_index_map::hasher(), String_index_map::key_equal(), alloc)
 , m_curr_res_idx(0)
@@ -58,13 +34,15 @@ size_t Source_res_manag::get_resource_index(
     Resource_tag_tuple::Kind   kind,
     char const                 *url,
     int                        tag,
-    IType_texture::Shape,
-    IValue_texture::gamma_mode,
+    IType_texture::Shape       shape,
+    IValue_struct const        *color_space,
     char const                 *selector)
 {
     if (!m_resource_attr_map.empty()) {
         // If the tag is not known, attempt a lookup without taking the tag into account.
-        Resource_tag_tuple key(kind, url, selector, tag == 0 ? Resource_equal_to::IGNORE_TAG : tag);
+        Resource_tag_tuple key(
+            kind, url, selector, tag == 0 ? Resource_equal_to::IGNORE_TAG : tag,
+            color_space, shape);
 
         Resource_attr_map::const_iterator it(m_resource_attr_map.find(key));
         if (it != m_resource_attr_map.end()) {
@@ -78,9 +56,7 @@ size_t Source_res_manag::get_resource_index(
     }
 
     switch (kind) {
-    case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-    case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-    case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+    case Resource_tag_tuple::RK_TEXTURE:
     case Resource_tag_tuple::RK_LIGHT_PROFILE:
     case Resource_tag_tuple::RK_BSDF_MEASUREMENT:
     case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
@@ -95,12 +71,13 @@ size_t Source_res_manag::get_resource_index(
     case Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
         // we support textures, light profiles, bsdf_measurements, and bsdf_data textures
         {
-            Tag_index_map::const_iterator it = m_res_indexes.find(tag);
+            Resource_tag_tuple key(kind, url, selector, tag, color_space, shape);
+            Resource_index_map::const_iterator it = m_res_indexes.find(key);
             if (it != m_res_indexes.end())
                 return it->second;
 
             size_t idx = ++m_curr_res_idx;
-            m_res_indexes[tag] = idx;
+            m_res_indexes[key] = idx;
             return idx;
         }
 

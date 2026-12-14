@@ -81,6 +81,7 @@ public:
 	                             // the end of Parser.Parse():
 	bool emitLines;              // emit line directives in generated parser
 	bool suppressRslvWarning;    // suppress misplaced resolver warning
+	bool commentHook;            // generate calls to Scanner::CommentFound() for each comment
 
 	Symbol *curSy;                     // current symbol in computation of sets
 
@@ -113,6 +114,8 @@ public:
 	/// \param outDir                the output directory
 	/// \param emitLines             if true, emit #line directives
 	/// \param suppressRslvWarning   if true, suppress "resolver warnings"
+	/// \param commentHook           if true, the generated scanner reports every comment it
+	///                              skips by calling Scanner::CommentFound()
 	Tab(
 		Parser            &parser,
 		std::string const &srcName,
@@ -122,7 +125,8 @@ public:
 		std::string const &frameDir,
 		std::string const &outDir,
 		bool              emitLines,
-		bool              suppressRslvWarning);
+		bool              suppressRslvWarning,
+		bool              commentHook);
 
 	//---------------------------------------------------------------------
 	//  Symbol list management

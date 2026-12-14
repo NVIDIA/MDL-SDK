@@ -10,15 +10,14 @@ The following pieces of software have additional or alternate copyrights,
 licenses, and/or restrictions:
 
 * LLVM:   [src/mdl/jit/llvm/dist/LICENSE.TXT](src/mdl/jit/llvm/dist/LICENSE.TXT)
-* libzip: [src/base/lib/libzip/](src/base/lib/libzip/)
+* libzip: [src/base/lib/libzip/LICENSE.TXT](src/base/lib/libzip/LICENSE.TXT)
 * zlib:   [src/base/lib/zlib/README](src/base/lib/zlib/README)
+* SIMDe:  [src/base/lib/simde/LICENSE.TXT](src/base/lib/simde/LICENSE.txt)
 * unordered_dense:   [src/base/lib/unordered_dense/LICENSE](src/base/lib/unordered_dense/LICENSE)
 * Coco/R: [src/mdl/compiler/coco/LICENSE](src/mdl/compiler/coco/LICENSE) (1)
 * tinyxml2:
-  [src/base/lib/tinyxml2/tinyxml2.h](src/base/lib/tinyxml2/tinyxml2.h)
-  [src/base/lib/tinyxml2/tinyxml2.cpp](src/base/lib/tinyxml2/tinyxml2.cpp)
-  [examples/thirdparty/tinyxml2/include/tinyxml2.h](examples/thirdparty/tinyxml2/include/tinyxml2.h)
-  [examples/thirdparty/tinyxml2/src/tinyxml2.cpp](examples/thirdparty/tinyxml2/src/tinyxml2.cpp)
+  [src/base/lib/tinyxml2/LICENSE.TXT](src/base/lib/tinyxml2/LICENSE.TXT),
+  [examples/thirdparty/tinyxml2/LICENSE.TXT](examples/thirdparty/tinyxml2/LICENSE.TXT)
 * Dear ImGui with stb: [examples/thirdparty/imgui/LICENSE.txt](examples/thirdparty/imgui/LICENSE.txt) (2)
 * D3DX12 Helper Library: [examples/thirdparty/d3dx12/license.txt](examples/thirdparty/d3dx12/license.txt) (2)
 * fx-gltf: [examples/thirdparty/gltf/fx/license.txt](examples/thirdparty/gltf/fx/license.txt) (2)

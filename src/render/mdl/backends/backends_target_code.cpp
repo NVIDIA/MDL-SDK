@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -34,14 +10,19 @@
 #include <cstring>
 
 #include <mi/mdl/mdl_code_generators.h>
+#include <mi/mdl/mdl_generated_executable.h>
 #include <mi/neuraylib/ibuffer.h>
 #include <mi/neuraylib/icompiled_material.h>
 #include <mi/neuraylib/imdl_execution_context.h>
 
 #include <base/system/version/i_version.h>
+#include <mdl/compiler/compilercore/compilercore_allocator.h>
+#include <mdl/compiler/compilercore/compilercore_printers.h>
+#include <mdl/compiler/compilercore/compilercore_streams.h>
 #include <mdl/jit/generator_jit/generator_jit_libbsdf_data.h>
 #include <mdl/jit/generator_jit/generator_jit_generated_code_value_layout.h>
 #include <io/scene/mdl_elements/i_mdl_elements_compiled_material.h>
+#include <io/scene/mdl_elements/mdl_elements_utilities.h>
 #include <render/mdl/runtime/i_mdlrt_resource_handler.h>
 
 #include <api/api/neuray/neuray_transaction_impl.h> // TODO avoid dependency
@@ -112,8 +93,9 @@ private:
 
 // --------------------- Target code --------------------
 
-Target_code::Target_code()
-    : m_native_code(nullptr)
+Target_code::Target_code(mi::base::IAllocator *alloc)
+    : m_alloc(alloc, mi::base::DUP_INTERFACE)
+    , m_native_code(nullptr)
     , m_backend_kind(static_cast<mi::neuraylib::IMdl_backend_api::Mdl_backend_kind>(-1))
     , m_code()
     , m_code_segments()
@@ -138,13 +120,14 @@ Target_code::Target_code()
 
 // Constructor from executable code.
 Target_code::Target_code(
+    mi::base::IAllocator *alloc,
     mi::mdl::IGenerated_code_executable* code,
     DB::Transaction* transaction,
     bool string_ids,
     bool use_derivatives,
     bool use_builtin_resource_handler,
     mi::neuraylib::IMdl_backend_api::Mdl_backend_kind be_kind)
-  : Target_code()
+  : Target_code(alloc)
 {
     m_backend_kind = be_kind;
     m_string_args_mapped_to_ids = string_ids;
@@ -165,10 +148,11 @@ Target_code::Target_code(
 
 // Constructor for link mode.
 Target_code::Target_code(
+    mi::base::IAllocator *alloc,
     bool string_ids,
     bool use_builtin_resource_handler,
     mi::neuraylib::IMdl_backend_api::Mdl_backend_kind be_kind)
-  : Target_code()
+  : Target_code(alloc)
 {
     m_backend_kind = be_kind;
     m_string_args_mapped_to_ids = string_ids;
@@ -243,11 +227,44 @@ mi::neuraylib::IMdl_backend_api::Mdl_backend_kind Target_code::get_backend_kind(
 
 const char* Target_code::get_code() const
 {
+    // Source backends: m_code was filled in finalize() and is constant from
+    // then on, so no lazy work needed.
+    //
+    // Native backend: build the disassembly on first request. We deliberately
+    // do NOT do this eagerly in finalize() because most callers of a native
+    // target_code never ask for get_code() and the disassembly is large and
+    // costly to produce. Not thread-safe: concurrent get_code() calls on the
+    // same Target_code are not supported.
+    if (m_native_code.is_valid_interface() && !m_lazy_code_built) {
+        mi::base::Handle<mi::mdl::IPrinter_interface const> if_printer(
+            m_native_code->get_interface<mi::mdl::IPrinter_interface>());
+        if (if_printer.is_valid_interface()) {
+            // Spin up a Printer over a Buffer_output_stream using
+            // Allocator_builder directly.
+            mi::base::IAllocator *alloc = m_alloc.get();
+            mi::mdl::Allocator_builder builder(alloc);
+            mi::base::Handle<mi::mdl::Buffer_output_stream> stream(
+                builder.create<mi::mdl::Buffer_output_stream>(alloc));
+            mi::base::Handle<mi::mdl::Printer> printer(
+                builder.create<mi::mdl::Printer>(alloc, stream.get()));
+
+            if_printer->print(printer.get(), m_native_code.get());
+            m_code.assign(stream->get_data(), stream->get_data_size());
+        }
+        // Mark built even if no IPrinter_interface was available, so we
+        // don't keep retrying on every call.
+        m_lazy_code_built = true;
+    }
     return m_code.c_str();
 }
 
 mi::Size Target_code::get_code_size() const
 {
+    // Ensure the lazy native disassembly is materialized before reporting size.
+    // For source backends this is a no-op fast path inside get_code().
+    if (m_native_code.is_valid_interface() && !m_lazy_code_built) {
+        (void)get_code();
+    }
     return m_code.size();
 }
 
@@ -359,18 +376,36 @@ const char* Target_code::get_texture_owner_module(mi::Size index) const
     return NULL;
 }
 
-mi::neuraylib::ITarget_code::Gamma_mode Target_code::get_texture_gamma(mi::Size index) const
+mi::neuraylib::ITarget_code::Gamma_mode Target_code::deprecated_get_texture_gamma(
+    mi::Size index) const
 {
-    if (index < m_texture_table.size()) {
-        float gamma = m_texture_table[index].get_gamma();
-        if (gamma == 0.0f)
-            return mi::neuraylib::ITarget_code::GM_GAMMA_DEFAULT;
-        else if (gamma == 1.0f)
-            return mi::neuraylib::ITarget_code::GM_GAMMA_LINEAR;
-        else if (gamma == 2.2f)
-            return mi::neuraylib::ITarget_code::GM_GAMMA_SRGB;
+    if (index >= m_texture_table.size())
+        return mi::neuraylib::ITarget_code::GM_GAMMA_UNKNOWN;
+
+    if (index == 0)
+        return mi::neuraylib::ITarget_code::GM_GAMMA_DEFAULT;
+
+    mi::mdl::Resource_texture_color_space color_space =
+        MDL::convert_color_space_for_lookup(
+            mi::mdl::Resource_tag_tuple::RK_TEXTURE,
+            m_texture_table[index].get_color_space());
+    switch (color_space.get_gamma_mode()) {
+    case mi::mdl::IValue_texture::gamma_default:
+        return mi::neuraylib::ITarget_code::GM_GAMMA_DEFAULT;
+    case mi::mdl::IValue_texture::gamma_linear:
+        return mi::neuraylib::ITarget_code::GM_GAMMA_LINEAR;
+    case mi::mdl::IValue_texture::gamma_srgb:
+        return mi::neuraylib::ITarget_code::GM_GAMMA_SRGB;
     }
     return mi::neuraylib::ITarget_code::GM_GAMMA_UNKNOWN;
+}
+
+const mi::neuraylib::IColor_space* Target_code::get_texture_color_space(mi::Size index) const
+{
+    if (index == 0 || index >= m_texture_table.size())
+        return nullptr;
+
+    return m_texture_table[index].get_color_space().create_interface();
 }
 
 const char* Target_code::get_texture_selector(mi::Size index) const
@@ -860,7 +895,7 @@ void Target_code::add_texture_index(
     const std::string& name,
     const std::string& mdl_url,
     const std::string& owner_module,
-    float gamma,
+    const TEXTURE::Color_space& color_space,
     const std::string& selector,
     Texture_shape shape,
     mi::mdl::IValue_texture::Bsdf_data_kind df_data_kind,
@@ -871,15 +906,15 @@ void Target_code::add_texture_index(
             /*db_name=*/"",
             /*mdl_url=*/"",
             /*owner=*/"",
-            /*gamma=*/0.0f,
-            /*selector=*/selector,
+            /*color_space=*/TEXTURE::Color_space(),
+            /*selector=*/"",
             /*texture_shape=*/Texture_shape_invalid,
             /*df_data_kind=*/mi::mdl::IValue_texture::BDK_NONE,
             /*is_body_resource=*/false));
     }
 
     m_texture_table[index] = Target_code::Texture_info(
-        name, mdl_url, owner_module, gamma, selector, shape, df_data_kind, is_body_resource);
+        name, mdl_url, owner_module, color_space, selector, shape, df_data_kind, is_body_resource);
 }
 
 // Registers a used light profile index.
@@ -1192,15 +1227,27 @@ mi::Uint32 Target_code::get_known_resource_index(
     switch (resource->get_kind()) {
     case MDL::IValue::VK_TEXTURE:
     {
+        // The same resource can occur several times in the texture table with a different color
+        // space or selector. Prefer the entry that matches both, but fall back to the first entry
+        // with a matching name or URL.
+        mi::base::Handle<const MDL::IValue_texture> texture(
+            resource->get_interface<MDL::IValue_texture>());
+        const char* selector = texture ? texture->get_selector() : nullptr;
+        mi::base::Handle<const MDL::IValue_struct> color_space_value(
+            texture ? texture->get_color_space() : nullptr);
+        const std::optional<TEXTURE::Color_space> color_space
+            = color_space_value ? MDL::convert_color_space(color_space_value.get()) : std::nullopt;
+
+        mi::Uint32 first_match = 0;
+
         // skip first texture, which is always the invalid resource
         for (mi::Size i = 1, n = get_texture_count(); i < n; ++i) {
 
+            bool matches = false;
             if (is_resolved) {
                 const char *texture_db_name = get_texture(i);
-                if (texture_db_name && texture_db_name[0] != '\0') {
-                    if (strcmp(texture_db_name, db_name) == 0)
-                        return mi::Uint32(i);
-                }
+                matches = texture_db_name && texture_db_name[0] != '\0'
+                    && strcmp(texture_db_name, db_name) == 0;
             } else {
                 // handle unresolved resources
 
@@ -1215,12 +1262,23 @@ mi::Uint32 Target_code::get_known_resource_index(
                     if (!texture_owner_module)
                         texture_owner_module = "";
 
-                    if (strcmp(owner_module, texture_owner_module) == 0)
-                        return mi::Uint32(i);
+                    matches = strcmp(owner_module, texture_owner_module) == 0;
                 }
             }
+            if (!matches)
+                continue;
+
+            if (first_match == 0)
+                first_match = mi::Uint32(i);
+
+            const Texture_info& info = m_texture_table[i];
+            const char* info_selector = info.get_selector();
+            if (color_space
+                    && info.get_color_space() == *color_space
+                    && strcmp(selector ? selector : "", info_selector ? info_selector : "") == 0)
+                return mi::Uint32(i);
         }
-        return 0;
+        return first_match;
     }
 
     case MDL::IValue::VK_LIGHT_PROFILE:
@@ -1360,7 +1418,8 @@ SERIAL::Serializable* Target_code::Resource_info::deserialize(SERIAL::Deserializ
 const SERIAL::Serializable* Target_code::Texture_info::serialize(SERIAL::Serializer* serializer) const
 {
     Target_code::Resource_info::serialize(serializer);
-    SERIAL::write(serializer, m_gamma);
+    TEXTURE::write(serializer, m_color_space);
+    SERIAL::write(serializer, m_selector);
     SERIAL::write(serializer, static_cast<mi::Sint32>(m_texture_shape));
     SERIAL::write(serializer, static_cast<mi::Sint32>(m_df_data_kind));
     return this + 1;
@@ -1375,7 +1434,8 @@ SERIAL::Serializable* Target_code::Texture_info::deserialize(
     SERIAL::Deserializer* deserializer, DB::Transaction* transaction)
 {
     Target_code::Resource_info::deserialize(deserializer);
-    SERIAL::read(deserializer, &m_gamma);
+    TEXTURE::read(deserializer, &m_color_space);
+    SERIAL::read(deserializer, &m_selector);
     mi::Sint32 value;
     SERIAL::read(deserializer, &value);
     m_texture_shape = static_cast<mi::neuraylib::ITarget_code::Texture_shape>(value);
@@ -1416,7 +1476,7 @@ SERIAL::Serializable* Target_code::Segment::deserialize(SERIAL::Deserializer* de
 namespace {
 
     static const char* MDL_TCI_HEADER = "MDLTCI\0\0";                     // 8 byte marker
-    static const mi::Uint16 MDL_TCI_CURRENT_PROTOCOL = (1u << 8u) + 1u;   // 1.1
+    static const mi::Uint16 MDL_TCI_CURRENT_PROTOCOL = (1u << 8u) + 2u;   // 1.2
     static const std::string MDL_SDK_VERSION = VERSION::get_platform_version();
     static const std::string MDL_SDK_OS = VERSION::get_platform_os();
 
@@ -1546,8 +1606,7 @@ const mi::neuraylib::IBuffer* Target_code::serialize(mi::neuraylib::IMdl_executi
 
     mi::base::Handle<mi::neuraylib::IBuffer> buffer(new Copy_buffer(
         serializer.get_buffer(), serializer.get_buffer_size()));
-    buffer->retain();
-    return buffer.get();
+    return buffer.extract();
 }
 
 bool Target_code::deserialize(

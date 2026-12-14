@@ -1,6 +1,6 @@
 
-Changes from NVIDIA compared to original libzip 1.5.1 
------------------------------------------------------
+Changes from NVIDIA compared to original libzip 1.12.1
+------------------------------------------------------
 https://libzip.org/download/
 
 zip.h
@@ -8,7 +8,25 @@ zip.h
 
 zip.h
 zip_dirent.c
-zip_int.h
+zipint.h
 zip_open.c
     Introduce ZIP_RDONLYNOLASTMOD open flag to avoid costly local timezone
     dependent conversions when reading zip directory entries
+    (since libzip 1.10 the DOS time is converted lazily; with this flag the
+    cached mtime is preset to 0 so the conversion never happens)
+
+zipconf.h
+    Define _Nullable and _Nonnull empty, keeping the nullability annotations
+    in zip.h inactive also for clang (as with libzip 1.8.0)
+
+zip_source_file_win32_ansi.c
+zip_source_file_win32_utf16.c
+    Suppress clang -Wincompatible-function-pointer-types for the file
+    operation tables
+
+config.h
+zipconf.h
+zip_err_str.c
+    Hand-maintained / pre-generated instead of being created by CMake
+    (zip_err_str.c generated from zip.h and zipint.h with the logic of
+    cmake/GenerateZipErrorStrings.cmake)

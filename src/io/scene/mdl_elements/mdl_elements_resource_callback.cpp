@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -33,6 +9,7 @@
 #include "pch.h"
 
 #include "i_mdl_elements_resource_callback.h"
+#include "mdl_elements_detail.h"
 
 #include <cassert>
 #include <sstream>
@@ -143,10 +120,10 @@ const char* Resource_callback::get_resource_name(
 
     // Resources in modules loaded from disk or string most likely do not have a valid tag in AST
     // representation (only in the DAG representation). There is not much we can do in such a case:
-    // If resolving succeeds, so does unresolving, and we return the same (or an equivalent) string.
-    // If resolving fails, we return \c nullptr, which triggers the default action of printing the
-    // string value (and the useless tag version). So returning the string value seems to be the
-    // best solution.
+    // If resolving succeeds, so does unresolving, and we return the same (or an equivalent)
+    // string. If resolving fails, we return \c nullptr, which triggers the default action of
+    // printing the string value (and the useless tag version). So returning the string value seems
+    // to be the best solution.
     DB::Tag tag( resource->get_tag_value());
     if( !tag && m_module) {
 
@@ -155,11 +132,15 @@ const char* Resource_callback::get_resource_name(
         DB::Tag module_tag = m_transaction->name_to_tag( m_module_name.c_str());
         if( module_tag) {
 
-            mi::Float32 res_gamma = 0.0f;
-            std::string res_selector;
             const auto* texture = mi::mdl::as<mi::mdl::IValue_texture>( resource);
+            IType_texture::Shape res_texture_shape = IType_texture::TS_2D;
+            TEXTURE::Color_space res_color_space;
+            std::string res_selector;
             if( texture) {
-                res_gamma    = convert_gamma_enum_to_float( texture->get_gamma_mode());
+                res_texture_shape = DETAIL::core_shape_to_int_shape(
+                    texture->get_type()->get_shape());
+                res_color_space = convert_color_space(
+                    texture->get_color_space()).value_or( TEXTURE::Color_space{});
                 res_selector = texture->get_selector();
             }
 
@@ -167,11 +148,10 @@ const char* Resource_callback::get_resource_name(
             for( mi::Size i = 0, n = db_module->get_resources_count(); i < n; ++i) {
 
                 const Resource_tag_tuple* element = db_module->get_resource_tag_tuple( i);
-                mi::Float32 element_gamma = convert_rtt_kind_to_gamma( element->m_kind);
-
-                if(    element->m_mdl_file_path == string_value
-                    && element_gamma            == res_gamma
-                    && element->m_selector      == res_selector) {
+                if(    element->m_mdl_file_path  == string_value
+                    && element->m_tex_shape      == res_texture_shape
+                    && element->m_tex_color_space == res_color_space
+                    && element->m_tex_selector   == res_selector) {
 
                     tag = element->m_tag;
                     break;
@@ -860,8 +840,14 @@ std::string Resource_callback::get_old_basename(
     return {};
 }
 
-bool Resource_callback::collision( const std::string& s, const Frame_uvs& frame_uvs)
+bool Resource_callback::collision( const std::string& s, const Frame_uvs& frame_uvs) const
 {
+    // A collision with a filename template already handed out for a different resource earlier
+    // in this export, even if nothing was ever actually written to disk under that name (see
+    // m_reserved_filenames).
+    if( is_reserved( s))
+        return true;
+
     std::error_code ec;
     for( const auto& fuv: frame_uvs) {
         std::string t = frame_uvtile_marker_to_string( s, fuv.m_frame_number, fuv.m_u, fuv.m_v);
@@ -870,6 +856,16 @@ bool Resource_callback::collision( const std::string& s, const Frame_uvs& frame_
     }
 
     return false;
+}
+
+bool Resource_callback::is_reserved( const std::string& s) const
+{
+    return m_reserved_filenames.find( s) != m_reserved_filenames.end();
+}
+
+void Resource_callback::reserve( const std::string& s)
+{
+    m_reserved_filenames.insert( s);
 }
 
 std::string Resource_callback::get_new_resource_filename(
@@ -893,13 +889,21 @@ std::string Resource_callback::get_new_resource_filename(
         s += old_root;
         s += use_new_extension ? std::string( new_extension) : old_extension;
 
-        bool exists = fs::exists( fs::u8path( s), ec);
+        // fs::exists() alone cannot detect a collision with a resource that was exported via a
+        // Buffer_callback (e.g. for MDLE creation): such resources are never actually written to
+        // disk, so a later resource with the same candidate name would otherwise not be noticed.
+        // is_reserved() closes that gap, see m_reserved_filenames.
+        bool exists = fs::exists( fs::u8path( s), ec) || is_reserved( s);
         if( exists && (m_handle_filename_conflicts == FAIL_IF_EXISTING))
             return {};
-        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING))
+        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING)) {
+            reserve( s);
             return s;
-        if( !exists)
+        }
+        if( !exists) {
+            reserve( s);
             return s;
+        }
 
         ASSERT( M_SCENE, exists && (m_handle_filename_conflicts == GENERATE_UNIQUE));
     }
@@ -918,13 +922,17 @@ std::string Resource_callback::get_new_resource_filename(
             s += std::to_string( m_counter++);
         s += use_new_extension ? std::string( new_extension) : old_extension;
 
-        bool exists = fs::exists( fs::u8path( s), ec);
+        bool exists = fs::exists( fs::u8path( s), ec) || is_reserved( s);
         if( exists && (m_handle_filename_conflicts == FAIL_IF_EXISTING))
             return {};
-        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING))
+        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING)) {
+            reserve( s);
             return s;
-        if( !exists)
+        }
+        if( !exists) {
+            reserve( s);
             return s;
+        }
 
         ASSERT( M_SCENE, exists && (m_handle_filename_conflicts == GENERATE_UNIQUE));
     }
@@ -965,10 +973,14 @@ std::string Resource_callback::get_new_resource_filename_marker(
         bool exists = collision( s, frame_uvs);
         if( exists && (m_handle_filename_conflicts == FAIL_IF_EXISTING))
             return {};
-        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING))
+        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING)) {
+            reserve( s);
             return s;
-        if( !exists)
+        }
+        if( !exists) {
+            reserve( s);
             return s;
+        }
 
         ASSERT( M_SCENE, exists && (m_handle_filename_conflicts == GENERATE_UNIQUE));
     }
@@ -1013,10 +1025,14 @@ std::string Resource_callback::get_new_resource_filename_marker(
         bool exists = collision( s, frame_uvs);
         if( exists && (m_handle_filename_conflicts == FAIL_IF_EXISTING))
             return {};
-        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING))
+        if( exists && (m_handle_filename_conflicts == OVERWRITE_EXISTING)) {
+            reserve( s);
             return s;
-        if( !exists)
+        }
+        if( !exists) {
+            reserve( s);
             return s;
+        }
 
         ASSERT( M_SCENE, exists && (m_handle_filename_conflicts == GENERATE_UNIQUE));
     }

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Scene element Function_definition
@@ -221,7 +197,8 @@ public:
                                                   ///  function.
         DS_INTRINSIC_MATH_DX,                     ///< The %math::DX() intrinsic function.
         DS_INTRINSIC_MATH_DY,                     ///< The %math::DY() intrinsic function.
-        DS_INTRINSIC_MATH_LAST = DS_INTRINSIC_MATH_DY,
+        DS_INTRINSIC_MATH_MAKE_DUAL,              ///< The %math::make_dual() intrinsic function.
+        DS_INTRINSIC_MATH_LAST = DS_INTRINSIC_MATH_MAKE_DUAL,
 
         // ::state module intrinsics
 
@@ -419,10 +396,12 @@ public:
     /// \note The MDL name of the function definition is different from the name of the DB element.
     ///       Use #mi::neuraylib::ITransaction::name_of() to obtain the name of the DB element.
     ///
-    /// \return         The MDL name of the function definition.
+    /// \return         The MDL name of the function definition. Never returns \c nullptr.
     virtual const char* get_mdl_name() const = 0;
 
     /// Returns the MDL name of the module containing this function definition.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_mdl_module_name() const = 0;
 
     /// Returns the simple MDL name of the function definition.
@@ -430,7 +409,7 @@ public:
     /// The simple name is the last component of the MDL name, i.e., without any packages and
     /// scope qualifiers, and without the parameter type names.
     ///
-    /// \return         The simple MDL name of the function definition.
+    /// \return         The simple MDL name of the function definition. Never returns \c nullptr.
     virtual const char* get_mdl_simple_name() const = 0;
 
     /// Returns the type name of the parameter at \p index.

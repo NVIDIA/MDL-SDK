@@ -1,33 +1,13 @@
 /******************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_CC_CONF_H
 #define MDL_COMPILERCORE_CC_CONF_H 1
+
+#if defined(_MSC_VER) && (_MSC_VER >= 1700)
+#include <sal.h>
+#endif
 
 /// Compiler specific stuff, mostly C++1X support, inspired by LLVM.
 
@@ -117,6 +97,34 @@
 #define MDL_CHECK_RESULT _Check_return_
 #else
 #define MDL_CHECK_RESULT MDL_WARN_UNUSED_RESULT
+#endif
+
+/// MDL_RETURNS_NONNULL - Mark a function that never returns a null pointer.
+/// Place BEFORE the return type. On MSVC, /analyze is required for SAL checking.
+#if defined(_MSC_VER) && (_MSC_VER >= 1700)
+#define MDL_RETURNS_NONNULL _Ret_notnull_
+#elif __has_attribute(returns_nonnull) || __GNUC_PREREQ(4, 9)
+#define MDL_RETURNS_NONNULL __attribute__((returns_nonnull))
+#else
+#define MDL_RETURNS_NONNULL
+#endif
+
+/// MDL_NONNULL - Mark a pointer parameter that must not be null (MSVC SAL).
+/// Place BEFORE the pointed-to type, e.g. \c MDL_NONNULL T *param.
+/// On GCC/Clang, pair with MDL_NONNULL_FUNC() on the function declaration.
+#if defined(_MSC_VER) && (_MSC_VER >= 1700)
+#define MDL_NONNULL _Pre_notnull_
+#else
+#define MDL_NONNULL
+#endif
+
+/// MDL_NONNULL_FUNC - Mark non-null pointer parameters by 1-based index (GCC/Clang).
+/// Place AFTER the function parameter list, e.g. \c void f(T *p) MDL_NONNULL_FUNC(1).
+/// No-op on MSVC; use MDL_NONNULL on parameters there instead.
+#if !defined(_MSC_VER) && (__has_attribute(nonnull) || __GNUC_PREREQ(3, 3))
+#define MDL_NONNULL_FUNC(...) __attribute__((nonnull(__VA_ARGS__)))
+#else
+#define MDL_NONNULL_FUNC(...)
 #endif
 
 /// MDL_NOINLINE - On compilers where we have a directive to do so,

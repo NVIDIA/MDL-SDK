@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -464,7 +440,11 @@ float4x4 compute_cylindric_transform(
     // make normal pointing to the 'outside' of the projector geometry body
     // (to avoid potentially different uvs on front and backface)
     // use geometry_normal to avoid random flipping if normals are already pertubed
-    if ((t_pos.x * g_normal.x + t_pos.y * g_normal.y + t_pos.z * g_normal.z) < math::min(math::length(float3(t_pos.x, t_pos.y, t_pos.z)) * 1e-9f, 1e-5f))
+    // the test is an angle check: flip unless the surface is seen from the projector origin at more
+    // than ~1e-4 rad from edge-on (cos > 1e-4); it is independent of projector/object scale and covers
+    // quantized (e.g. 16-bit octahedral) normals, so surfaces whose tangent plane contains the projector
+    // origin resolve consistently instead of by floating-point rounding
+    if ((t_pos.x * g_normal.x + t_pos.y * g_normal.y + t_pos.z * g_normal.z) < math::length(float3(g_normal.x, g_normal.y, g_normal.z)) * math::length(float3(t_pos.x, t_pos.y, t_pos.z)) * 1e-4f)
         t_normal = -t_normal;
 
     float3 uv_coord(0.);
@@ -570,7 +550,11 @@ uniform float4x4 compute_cubic_transform(
     // make normal pointing to the 'outside' of the projector geometry body
     // (to avoid potentially different uvs on front and backface)
     // use geometry_normal to avoid random flipping if normals are already pertubed
-    if ((t_position.x * g_normal.x + t_position.y * g_normal.y + t_position.z * g_normal.z) < math::min(math::length(float3(t_position.x, t_position.y, t_position.z)) * 1e-9f, 1e-5f))
+    // the test is an angle check: flip unless the surface is seen from the projector origin at more
+    // than ~1e-4 rad from edge-on (cos > 1e-4); it is independent of projector/object scale and covers
+    // quantized (e.g. 16-bit octahedral) normals, so surfaces whose tangent plane contains the projector
+    // origin resolve consistently instead of by floating-point rounding
+    if ((t_position.x * g_normal.x + t_position.y * g_normal.y + t_position.z * g_normal.z) < math::length(float3(g_normal.x, g_normal.y, g_normal.z)) * math::length(float3(t_position.x, t_position.y, t_position.z)) * 1e-4f)
         t_normal = -t_normal;
 
     // Find out on which cube face is the intersection point
@@ -2300,40 +2284,30 @@ float3 apply_bump(float3 grad, texture_coordinate_info info, float bump_factor, 
 }
 
 
-int texremapu( int texres, int crop_ofs, int texi_in, tex::wrap_mode wrap )
+// Remap floor-based integer texel coordinates before applying the crop offset.
+int texremapu( int texres, int crop_ofs, int texi, tex::wrap_mode wrap )
 {
-    int texi = texi_in;
-    // Wrap or Clamp
-    if (wrap == tex::wrap_clamp) {
-        int newval = math::clamp(texi, 0, texres-1);
-        // Texture is clipped if UV was clamped
+    // Clip is handled like clamp here (as in iray's texremapu) - lookups outside
+    // [0,1] are rejected earlier by file_bump_texture().
+    if (wrap == tex::wrap_clamp || wrap == tex::wrap_clip)
+        return math::clamp(texi, 0, texres - 1) + crop_ofs;
 
-
-        texi = newval;
-    }
-    else {
-        int s = texi < 0 ? 1 : 0; // extract sign to handle all < 0 magic below
-        int d = texi / texres;
-        texi -= d * texres;
-        int alternate = wrap == tex::wrap_mirrored_repeat?1:0;
-        int a = alternate & (d ^ s) & 1;
-        bool altu = (a != 0);
-        if(altu)   // if alternating, negative tex has to be flipped, could also be: (tex^-a)+a (-m = (m^-1)+1)
-            texi = -texi;
-        if(s != a) // "otherwise" negative tex will be padded back to positive
-            texi += texres-1;
+    if (wrap == tex::wrap_mirrored_repeat) {
+        int period = 2 * texres;
+        int index = (texi % period + period) % period;
+        return (index < texres ? index : period - 1 - index) + crop_ofs;
     }
 
-    // Crop
-    texi += crop_ofs;
-    return texi;
+    // Repeat.
+    return (texi % texres + texres) % texres + crop_ofs;
 }
 
-int2 texremapu( int2 texres, int2 crop_ofs, float2 tex, tex::wrap_mode wrap_u, tex::wrap_mode wrap_v )
+int2 texremapu( int2 texres, int2 crop_ofs, int2 texi, tex::wrap_mode wrap_u, tex::wrap_mode wrap_v )
 {
-    return int2( texremapu(texres.x, crop_ofs.x, int(tex.x), wrap_u),
-                 texremapu(texres.y, crop_ofs.y, int(tex.y), wrap_v));
+    return int2( texremapu(texres.x, crop_ofs.x, texi.x, wrap_u),
+                 texremapu(texres.y, crop_ofs.y, texi.y, wrap_v));
 }
+
 
 float texel_average(uniform texture_2d texture, int2 coord, float frame)
 {
@@ -2504,16 +2478,20 @@ export float3 file_bump_texture(
 
     int2 crop_ofs(    int(width * crop_u.x), int(height * crop_v.x) );
     int2 crop_texres( int(width * (crop_u.y-crop_u.x)), int(height * (crop_v.y-crop_v.x)) );
-    float2 tex2( uvw.position.x * crop_texres.x, uvw.position.y * crop_texres.y );
-    int2 texi0 = texremapu( crop_texres, crop_ofs, float2(tex2.x - 1.f, tex2.y - 1.f), wrap_u, wrap_v );
-    int2 texi1 = texremapu( crop_texres, crop_ofs, tex2, wrap_u, wrap_v );
-    int2 texi2 = texremapu( crop_texres, crop_ofs, float2(tex2.x + 1.f, tex2.y + 1.f), wrap_u, wrap_v );
-    int2 texi3 = texremapu( crop_texres, crop_ofs, float2(tex2.x + 2.f, tex2.y + 2.f), wrap_u, wrap_v );
+    if (crop_texres.x <= 0 || crop_texres.y <= 0)
+        return normal;
+
+    // Map UVs to texel-center coordinates before selecting the filter neighborhood.
+    float2 tex2 = float2( uvw.position.x * crop_texres.x, uvw.position.y * crop_texres.y ) - 0.5;
+    // Use the same floor-based cell for the neighborhood and interpolation weights.
+    int2 cell = int2(math::floor(tex2));
+    int2 texi0 = texremapu( crop_texres, crop_ofs, cell - int2(1), wrap_u, wrap_v );
+    int2 texi1 = texremapu( crop_texres, crop_ofs, cell,           wrap_u, wrap_v );
+    int2 texi2 = texremapu( crop_texres, crop_ofs, cell + int2(1), wrap_u, wrap_v );
+    int2 texi3 = texremapu( crop_texres, crop_ofs, cell + int2(2), wrap_u, wrap_v );
 
     float u = tex2.x - math::floor(tex2.x);
-    u = (tex2.x < 0.0f && u == 0.0f) ? 1.0f : u;
     float v = tex2.y - math::floor(tex2.y);
-    v = (tex2.y < 0.0f && v == 0.0f) ? 1.0f : v;
 
     if (!b_spline)
     {

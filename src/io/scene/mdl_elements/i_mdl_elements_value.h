@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Values of the MDL type system
@@ -35,8 +11,11 @@
 #define IO_SCENE_MDL_ELEMENTS_I_MDL_ELEMENTS_VALUE_H
 
 #include <base/data/db/i_db_tag.h>
+#include <mi/neuraylib/vector_typedefs.h>
 
 #include "i_mdl_elements_type.h"
+
+namespace mi { namespace neuraylib { class IColor_space; } }
 
 namespace MI {
 
@@ -48,11 +27,18 @@ namespace MDL {
 class IAnnotation;
 class IAnnotation_block;
 
+/// Mode that was used when a resource was created.
+enum Resource_mode : mi::Uint32 {
+    DEFAULT,       ///< Default mode.
+    NOT_LOADED,    ///< Execution context option "load_resources" was set to \c false.
+    NOT_RESOLVED   ///< Execution context option "resolved_resources" was set to \c false.
+};
+
 class IValue : public
     mi::base::Interface_declare<0x5e629c36,0xe7e7,0x4bbc,0x87,0x86,0xbc,0x24,0x54,0xc6,0xf8,0x40>
 {
 public:
-    enum Kind {
+    enum Kind : mi::Uint32 {
         VK_BOOL,
         VK_INT,
         VK_ENUM,
@@ -85,8 +71,6 @@ public:
 
     virtual mi::Size get_memory_consumption() const = 0;
 };
-
-mi_static_assert( sizeof( IValue::Kind) == sizeof( mi::Uint32));
 
 class IValue_atomic : public
     mi::base::Interface_declare<0x3630b70f,0xf2d3,0x4fbf,0x9c,0xaa,0x3d,0xed,0xd6,0x0d,0xf7,0xa5,
@@ -340,6 +324,10 @@ public:
     }
 
     virtual mi::Sint32 set_field( const char* name, IValue* value) = 0;
+
+    virtual const char* get_origin_identifier() const = 0;
+
+    virtual void set_origin_identifier( const char* origin_identifier) = 0;
 };
 
 class IValue_invalid_df : public
@@ -362,6 +350,8 @@ public:
     virtual DB::Tag get_value() const = 0;
 
     virtual void set_value( DB::Tag value) = 0;
+
+    virtual Resource_mode get_mode() const = 0;
 
     /// Returns the unresolved MDL file path of the resource.
     ///
@@ -395,7 +385,7 @@ public:
 
     virtual const IType_texture* get_type() const = 0;
 
-    virtual mi::Float32 get_gamma() const = 0;
+    virtual const IValue_struct* get_color_space() const = 0;
 
     virtual const char* get_selector() const = 0;
 };
@@ -506,6 +496,31 @@ public:
 
     virtual IValue_struct* create_struct( const IType_struct* type) const = 0;
 
+    virtual IValue_struct* create_color_space(
+        DB::Transaction* transaction,
+        const mi::Float32_2_struct& red_primary,
+        const mi::Float32_2_struct& green_primary,
+        const mi::Float32_2_struct& blue_primary,
+        const mi::Float32_2_struct& white_point,
+        mi::Float32 gamma,
+        mi::Float32 linear_bias,
+        const mi::Float32_2_struct& adaptation_white_point,
+        const char* origin_identifier = nullptr) const = 0;
+
+    virtual IValue_struct* create_color_space(
+        DB::Transaction* transaction, const char* origin_identifier) const = 0;
+
+    virtual IValue_struct* create_color_space( mi::Float32 gamma) const = 0;
+
+    virtual IValue_struct* convert_color_space(
+        DB::Transaction* transaction,
+        const mi::neuraylib::IColor_space* color_space) const = 0;
+
+    virtual mi::neuraylib::IColor_space* convert_color_space(
+        const IValue_struct* color_space) const = 0;
+
+    virtual mi::Float32 project_to_gamma( const IValue_struct* color_space) const = 0;
+
     virtual IValue_texture* create_texture(
         const IType_texture* type,
         DB::Tag value) const = 0;
@@ -516,9 +531,10 @@ public:
     virtual IValue_texture* create_texture(
         const IType_texture* type,
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module,
-        mi::Float32 gamma,
+        const IValue_struct* color_space,
         const char* selector) const = 0;
 
     virtual IValue_light_profile* create_light_profile( DB::Tag value) const = 0;
@@ -528,6 +544,7 @@ public:
     /// \param owner_module   MDL name of owner module (or \c nullptr).
     virtual IValue_light_profile* create_light_profile(
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module) const = 0;
 
@@ -538,6 +555,7 @@ public:
     /// \param owner_module   MDL name of owner module (or \c nullptr).
     virtual IValue_bsdf_measurement* create_bsdf_measurement(
         DB::Tag value,
+        Resource_mode mode,
         const char* unresolved_file_path,
         const char* owner_module) const = 0;
 

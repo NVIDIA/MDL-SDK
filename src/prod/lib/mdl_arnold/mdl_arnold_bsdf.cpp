@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "mdl_arnold_bsdf.h"
@@ -75,7 +51,7 @@ void setup_mdl_state(const AtShaderGlobals* sg, Mdl_extended_state& ext_state)
 
     // only one set of texture coordinates and tangents
 #ifdef ENABLE_DERIVATIVES
-    // use projected derivatives 
+    // use projected derivatives
     const float pd = AiV3Dot(sg->Rd, Nsf);
     ext_state.uvw.val = { sg->u, sg->v, 0.0f };
     ext_state.uvw.dx.x = sg->dudx*pd;
@@ -159,8 +135,7 @@ bsdf_init
     MdlBSDFData& bsdf_data = *((MdlBSDFData*) AiBSDFGetData(bsdf));
     Mdl_extended_state* ext_state = &bsdf_data;
     setup_mdl_state(sg, *ext_state);
-    mi::Sint32 res;
-    (void) res;
+    [[maybe_unused]] mi::Sint32 res;
 
     // for thin-walled materials, there is no 'inside', so the thin_walled property has to be
     // evaluated to set the IORs correctly. As an optimization, we check if the property
@@ -185,7 +160,7 @@ bsdf_init
     // init distribution functions
     // here, potentially redundant texture accesses in sample/eval are pre-fetched (text_results).
     uint64_t bsdf_function_index = bsdf_data.is_inside
-        ? bsdf_data.shader.backface_bsdf_function_index 
+        ? bsdf_data.shader.backface_bsdf_function_index
         : bsdf_data.shader.surface_bsdf_function_index;
     if (bsdf_function_index != ~0)
     {
@@ -258,7 +233,7 @@ bsdf_sample
         const float2 rnd_zw = to_uniform_2d(rnd.z);             // 'create' a 4th random variable
         sample_data.xi = { rnd.x, rnd.y, rnd_zw.x, rnd_zw.y };  // pseudo-random sample number
 
-        mi::Sint32 res = bsdf_data.shader.target_code->execute_bsdf_sample(
+        [[maybe_unused]] mi::Sint32 res = bsdf_data.shader.target_code->execute_bsdf_sample(
             bsdf_function_index + 1,                // bsdf_function_index corresponds to 'init'
                                                     // bsdf_function_index+1 to 'sample'
             &sample_data,   // input/output
@@ -266,8 +241,7 @@ bsdf_sample
             /*texture_handler=*/ nullptr,
             /*arg_block_data=*/ nullptr);
         assert(res == 0 && "execute_bsdf_sample failed");
-        (void) res;
-        
+
         if (sample_data.event_type == mi::neuraylib::BSDF_EVENT_ABSORB)
             return AI_BSDF_LOBE_MASK_NONE;  // no valid sample
 
@@ -293,12 +267,12 @@ bsdf_sample
         // return output direction vectors, we don't compute differentials here
         out_wi = AtVectorDv(convert(sample_data.k2));
 
-        // avoid artifacts when the shading normal differs significantly 
+        // avoid artifacts when the shading normal differs significantly
         // from the smooth surface normal
 #ifdef APPLY_BUMP_SHADOW_WEIGHT
         const float bsw = AiBSDFBumpShadow(
             bsdf_data.forward_facing_smooth_normal,
-            convert(bsdf_data.state.normal), 
+            convert(bsdf_data.state.normal),
             convert(sample_data.k2));
 #else
         const float bsw = 1.0f;
@@ -349,11 +323,11 @@ bsdf_eval
         }
         eval_data.k1 = bsdf_data.outgoing;  // outgoing direction
         eval_data.k2 = convert(wi);         // incoming direction
-        
+
         eval_data.bsdf_diffuse = make<float3>(0.0f);
         eval_data.bsdf_glossy = make<float3>(0.0f);
 
-        mi::Sint32 res = bsdf_data.shader.target_code->execute_bsdf_evaluate(
+        [[maybe_unused]] mi::Sint32 res = bsdf_data.shader.target_code->execute_bsdf_evaluate(
             bsdf_function_index + 2,        // bsdf_function_index corresponds to 'init'
                                             // bsdf_function_index+2 to 'evaluate'
             &eval_data,
@@ -361,7 +335,6 @@ bsdf_eval
             /*texture_handler=*/ nullptr,
             /*arg_block_data=*/ nullptr);
         assert(res == 0 && "execute_bsdf_evaluate failed");
-        (void) res;
 
         // ensure, we got a valid result.
         // it may be invalid when samples below the surface are evaluated ...
@@ -369,12 +342,12 @@ bsdf_eval
         {
             // return weight and PDF, same as in bsdf_sample
 
-            // avoid artifacts when the shading normal differs significantly 
+            // avoid artifacts when the shading normal differs significantly
             // from the smooth surface normal
 #ifdef APPLY_BUMP_SHADOW_WEIGHT
             const float bsw = AiBSDFBumpShadow(
                 bsdf_data.forward_facing_smooth_normal,
-                convert(bsdf_data.state.normal), 
+                convert(bsdf_data.state.normal),
                 convert(sample_data.k2));
 #else
             const float bsw = 1.0f;
@@ -443,7 +416,7 @@ bsdf_albedo
         aux_data.albedo_glossy = make<float3>(0.0f);
         aux_data.normal = make<float3>(0.0f);
 
-        mi::Sint32 res = bsdf_data.shader.target_code->execute_bsdf_auxiliary(
+        [[maybe_unused]] mi::Sint32 res = bsdf_data.shader.target_code->execute_bsdf_auxiliary(
             bsdf_function_index + 4,        // bsdf_function_index corresponds to 'init'
                                             // bsdf_function_index+4 to 'auxiliary'
             &aux_data,
@@ -451,7 +424,6 @@ bsdf_albedo
             /*texture_handler=*/ nullptr,
             /*arg_block_data=*/ nullptr);
         assert(res == 0 && "execute_bsdf_auxiliary failed");
-        (void) res;
 
         return AtRGB(
             aux_data.albedo_diffuse.x + aux_data.albedo_glossy.x,

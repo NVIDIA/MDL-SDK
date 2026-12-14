@@ -147,6 +147,7 @@ INPUT                  = . \
                          ../../include/mi/neuraylib/ibuffer.h \
                          ../../include/mi/neuraylib/icanvas.h \
                          ../../include/mi/neuraylib/icolor.h \
+                         ../../include/mi/neuraylib/icolor_space.h \
                          ../../include/mi/neuraylib/icompiled_material.h \
                          ../../include/mi/neuraylib/icompound.h \
                          ../../include/mi/neuraylib/idata.h \
@@ -242,6 +243,7 @@ EXCLUDE_PATTERNS       =
 EXCLUDE_SYMBOLS        =
 EXAMPLE_PATH           = . \
                          ../../examples/mdl_sdk \
+                         ../../examples/mdl_python \
                          ../../src/render/baker/baker
 EXAMPLE_PATTERNS       =
 EXAMPLE_RECURSIVE      = NO

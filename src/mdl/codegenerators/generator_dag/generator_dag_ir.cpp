@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -66,7 +42,45 @@ static size_t calc_name_hash(char const *name)
     return hash;
 }
 
+/// Check for color-space dependencies, including textures nested in compound constants.
+static bool uses_color_space(IValue const *value)
+{
+    if (is<IValue_texture>(value)) {
+        return true;
+    }
+    if (IValue_struct const *s = as<IValue_struct>(value)) {
+        if (s->get_type()->get_predefined_id() == IType_struct::SID_COLOR_SPACE) {
+            return true;
+        }
+    } else if (!is<IValue_array>(value)) {
+        return false;
+    }
+
+    IValue_compound const *compound = cast<IValue_compound>(value);
+    for (size_t i = 0, n = compound->get_component_count(); i < n; ++i) {
+        if (uses_color_space(compound->get_value(i))) {
+            return true;
+        }
+    }
+    return false;
 }
+
+}  // anonymous
+
+
+#if defined(DEBUG) || defined(ENABLE_ASSERT)
+// Constructor.
+DAG_DbgInfo::DAG_DbgInfo(
+    unsigned file_id,
+    unsigned line,
+    unsigned column)
+: line(line)
+, file_column((file_id << 20u) | (column & 0x000FFFFFu))
+{
+    MDL_ASSERT(file_id <= 0x00000FFFu && "File ID out of range");
+    MDL_ASSERT(column <= 0x000FFFFFu && "Column out of range");
+}
+#endif
 
 // -------------------------- DAG IR node --------------------------
 
@@ -493,6 +507,7 @@ DAG_node_factory_impl::DAG_node_factory_impl(
 , m_noinline_ignored(false)
 , m_needs_state_import(false)
 , m_needs_nvidia_df_import(false)
+, m_needs_color_space_import(false)
 , m_avoid_non_const_gamma(true)
 , m_enable_scene_conv_fold(false)
 , m_enable_wavelength_fold(false)
@@ -514,6 +529,12 @@ DAG_constant const *DAG_node_factory_impl::create_constant(
 {
     MDL_ASSERT(value != NULL && !is<IValue_bad>(value));
     CHECK_DBG_INFO(dbg_info);
+
+    // Legacy source imports do not necessarily include the color_space dependency
+    // required by the current texture constructors used in DAGs.
+    if (!m_needs_color_space_import && uses_color_space(value)) {
+        m_needs_color_space_import = true;
+    }
 
     DAG_node *res = m_builder.create<Constant_impl>(m_next_id++, value, dbg_info);
     return static_cast<Constant_impl *>(identify_remember(res));
@@ -870,15 +891,21 @@ DAG_node const *DAG_node_factory_impl::do_avoid_non_const_gamma(
     IValue_string const *v_selector = cast<IValue_string>(selector->get_value());
 
     IValue_texture const *v_tex_default = vf.create_texture(
-        tex_type, v_url->get_value(), IValue_texture::gamma_default, v_selector->get_value(), 0, 0);
+        tex_type, v_url->get_value(),
+        create_texture_color_space(vf, IValue_texture::gamma_default),
+        v_selector->get_value(), 0, 0);
     DAG_node const    *c_tex_default    = create_constant(v_tex_default, dbg_info);
 
     IValue_texture const *v_tex_linear = vf.create_texture(
-        tex_type, v_url->get_value(), IValue_texture::gamma_linear, v_selector->get_value(), 0, 0);
+        tex_type, v_url->get_value(),
+        create_texture_color_space(vf, IValue_texture::gamma_linear),
+        v_selector->get_value(), 0, 0);
     DAG_node const    *c_tex_linear    = create_constant(v_tex_linear, dbg_info);
 
     IValue_texture const *v_tex_srgb = vf.create_texture(
-        tex_type, v_url->get_value(), IValue_texture::gamma_srgb, v_selector->get_value(), 0, 0);
+        tex_type, v_url->get_value(),
+        create_texture_color_space(vf, IValue_texture::gamma_srgb),
+        v_selector->get_value(), 0, 0);
     DAG_node const    *c_tex_srgb  = create_constant(v_tex_srgb, dbg_info);
 
     IValue_enum const *v_default = vf.create_enum(e_tp, 0);
@@ -1584,7 +1611,8 @@ DAG_node const *DAG_node_factory_impl::create_call(
                 }
 
                 if (is<DAG_constant>(url) &&
-                    !is<DAG_constant>(gamma) && is<DAG_constant>(selector))
+                    !is<DAG_constant>(gamma) && is<DAG_constant>(selector) &&
+                    is<IType_enum>(gamma->get_type()->skip_type_alias()))
                 {
                     return do_avoid_non_const_gamma(
                         cast<IType_texture>(ret_type),
@@ -3738,12 +3766,16 @@ IValue const *DAG_node_factory_impl::evaluate_constructor(
             IType_texture const  *tex_type = cast<IType_texture>(ret_type);
 
             IValue_string const *sval  = cast<IValue_string>(arguments[0]);
-            IValue_enum const   *gamma = cast<IValue_enum>(arguments[1]);
+            IValue_struct const *color_space = is<IValue_enum>(arguments[1]) ?
+                create_texture_color_space(
+                    value_factory,
+                    IValue_texture::gamma_mode(cast<IValue_enum>(arguments[1])->get_value())) :
+                cast<IValue_struct>(arguments[1]);
 
             return value_factory.create_texture(
                 tex_type,
                 sval->get_value(),
-                IValue_texture::gamma_mode(gamma->get_value()),
+                color_space,
                 n_args == 3 ? cast<IValue_string>(arguments[2])->get_value() : "",
                 /*value_tag=*/0,
                 /*value_version=*/0);

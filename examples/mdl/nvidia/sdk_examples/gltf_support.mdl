@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -50,7 +26,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-mdl 1.7;
+mdl 1.11;
 
 import ::anno::*;
 import ::base::*;
@@ -648,6 +624,22 @@ export material gltf_material(
         anno::display_name("Alpha Cutoff"),
         anno::description("Threshold to decide between fully transparent and fully opaque when alpha mode is 'mask'."),
         anno::enable_if("alpha_mode==mask")
+    ]],
+
+    // KHR_materials_retroreflection
+    uniform float retroreflection_factor = 0.0
+    [[
+        anno::hard_range(0.0, 1.0),
+        anno::in_group("Retroreflection"),
+        anno::display_name("Retroreflection Factor"),
+        anno::description("The blend between regular and retroreflective base reflections. Multiplied to the red channel of the 'Retroreflection Texture' if available.")
+    ]],
+    gltf_texture_lookup_value retroreflection_texture = gltf_texture_lookup()
+    [[
+        anno::in_group("Retroreflection"),
+        anno::display_name("Retroreflection Texture"),
+        anno::description("The retroreflection strength in the red channel, in linear space. Multiplied to the 'Retroreflection Factor'."),
+        anno::enable_if("retroreflection_factor>0.0")
     ]]
 ) [[
     anno::author("NVIDIA Corporation"),
@@ -707,6 +699,10 @@ export material gltf_material(
     float3 anisotropy_tangent_u = state::texture_tangent_u(0) * anisotropy_dir.x + state::texture_tangent_v(0) * anisotropy_dir.y;
     float anisotropy = anisotropy_strength * anisotropy_tex.z;
 
+    // KHR_materials_retroreflection
+    // ------------------------------------------------------------------------
+    float retroreflection = retroreflection_factor * gltf_prepare_tex_float3(retroreflection_texture).x;
+
     // metallic roughness model
     // ------------------------------------------------------------------------
 
@@ -723,6 +719,14 @@ export material gltf_material(
     // fresnel term based on ior
     float f0 = math::pow((ior - 1.0)/(ior + 1.0), 2.0);
 
+    bsdf dielectric_base = df::weighted_layer(
+        weight: transmission,
+        base: df::diffuse_reflection_bsdf(tint: base_color * occlusion),
+        layer: df::microfacet_ggx_vcavities_bsdf(
+            roughness_u: roughness2,
+            tint: base_color * occlusion,
+            mode: df::scatter_transmit));
+
     // for the dielectric component we layer the glossy component on top of the diffuse one,
     // the glossy layer has no color tint
     bsdf dielectric_component = df::color_custom_curve_layer(
@@ -733,24 +737,40 @@ export material gltf_material(
             roughness_u: anisotropy_roughness_u,
             roughness_v: anisotropy_roughness_v,
             tangent_u: anisotropy_tangent_u),
-        base: df::weighted_layer(
-            weight: transmission,
-            base: df::diffuse_reflection_bsdf(tint: base_color * occlusion),
-            layer: df::microfacet_ggx_vcavities_bsdf(
-                roughness_u: roughness2,
-                tint: base_color * occlusion,
-                mode: df::scatter_transmit)),
+        base: dielectric_base,
         normal: normal
         );
+
+    // The lobe and its Fresnel curve must use the same backscatter modifier.
+    // Only reflections are transformed; the transmissive base is shared.
+    bsdf dielectric_component_retro = df::color_custom_curve_layer(
+        weight: color(1.0),
+        normal_reflectivity: math::min(f0 * specular_color, color(1.0)) * specular,
+        grazing_reflectivity: color(grazing_refl * specular),
+        layer: df::microfacet_ggx_vcavities_bsdf(
+            roughness_u: anisotropy_roughness_u,
+            roughness_v: anisotropy_roughness_v,
+            tangent_u: anisotropy_tangent_u,
+            backscatter: df::backscatter_reflect),
+        base: dielectric_base,
+        normal: normal,
+        backscatter: df::backscatter_reflect);
+
+    // Backscatter modifiers are uniform, so texture-driven weights blend complete BSDFs.
+    bsdf dielectric_component_blended = df::weighted_layer(
+        weight: retroreflection,
+        base: dielectric_component,
+        layer: dielectric_component_retro,
+        normal: normal);
 
     // apply iridescence and make the strength adjustable using a weighted layer
     bsdf dielectric_component_with_thin_film = df::weighted_layer(
         weight: iridescence_strength,
-        base: dielectric_component,
+        base: dielectric_component_blended,
         layer: df::thin_film(
             thickness: iridescence_thickness,
             ior: color(iridescence_ior),
-            base: dielectric_component
+            base: dielectric_component_blended
         )
     );
 
@@ -761,6 +781,13 @@ export material gltf_material(
         roughness_u: anisotropy_roughness_u,
         roughness_v: anisotropy_roughness_v,
         tangent_u: anisotropy_tangent_u);
+
+    bsdf metallic_component_retro = df::microfacet_ggx_vcavities_bsdf(
+        tint: base_color * occlusion,
+        roughness_u: anisotropy_roughness_u,
+        roughness_v: anisotropy_roughness_v,
+        tangent_u: anisotropy_tangent_u,
+        backscatter: df::backscatter_reflect);
 
     // apply iridescence and make the strength adjustable using a weighted layer
     // according to KHR_materials_iridescence spec: using dielectric thin film fresnel for metals, too
@@ -779,6 +806,26 @@ export material gltf_material(
         )
     );
 
+    bsdf metallic_component_retro_with_thin_film = df::weighted_layer(
+        weight: iridescence_strength,
+        base: metallic_component_retro,
+        layer: df::thin_film(
+            thickness: iridescence_thickness,
+            ior: color(iridescence_ior),
+            base: df::fresnel_factor(
+                ior: dielectric_ior,
+                extinction_coefficient: color(0.0f),
+                base: df::microfacet_ggx_vcavities_bsdf(
+                    roughness_u: roughness2,
+                    backscatter: df::backscatter_reflect),
+                backscatter: df::backscatter_reflect)));
+
+    bsdf metallic_component_blended = df::weighted_layer(
+        weight: retroreflection,
+        base: metallic_component_with_thin_film,
+        layer: metallic_component_retro_with_thin_film,
+        normal: normal);
+
     // apply sheen to the dielectric component
     // add the sheen_color as weight in an outer layer to be able to blend and disable on default
     // otherwise, sheen would be applied and tinted black
@@ -788,7 +835,7 @@ export material gltf_material(
             roughness: sheen_roughness * sheen_roughness,
             tint:  color(1.0),
             multiscatter_tint: color(1.0),
-            multiscatter: dielectric_component // don't apply thin_film
+            multiscatter: dielectric_component_blended // don't apply thin_film
         ),
         base: dielectric_component_with_thin_film);
 
@@ -796,7 +843,7 @@ export material gltf_material(
     bsdf dielectric_metal_mix = df::weighted_layer(
         weight: metallic,
         base: dielectric_sheen_component,
-        layer: metallic_component_with_thin_film,
+        layer: metallic_component_blended,
         normal: normal);
 
     bsdf clearcoated = df::custom_curve_layer(

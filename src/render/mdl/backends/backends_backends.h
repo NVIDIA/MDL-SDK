@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief
@@ -176,11 +152,13 @@ public:
     /// If true, derivatives should be calculated.
     bool get_calc_derivatives() const { return m_calc_derivatives; }
 
+    /// If true, native-CPU Target_code instances are produced as
+    /// Target_code_fp_checked, arming FP-exception traps around every
+    /// execute_* call. Non-native back-ends ignore this flag.
+    bool get_trap_fp_exceptions() const { return m_trap_fp_exceptions; }
+
     /// If true, enable code generation for spectral rendering.
     bool get_enable_spectral() const { return m_enable_spectral; }
-
-    /// If true, use the builtin resource handler when running native code
-    bool get_use_builtin_resource_handler() const { return m_use_builtin_resource_handler; }
 
     // Target is as structured language language.
     bool target_is_structured_language() const {
@@ -188,6 +166,18 @@ public:
             m_kind == mi::neuraylib::IMdl_backend_api::MB_GLSL ||
             m_kind == mi::neuraylib::IMdl_backend_api::MB_HLSL;
     }
+
+    /// Create a Target_code (or Target_code_fp_checked, when
+    /// m_trap_fp_exceptions is on and the back-end is native) holding the
+    /// given generated executable code. Used by every translate_* path.
+    Target_code *create_target_code(
+        mi::mdl::IGenerated_code_executable *code,
+        DB::Transaction                     *transaction) const;
+
+    /// Create a link-mode Target_code (or Target_code_fp_checked variant),
+    /// used while a Link_unit is being assembled. The executable code is
+    /// filled in later by finalize().
+    Target_code *create_link_mode_target_code() const;
 
 private:
     /// The backend kind.
@@ -231,6 +221,11 @@ private:
 
     /// If true, use the builtin resource handler when running native code
     bool m_use_builtin_resource_handler;
+
+    /// If true (and the back-end is native), produce Target_code_fp_checked
+    /// instances so JIT-compiled code traps on invalid op / div-by-zero /
+    /// overflow during execute_*. See Jit_fp_scope.
+    bool m_trap_fp_exceptions;
 };
 
 /// Implementation of #mi::neuraylib::ITarget_argument_block.

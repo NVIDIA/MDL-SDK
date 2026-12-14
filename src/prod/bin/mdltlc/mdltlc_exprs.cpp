@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -302,7 +278,9 @@ void Expr_literal::pp(pp::Pretty_print &p) const {
     }
     case Value::VK_STRING: {
         Value_string *s = as<Value_string>(m_value);
-        p.string(s->get_value());
+        p.string("\"");
+        p.escaped_string(s->get_value(), /*ascii_only=*/false);
+        p.string("\"");
         break;
     }
     }
@@ -443,7 +421,17 @@ Expr::Kind Expr_unary::get_kind() const
 // Get the priority of the expression (for pretty-printing).
 int Expr_unary::get_prio() const
 {
-    return 0;
+    switch (m_op) {
+    case OK_BITWISE_COMPLEMENT:
+    case OK_LOGICAL_NOT:
+    case OK_POSITIVE:
+    case OK_NEGATIVE:
+    case OK_PRE_INCREMENT:
+    case OK_PRE_DECREMENT:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 // Get the number of sub-expressions.
@@ -465,14 +453,22 @@ Expr const *Expr_unary::get_sub_expression(size_t i) const
 }
 
 void Expr_unary::pp(pp::Pretty_print &p) const {
+    // Parenthesize nested prefix operators too: '-' followed by '-' must
+    // not turn into a decrement token (and likewise for '+').
+    bool paren_arg = m_arg->get_prio() > get_prio() ||
+        (get_prio() == 1 && m_arg->get_prio() == 1);
+    auto print_arg = [&]() {
+        if (paren_arg)
+            p.lparen();
+        m_arg->pp(p);
+        if (paren_arg)
+            p.rparen();
+    };
 
     switch (m_op) {
     case OK_POST_INCREMENT:
-        m_arg->pp(p);
-        p.string(unary_token(m_op));
-        break;
     case OK_POST_DECREMENT:
-        m_arg->pp(p);
+        print_arg();
         p.string(unary_token(m_op));
         break;
     case OK_BITWISE_COMPLEMENT:
@@ -482,7 +478,7 @@ void Expr_unary::pp(pp::Pretty_print &p) const {
     case OK_PRE_INCREMENT:
     case OK_PRE_DECREMENT:
         p.string(unary_token(m_op));
-        m_arg->pp(p);
+        print_arg();
         break;
     case OK_OPTION: {
         p.string(unary_token(m_op));
@@ -556,35 +552,35 @@ int Expr_binary::get_prio() const
     case OK_MULTIPLY:
     case OK_DIVIDE:
     case OK_MODULO:
-        return 1;
+        return 2;
     case OK_PLUS:
     case OK_MINUS:
-        return 2;
+        return 3;
     case OK_SHIFT_LEFT:
     case OK_SHIFT_RIGHT:
     case OK_SHIFT_RIGHT_ARITH:
-        return 3;
+        return 4;
     case OK_LESS:
     case OK_LESS_OR_EQUAL:
     case OK_GREATER_OR_EQUAL:
     case OK_GREATER:
-        return 4;
+        return 5;
     case OK_EQUAL:
     case OK_NOT_EQUAL:
-        return 5;
-    case OK_BITWISE_AND:
         return 6;
-    case OK_BITWISE_XOR:
+    case OK_BITWISE_AND:
         return 7;
-    case OK_BITWISE_OR:
+    case OK_BITWISE_XOR:
         return 8;
+    case OK_BITWISE_OR:
+        return 9;
     case OK_LOGICAL_AND:
-        return 10;
-    case OK_LOGICAL_OR:
         return 11;
+    case OK_LOGICAL_OR:
+        return 12;
     case OK_ASSIGN:
     case OK_TILDE:
-        return 12;
+        return 14;
     }
     return 0;
 }
@@ -621,7 +617,11 @@ void Expr_binary::pp(pp::Pretty_print &p) const {
     bool paren_right = m_rhs->get_prio() > 0 && m_rhs->get_prio() >= get_prio();
 
     if (m_op == OK_ARRAY_SUBSCRIPT) {
+        if (paren_left)
+            p.lparen();
         m_lhs->pp(p);
+        if (paren_left)
+            p.rparen();
         p.lbracket();
         m_rhs->pp(p);
         p.rbracket();
@@ -712,7 +712,7 @@ Expr::Kind Expr_conditional::get_kind() const
 // Get the priority of the expression (for pretty-printing).
 int Expr_conditional::get_prio() const
 {
-    return 0;
+    return 13;
 }
 
 // Get the number of sub-expressions.
@@ -744,7 +744,14 @@ Expr const *Expr_conditional::get_sub_expression(size_t i) const
 }
 
 void Expr_conditional::pp(pp::Pretty_print &p) const {
+    // The conditional operator associates to the right. Its condition must
+    // not absorb another conditional expression on the left.
+    bool paren_cond = m_cond->get_prio() >= get_prio();
+    if (paren_cond)
+        p.lparen();
     m_cond->pp(p);
+    if (paren_cond)
+        p.rparen();
     p.space();
     p.string("?");
     p.space();

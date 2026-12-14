@@ -1,0 +1,8 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// One beyond the unsigned 32-bit range must not silently become zero.
+rules Integer_decimal_overflow bottomup {
+    bsdf() --> bsdf() [[ value = 4294967296 ]]; // expect-error: overflow
+}

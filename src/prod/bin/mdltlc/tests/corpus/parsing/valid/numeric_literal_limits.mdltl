@@ -1,0 +1,22 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// Overflow checks must retain valid int bit patterns and finite float limits.
+rules Numeric_literal_limits bottomup {
+    bsdf() --> bsdf() [[
+        signed_max = 2147483647,
+        signed_min = -2147483648,
+        decimal_bits = 4294967295,
+        hexadecimal_bits = 0xffffffff,
+        octal_bits = 037777777777,
+        float_max = 3.4028234663852886e38,
+        float_min_normal = 1.17549435e-38,
+        float_subnormal = 1.40129846e-45,
+        float_suffix_lower = 3.4028234663852886e38f,
+        float_suffix_upper = 3.4028234663852886e38F,
+        double_suffix_lower = 3.4028234663852886e38d,
+        double_suffix_upper = 3.4028234663852886e38D,
+        zero_large_exponent = 0.0e1000
+    ]];
+}

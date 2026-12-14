@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/baking/example_baking.cpp
@@ -43,7 +19,10 @@
 
 #include "example_shared.h"
 #include "example_shared_dump.h"
+#include "example_color_space_shared.h"
 #include "utils/profiling.h"
+
+using mi::examples::io::parse_number;
 using namespace mi::examples::profiling;
 
 // Frame/uvtile map populated by build_canvases() for animated / uvtile textures.
@@ -86,12 +65,30 @@ void print_header(const std::string& title, int width = 80, char fill = '-')
 
 // Return the file extension to use when saving a baked canvas.
 // All bake targets are saved as PNG.
-// Note: float - typed canvases(Rgb_fp, Float32, Float32<3> etc.) will now be quantised
-// to 8 - bit by the PNG encoder when exported.If any of those baked values fall 
-// outside[0, 1] — like HDR emission intensities — they'll be clamped.
+// Note: float-typed canvases (Rgb_fp, Float32, Float32<3> etc.) are quantised to 16-bit
+// (Rgb_16 / Rgba_16) by the PNG exporter, and bool (Sint8) canvases to 8-bit. Baked values
+// outside [0, 1] — like HDR emission intensities or negative vector components — are clamped.
 const char* canvas_extension(const std::string& /*pixel_type*/)
 {
     return ".png";
+}
+
+// Returns true if a baked expression holds a color that should be exported color-managed,
+// i.e. encoded into the default color space of the file format (sRGB for PNG).
+//
+// All other bake results are data (roughness, normals, masks, ...) and are exported
+// unchanged. The same holds for a few color-typed fields that are physical quantities
+// rather than colors, e.g. the index of refraction.
+bool is_color_bake(const mi::neuraylib::IBaker* baker, const std::string& path)
+{
+    if (strcmp(baker->get_type_name(), "Color") != 0)
+        return false;
+
+    const size_t dot = path.rfind('.');
+    const std::string last = (dot == std::string::npos) ? path : path.substr(dot + 1);
+    return last != "ior"
+        && last != "absorption_coefficient"
+        && last != "scattering_coefficient";
 }
 
 // Returns true if a type can be baked into a texture or constant.
@@ -537,7 +534,8 @@ void bake_expressions(
     const mi::neuraylib::ICompiled_material* cm,
     mi::neuraylib::IMdl_distiller_api* distiller_api,
     mi::neuraylib::IImage_api* image_api,
-    mi::neuraylib::IMdl_impexp_api* mdl_impexp_api)
+    mi::neuraylib::IMdl_impexp_api* mdl_impexp_api,
+    const mi::IMap* export_options)
 {
     Timing timing("Baking");
 
@@ -579,7 +577,9 @@ void bake_expressions(
         }
 
         const std::string pixel_type = baker->get_pixel_type();
-        std::cout << "Path: '" << expression.path << "' [" << pixel_type << "]\n";
+        const bool is_color = is_color_bake(baker.get(), expression.path);
+        std::cout << "Path: '" << expression.path << "' [" << pixel_type
+                  << (is_color ? ", color" : ", data") << "]\n";
 
         if (baker->is_uniform())
         {
@@ -654,13 +654,11 @@ void bake_expressions(
                     }
                     mi::Float32 animation_time = mi::Float32(frame_number);
 
-                    // Create canvas.
+                    // Create canvas. The baker writes linear values in the operating color
+                    // space (cs_lin_rec709) and never changes the color space of the canvas.
                     mi::base::Handle<mi::neuraylib::ICanvas> canvas(
                         image_api->create_canvas(pixel_type.c_str(),
                             baking_resolution, baking_resolution));
-                    // The baker writes linear values; tag the canvas as linear so the
-                    // PNG exporter does not apply any gamma encoding on export.
-                    canvas->set_gamma(1.0f);
 
                     // Bake. For the single-tile case use constant-detection if enabled.
                     bool is_constant = false;
@@ -698,6 +696,12 @@ void bake_expressions(
                     // Scale bool (Sint8) values from baker-raw {0,1} to display range {0,255}.
                     scale_bool_canvas(canvas.get());
 
+                    // Colors keep the cs_lin_rec709 tag of the float canvas, so the exporter
+                    // encodes them into the default color space of the file format (sRGB for
+                    // PNG). Everything else is data and must be exported unchanged.
+                    if (!is_color)
+                        mi::examples::color_space::tag_as_data(image_api, canvas.get());
+
                     // Export texture.
                     // Filenames follow the UVTILE0 convention: _u<u>_v<v>
                     if (save_baked_textures) {
@@ -711,8 +715,8 @@ void bake_expressions(
                             filename << "_u" << uvtile.first
                                      << "_v" << uvtile.second;
                         filename << canvas_extension(pixel_type);
-                        check_success(
-                            mdl_impexp_api->export_canvas(filename.str().c_str(), canvas.get()) == 0);
+                        check_success(mdl_impexp_api->export_canvas(
+                            filename.str().c_str(), canvas.get(), export_options) == 0);
                         std::cout << "  -> " << filename.str() << "\n";
                     } else {
                         std::cout << "  -> <not saved>\n";
@@ -726,18 +730,18 @@ void bake_expressions(
 }
 
 // Prints program usage
-void usage(const char *name)
+void usage(const char *name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << name << " [options] <material_name>\n"
-        << "-h                           print this text\n"
+        << "-h|--help                    print this text and exit\n"
         << "-e|--expr <path>             expression path to bake, e.g. surface.scattering.tint;\n"
         << "                             may be given multiple times. If omitted, a curated\n"
         << "                             default set is baked (see g_default_expressions in source).\n"
         << "-b|--baker_resource <device> baking device: gpu|cpu|gpu_with_cpu_fallback (default: cpu)\n"
         << "-s|--samples <num>           baking samples per pixel (default: 4)\n"
-        << "-r|--resolution <num>        baking resolution (default: 1024)\n"
-        << "--uv_range <min_u max_u min_v max_v>  baking UV range (default: 0 1 0 1)\n"
+        << "-r|--resolution <num>        square baking resolution in pixels (default: 1024)\n"
+        << "--uv_range <min_u> <max_u> <min_v> <max_v>  baking UV range (default: 0 1 0 1)\n"
         << "-a|--auto                    discover all bakeable paths from the compiled material automatically\n"
         << "--do_not_save_textures       if set, avoid saving baked textures to file\n"
         << "--no_constant_detection      if set, do not perform constant detection optimization when baking textures\n"
@@ -745,7 +749,7 @@ void usage(const char *name)
         << "-o|--output_folder <path>    folder to write baked textures to (default: current directory)\n"
         << "-p|--mdl_path <path>         mdl search path, can occur multiple times.\n";
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 int MAIN_UTF8(int argc, char* argv[])
@@ -773,7 +777,9 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const char *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) {
                 if (i < argc - 1)
                     configure_options.additional_mdl_paths.push_back(argv[++i]);
                 else {
@@ -814,11 +820,7 @@ int MAIN_UTF8(int argc, char* argv[])
             else if (strcmp(opt, "-s") == 0 || strcmp(opt, "--samples") == 0) {
                 if (i < argc - 1)
                 {
-                    int val(atoi(argv[++i]));
-                    if (val > 0)
-                        baking_samples = val;
-                    else
-                        std::cerr << "Warning: invalid value for '--samples', ignored\n";
+                    baking_samples = parse_number<int>(argv[++i], "--samples", 1);
                 }
                 else {
                     std::cerr << "Error: missing value for '" << opt << "'\n";
@@ -828,11 +830,7 @@ int MAIN_UTF8(int argc, char* argv[])
             else if (strcmp(opt, "-r") == 0 || strcmp(opt, "--resolution") == 0) {
                 if (i < argc - 1)
                 {
-                    int val(atoi(argv[++i]));
-                    if (val > 0)
-                        baking_resolution = val;
-                    else
-                        std::cerr << "Warning: invalid value for '--resolution', ignored\n";
+                    baking_resolution = parse_number<int>(argv[++i], "--resolution", 1);
                 }
                 else {
                     std::cerr << "Error: missing value for '" << opt << "'\n";
@@ -846,15 +844,7 @@ int MAIN_UTF8(int argc, char* argv[])
                 {
                     if (i < argc - 1)
                     {
-                        mi::Float32 val;
-                        int ok = sscanf(argv[++i], "%f", &val);
-                        if (ok != 1)
-                        {
-                            std::cerr << "Error: invalid value '" << argv[i]
-                                << "' for '--uv_range'\n";
-                            usage(argv[0]);
-                        }
-                        uv_range[idx] = val;
+                        uv_range[idx] = parse_number<float>(argv[++i], "--uv_range");
                     }
                     else
                     {
@@ -984,6 +974,14 @@ int MAIN_UTF8(int argc, char* argv[])
             mi::base::Handle<mi::neuraylib::IImage_api> image_api(
                 neuray->get_api_component<mi::neuraylib::IImage_api>());
 
+            // Export options for baked textures: encode colors into the default color space
+            // of the file format; canvases tagged as data are written unchanged.
+            mi::base::Handle<mi::neuraylib::IFactory> factory(
+                neuray->get_api_component<mi::neuraylib::IFactory>());
+            mi::base::Handle<mi::IMap> export_options(
+                mi::examples::color_space::create_default_color_space_export_options(
+                    factory.get()));
+
             // Pick the bake-path set to use:
             //   --expr given  → user-supplied paths
             //   --auto given  → all bakeable paths discovered from the compiled material
@@ -1043,7 +1041,8 @@ int MAIN_UTF8(int argc, char* argv[])
                 compiled_material.get(),
                 distiller_api.get(),
                 image_api.get(),
-                mdl_impexp_api.get());
+                mdl_impexp_api.get(),
+                export_options.get());
 
         }   // end inner scope: all DB-object handles released before commit()
 

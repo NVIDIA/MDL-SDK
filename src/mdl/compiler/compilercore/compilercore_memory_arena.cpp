@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -195,6 +171,28 @@ void Memory_arena::drop(void *obj)
 }
 
 // Check if an object lies in this memory arena.
+//
+// Chunks live in a singly-linked list ordered by allocation time (newest
+// first). That layout is ideal for allocate / drop / teardown; contains()
+// only needs membership, so it scans address ranges. The current chunk is
+// O(1); everything else is O(number of chunks).
+//
+// Historically the list existed only for destruction and contains() was rare,
+// so a linear walk was fine. It becomes expensive when both factors grow:
+// many chunks (large arenas, small chunk_size) times many queries (e.g. the
+// module checker calling is_owner on every interned value). Cost is then
+// roughly O(values x chunks) and can dominate frontend time on modules with
+// huge constant arrays.
+//
+// If that bites again:
+// - Prefer a larger chunk_size for the affected arena (modules already use
+//   64 KiB). Fewer chunks cut the walk immediately and reduce allocator
+//   traffic. Geometric growth of chunk_size is another option.
+// - Or keep the allocation-order list for drop() and add an address-ordered
+//   secondary structure (e.g. an intrusive balanced tree of chunk ranges) so
+//   contains() is O(log chunks) with no lazy "dirty index" rebuild. Address
+//   order alone cannot replace the list: drop() needs allocation order, and
+//   malloc does not return addresses in that order.
 bool Memory_arena::contains(void const *obj) const
 {
     if (m_chunks->load <= obj && obj < m_next) {

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -34,7 +10,6 @@
 #include <chrono>
 #endif
 
-#include <cstring>
 #include <map>
 #include <string>
 
@@ -44,12 +19,15 @@
 #include <mi/mdl/mdl_mdl.h>
 #include <mi/mdl/mdl_symbols.h>
 #include <mi/mdl/mdl_types.h>
+#include <mi/neuraylib/icolor_space.h>
 
 #include <base/lib/log/i_log_logger.h>
 #include <base/data/db/i_db_access.h>
+#include <base/system/main/access_module.h>
 #include <io/image/image/i_image.h>
 #include <io/image/image/i_image_mipmap.h>
 #include <io/scene/mdl_elements/mdl_elements_detail.h> // DETAIL::Type_binder
+#include <io/scene/mdl_elements/mdl_elements_utilities.h>
 #include <io/scene/mdl_elements/i_mdl_elements_module.h>
 #include <io/scene/mdl_elements/i_mdl_elements_compiled_material.h>
 #include <io/scene/mdl_elements/i_mdl_elements_function_call.h>
@@ -67,6 +45,7 @@
 
 #include "backends_link_unit.h"
 #include "backends_backends.h"
+#include "backends_target_code_fp_checked.h"
 
 namespace MI {
 
@@ -83,7 +62,7 @@ public:
     /// \param name          the DB name of the texture at this index
     /// \param mdl_url       the MDL URL of the texture, without owner prefix
     /// \param owner_module  the owner module name of the texture (empty for absolute MDL URL)
-    /// \param gamma         the gamma value of the texture
+    /// \param color_space   the color space of the texture
     /// \param selector      the selector of the texture
     /// \param type          the type of the texture
     /// \param df_data_kind  the \c DF data kind of the texture
@@ -92,7 +71,7 @@ public:
         char const                                 *name,
         char const                                 *mdl_url,
         char const                                 *owner_module,
-        float                                      gamma,
+        const TEXTURE::Color_space&                color_space,
         char const                                 *selector,
         mi::neuraylib::ITarget_code::Texture_shape type,
         mi::mdl::IValue_texture::Bsdf_data_kind    df_data_kind) = 0;
@@ -192,6 +171,8 @@ namespace // anonymous
         DB::Access<DBIMAGE::Image> db_image(tag, transaction);
         if (!db_image->is_valid())
             return false;
+        if (!db_image->is_loaded())
+            return false;
 
         first_frame = (int)db_image->get_frame_number(0);
 
@@ -219,27 +200,25 @@ public:
     /// \param reg                       an index register interface
     /// \param lambda                    currently processed lambda function
     /// \param db_transaction            the current transaction
-    /// \param keep_unresolved_resources if \c true, unresolved resources are kept
-    /// \param store_df_data             if \c true, df data tables are stored in the database
+    /// \param resource_mode             controls how unresolved and DF data resources are handled
     Function_enumerator(
         IResource_register        &reg,
         mi::mdl::ILambda_function *lambda,
         DB::Transaction           *db_transaction,
-        bool                      keep_unresolved_resources,
-        bool                      store_df_data)
+        MDL::Resource_mode        resource_mode)
     : m_register(reg)
     , m_lambda(lambda)
     , m_additional_lambda(nullptr)
     , m_db_transaction(db_transaction)
-    , m_resource_index_map(nullptr)
+    , m_resource_index_map_store()
+    , m_resource_index_map(&m_resource_index_map_store)
     , m_tex_idx_store(0)
     , m_lp_idx_store(0)
     , m_bm_idx_store(0)
     , m_tex_idx(m_tex_idx_store)
     , m_lp_idx(m_lp_idx_store)
     , m_bm_idx(m_bm_idx_store)
-    , m_keep_unresolved_resources(keep_unresolved_resources)
-    , m_store_df_data(store_df_data)
+    , m_resource_mode(resource_mode)
     {
     }
 
@@ -252,8 +231,7 @@ public:
     /// \param lp_idx                    next light profile index.
     /// \param bm_idx                    next bsdf measurement index.
     /// \param res_map                   a map to track which resources are already known
-    /// \param keep_unresolved_resources if \c true, unresolved resources are kept
-    /// \param store_df_data             if \c true, df data tables are stored in the database
+    /// \param resource_mode             controls how unresolved and DF data resources are handled
     Function_enumerator(
         IResource_register        &reg,
         mi::mdl::ILambda_function *lambda,
@@ -262,12 +240,12 @@ public:
         size_t                    &lp_idx,
         size_t                    &bm_idx,
         Resource_index_map        &res_map,
-        bool                      keep_unresolved_resources,
-        bool                      store_df_data)
+        MDL::Resource_mode        resource_mode)
     : m_register(reg)
     , m_lambda(lambda)
     , m_additional_lambda(nullptr)
     , m_db_transaction(db_transaction)
+    , m_resource_index_map_store()
     , m_resource_index_map(&res_map)
     , m_tex_idx_store(0)
     , m_lp_idx_store(0)
@@ -275,8 +253,7 @@ public:
     , m_tex_idx(tex_idx)
     , m_lp_idx(lp_idx)
     , m_bm_idx(bm_idx)
-    , m_keep_unresolved_resources(keep_unresolved_resources)
-    , m_store_df_data(store_df_data)
+    , m_resource_mode(resource_mode)
     {
     }
 
@@ -288,7 +265,7 @@ public:
         if (m_register.get_texture_count() == 0) {
             // index 0 is always the only invalid texture index
             m_register.register_texture(
-                0, "", "", "", 0.0f, "",
+                0, "", "", "", TEXTURE::Color_space(), "",
                 mi::neuraylib::ITarget_code::Texture_shape_invalid,
                 mi::mdl::IValue_texture::BDK_NONE);
         }
@@ -308,7 +285,7 @@ public:
             mi::mdl::IValue_texture::Bsdf_data_kind kind = tex->get_bsdf_data_kind();
             if (kind != mi::mdl::IValue_texture::BDK_NONE) {
                 const char* df_name = Df_data_helper::get_texture_db_name(kind);
-                if (m_store_df_data) {
+                if (m_resource_mode == MDL::DEFAULT) {
                     Df_data_helper helper(m_db_transaction);
                     tag_value = static_cast<int>(helper.store_df_data(kind).get_uint());
                     resource.name = df_name;
@@ -336,11 +313,17 @@ public:
                 valid = false;
             }
 
-            if (valid || m_keep_unresolved_resources) {
+            if (valid || m_resource_mode != MDL::DEFAULT) {
                 if (resource.name.empty() && resource.url.empty())
                     resource = resource_to_name_url_owner(tag_value, tex);
 
-                mi::mdl::IValue_texture::gamma_mode gamma_mode = tex->get_gamma_mode();
+                mi::mdl::Resource_texture_color_space color_space;
+                if (kind == mi::mdl::IValue_texture::BDK_NONE) {
+                    bool const valid = mi::mdl::Resource_texture_color_space::for_lookup(
+                        tex->get_color_space(), color_space);
+                    MDL_ASSERT(valid);
+                    (void)valid;
+                }
                 mi::mdl::IType_texture::Shape shape = tex->get_type()->get_shape();
                 const char* selector = tex->get_selector();
                 std::string selector_string = selector ? selector : "";
@@ -350,9 +333,22 @@ public:
                 if (m_resource_index_map) {
                     std::string resource_key =
                         get_resource_key(resource) + '|' +
-                        std::to_string(unsigned(gamma_mode)) + '|' +
                         std::to_string(unsigned(shape)) + '|' +
                         selector_string;
+                    float const color_space_values[] = {
+                        color_space.red_primary[0], color_space.red_primary[1],
+                        color_space.green_primary[0], color_space.green_primary[1],
+                        color_space.blue_primary[0], color_space.blue_primary[1],
+                        color_space.white_point[0], color_space.white_point[1],
+                        color_space.gamma, color_space.linear_bias,
+                        color_space.adaptation_white_point[0],
+                        color_space.adaptation_white_point[1]
+                    };
+                    for (float value : color_space_values) {
+                        unsigned bits;
+                        memcpy(&bits, &value, sizeof(bits));
+                        resource_key += '|' + std::to_string(bits);
+                    }
                     Resource_index_map::const_iterator it(m_resource_index_map->find(resource_key));
                     if (it == m_resource_index_map->end()) {
                         // new entry
@@ -372,14 +368,13 @@ public:
                 }
 
                 if (new_entry) {
-                    float gamma = gamma_mode == mi::mdl::IValue_texture::gamma_default ? 0.0f :
-                        (gamma_mode == mi::mdl::IValue_texture::gamma_linear ? 1.0f : 2.2f);
                     m_register.register_texture(
                         tex_idx,
                         resource.name.c_str(),
                         resource.url.c_str(),
                         resource.owner.c_str(),
-                        gamma,
+                        MDL::convert_color_space(
+                            tex->get_color_space()).value_or( TEXTURE::Color_space{}),
                         selector_string.c_str(),
                         get_texture_shape(tex->get_type()),
                         tex->get_bsdf_data_kind());
@@ -393,7 +388,7 @@ public:
                     tex->get_kind(),
                     tex->get_string_value(),
                     selector,
-                    gamma_mode,
+                    tex->get_color_space(),
                     tex->get_bsdf_data_kind(),
                     shape,
                     tag_value,
@@ -407,7 +402,7 @@ public:
                         tex->get_kind(),
                         tex->get_string_value(),
                         selector,
-                        gamma_mode,
+                        tex->get_color_space(),
                         tex->get_bsdf_data_kind(),
                         shape,
                         tag_value,
@@ -426,7 +421,7 @@ public:
             v->get_kind(),
             /*res_url=*/nullptr,
             /*res_sel=*/nullptr,
-            mi::mdl::IValue_texture::gamma_default,
+            /*color_space=*/m_lambda->get_value_factory()->get_cs_lin_rec709(),
             mi::mdl::IValue_texture::BDK_NONE,
             mi::mdl::IType_texture::TS_2D,
             0,
@@ -440,7 +435,7 @@ public:
                 v->get_kind(),
                 /*res_url=*/nullptr,
                 /*res_sel=*/nullptr,
-                mi::mdl::IValue_texture::gamma_default,
+                /*color_space=*/m_additional_lambda->get_value_factory()->get_cs_lin_rec709(),
                 mi::mdl::IValue_texture::BDK_NONE,
                 mi::mdl::IType_texture::TS_2D,
                 0,
@@ -475,7 +470,7 @@ public:
             MDL::get_light_profile_attributes(
                 m_db_transaction, DB::Tag(tag_value), valid, power, maximum);
 
-            if (valid || m_keep_unresolved_resources) {
+            if (valid || m_resource_mode != MDL::DEFAULT) {
                 Resource_name resource = resource_to_name_url_owner(tag_value, r);
                 if (m_additional_lambda) {
                     m_additional_lambda->map_lp_resource(
@@ -576,7 +571,7 @@ public:
 
             MDL::get_bsdf_measurement_attributes(m_db_transaction, DB::Tag(tag_value), valid);
 
-            if (valid || m_keep_unresolved_resources) {
+            if (valid || m_resource_mode != MDL::DEFAULT) {
                 Resource_name resource = resource_to_name_url_owner(tag_value, r);
                 if (m_additional_lambda) {
                     m_additional_lambda->map_bm_resource(
@@ -701,7 +696,10 @@ private:
     /// The current transaction.
     DB::Transaction *m_db_transaction;
 
-    /// The set of known resources if they are tracked.
+    /// Storage for tracking resources during standalone translations.
+    Resource_index_map m_resource_index_map_store;
+
+    /// The set of known resources, either local or shared by a link unit.
     Resource_index_map *m_resource_index_map;
 
     /// Storage for the current texture index.
@@ -722,11 +720,8 @@ private:
     /// Current bsdf measurement index.
     size_t &m_bm_idx;
 
-    /// If true, unresolved resources will be retained.
-    bool m_keep_unresolved_resources;
-
-    /// If true, DF data textures are stored into the database.
-    bool m_store_df_data;
+    /// Controls how unresolved and DF data resources are handled.
+    MDL::Resource_mode m_resource_mode;
 };
 
 /// Map a spectral conversion intrinsic semantic to the function name used in DAG calls.
@@ -944,8 +939,7 @@ public:
         }
 
         m_error = 0;
-        lambda->retain();
-        return lambda.get();
+        return lambda.extract();
     }
 
     /// Build a lambda function from a material sub-expression.
@@ -1043,8 +1037,7 @@ public:
         }
 
         m_error = 0;
-        lambda->retain();
-        return lambda.get();
+        return lambda.extract();
     }
 
     /// Build a lambda function from a function definition.
@@ -1081,10 +1074,11 @@ public:
 
         // Copy the file table from the code DAG to the new lambda. This ensures that we can copy
         // the DAG_DbgInfo unmodified from the code DAG to the lambda function.
-        bool no_merge = lambda_unit.copy_fname_table(src_unit);
+        bool same_file_ids = lambda_unit.copy_fname_table(src_unit);
 
-        MDL_ASSERT(no_merge && "Lambda file ID table was not empty, debug info will be invalid");
-        (void)no_merge;
+        MDL_ASSERT(same_file_ids &&
+            "File IDs of the code DAG and the lambda function differ, debug info will be invalid");
+        (void)same_file_ids;
 
         mi::mdl::IType_factory *tf = lambda->get_type_factory();
         for (size_t i = 0; i < parameter_count; ++i) {
@@ -1125,9 +1119,7 @@ public:
         lambda->set_body(body);
 
         m_error = 0;
-        lambda->retain();
-
-        return lambda.get();
+        return lambda.extract();
     }
 
     /// Build a distribution function from a material df (for example surface.scattering).
@@ -1238,8 +1230,7 @@ public:
         }
 
         m_error = 0;
-        dist_func->retain();
-        return dist_func.get();
+        return dist_func.extract();
     }
 
     /// Build a lambda function from a material sub-expression.
@@ -1366,8 +1357,12 @@ public:
     {
         for (size_t i = 0, n = compiled_material->get_resources_count(); i < n; ++i) {
             MDL::Resource_tag_tuple const *e = compiled_material->get_resource_tag_tuple(i);
+            mi::mdl::Resource_texture_color_space color_space =
+                MDL::convert_color_space_for_lookup( e->m_core_kind, e->m_tex_color_space);
             lambda->set_resource_tag(
-                e->m_kind, e->m_mdl_file_path.c_str(), e->m_selector.c_str(), e->m_tag.get_uint());
+                e->m_core_kind, e->m_mdl_file_path.c_str(), e->m_tex_selector.c_str(),
+                MDL::DETAIL::int_shape_to_core_shape( e->m_tex_shape),
+                color_space, e->m_tag.get_uint());
         }
     }
 
@@ -1467,7 +1462,7 @@ public:
         /// \param owner_module      the owner module name of the texture
         /// \param is_body_resource  true if the texture is coming from the body of a material
         ///                          (not solely from material arguments)
-        /// \param gamma             the gamma value of the texture
+        /// \param color_space       the color space of the texture
         /// \param selector          the selector of the texture
         /// \param type              the type of the texture
         /// \param df_data_kind      the data kind of the texture
@@ -1477,19 +1472,19 @@ public:
             std::string const                          &mdl_url,
             std::string const                          &owner_module,
             bool                                       is_body_resource,
-            float                                      gamma,
+            const TEXTURE::Color_space&                color_space,
             std::string const                          &selector,
             mi::neuraylib::ITarget_code::Texture_shape type,
             mi::mdl::IValue_texture::Bsdf_data_kind    df_data_kind)
         : Res_entry(index, name, mdl_url, owner_module, is_body_resource)
-        , m_gamma(gamma)
+        , m_color_space(color_space)
         , m_selector(selector)
         , m_type(type)
         , m_df_data_kind(df_data_kind)
         {
         }
 
-        float                                       m_gamma;
+        TEXTURE::Color_space                        m_color_space;
         std::string                                 m_selector;
         mi::neuraylib::ITarget_code::Texture_shape  m_type;
         mi::mdl::IValue_texture::Bsdf_data_kind     m_df_data_kind;
@@ -1521,7 +1516,7 @@ public:
     /// \param name          the DB name of the texture at this index
     /// \param mdl_url       the MDL URL of the texture, without owner prefix
     /// \param owner_module  the owner module name of the texture (empty for absolute MDL URL)
-    /// \param gamma         the gamma value of the texture
+    /// \param color_space   the color space of the texture
     /// \param selector      the selector of the texture
     /// \param type          the type of the texture
     void register_texture(
@@ -1529,7 +1524,7 @@ public:
         char const                                 *name,
         char const                                 *mdl_url,
         char const                                 *owner_module,
-        float                                      gamma,
+        const TEXTURE::Color_space&                color_space,
         char const                                 *selector,
         mi::neuraylib::ITarget_code::Texture_shape type,
         mi::mdl::IValue_texture::Bsdf_data_kind    df_data_kind) final
@@ -1541,7 +1536,7 @@ public:
                 mdl_url,
                 owner_module,
                 !m_in_argument_mode,
-                gamma,
+                color_space,
                 selector,
                 type,
                 df_data_kind));
@@ -1756,7 +1751,7 @@ static void fill_resource_tables(Target_code_register const &tc_reg, Target_code
             entry.m_name,
             entry.m_mdl_url,
             entry.m_owner_module,
-            entry.m_gamma,
+            entry.m_color_space,
             entry.m_selector,
             entry.m_type,
             entry.m_df_data_kind,
@@ -2170,7 +2165,7 @@ Link_unit::Link_unit(
 : m_compiler(llvm_be.get_compiler())
 , m_be_kind(llvm_be.get_kind())
 , m_unit(llvm_be.create_link_unit(context))
-, m_target_code(new Target_code(llvm_be.get_strings_mapped_to_ids(), llvm_be.get_use_builtin_resource_handler(), llvm_be.get_kind()))
+, m_target_code(llvm_be.create_link_mode_target_code())
 , m_transaction(transaction)
 , m_tc_reg(new Target_code_register())
 , m_res_index_map()
@@ -2268,8 +2263,9 @@ mi::Sint32 Link_unit::add_function(
     MDL::Mdl_call_resolver resolver(m_transaction);
 
     // enumerate resources ...
-    bool resolve_resources = context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
-    m_tc_reg->set_in_argument_mode(false);
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
+
     Function_enumerator enumerator(
         *m_tc_reg,
         lambda.get(),
@@ -2278,10 +2274,9 @@ mi::Sint32 Link_unit::add_function(
         m_lp_idx,
         m_bm_idx,
         m_res_index_map,
-        !resolve_resources,
-        resolve_resources);
+        mode);
     lambda->enumerate_resources(resolver, enumerator, lambda->get_body());
-    if (!resolve_resources)
+    if (!has_resource_attributes)
         lambda->set_has_resource_attributes(false);
 
     // ... and add it to the compilation unit
@@ -2370,9 +2365,6 @@ mi::Sint32 Link_unit::add_material_single_init(
 
     mi::base::Handle<MDL::IExpression_factory> ef(MDL::get_expression_factory());
     MDL::Mdl_call_resolver resolver(m_transaction);
-
-    bool resolve_resources =
-        context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
 
     // check internal space configuration
     if (m_internal_space != compiled_material->get_internal_space()) {
@@ -2498,18 +2490,21 @@ mi::Sint32 Link_unit::add_material_single_init(
 
     // ... enumerate resources: must be done before we compile ...
     //     all resource information will be collected in root_lambda
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
+
+
     m_tc_reg->set_in_argument_mode(false);
     Function_enumerator enumerator(
         *m_tc_reg, root_lambda.get(), m_transaction, m_tex_idx,
-        m_lp_idx, m_bm_idx, m_res_index_map,
-        !resolve_resources, resolve_resources);
+        m_lp_idx, m_bm_idx, m_res_index_map, mode);
 
     for (size_t i = 0, n = dist_func->get_total_requested_node_count(); i < n; ++i) {
         root_lambda->enumerate_resources(
             resolver, enumerator, dist_func->get_requested_dag_node(i));
     }
 
-    if (!resolve_resources)
+    if (!has_resource_attributes)
         root_lambda->set_has_resource_attributes(false);
 
     // TODO: optimize was called on all expression lambdas if !m_calc_derivatives
@@ -2636,8 +2631,8 @@ mi::Sint32 Link_unit::add_material(
 
     MDL::Mdl_call_resolver resolver(m_transaction);
 
-    bool resolve_resources =
-        context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
 
     // check internal space configuration
     if (m_internal_space != compiled_material->get_internal_space()) {
@@ -2776,14 +2771,13 @@ mi::Sint32 Link_unit::add_material(
                 m_tc_reg->set_in_argument_mode(false);
                 Function_enumerator enumerator(
                     *m_tc_reg, root_lambda.get(), m_transaction, m_tex_idx,
-                    m_lp_idx, m_bm_idx, m_res_index_map,
-                    !resolve_resources, resolve_resources);
+                    m_lp_idx, m_bm_idx, m_res_index_map, mode);
 
                 for (size_t i = 0, n = dist_func->get_total_requested_node_count(); i < n; ++i) {
                     root_lambda->enumerate_resources(
                         resolver, enumerator, dist_func->get_requested_dag_node(i));
                 }
-                if (!resolve_resources)
+                if (!has_resource_attributes)
                     root_lambda->set_has_resource_attributes(false);
 
                 add_list_items[i].dist_func = dist_func;
@@ -2818,10 +2812,9 @@ mi::Sint32 Link_unit::add_material(
                 m_tc_reg->set_in_argument_mode(false);
                 Function_enumerator enumerator(
                     *m_tc_reg, lambda.get(), m_transaction, m_tex_idx,
-                    m_lp_idx, m_bm_idx, m_res_index_map,
-                    !resolve_resources, resolve_resources);
+                    m_lp_idx, m_bm_idx, m_res_index_map, mode);
                 lambda->enumerate_resources(resolver, enumerator, lambda->get_body());
-                if (!resolve_resources)
+                if (!has_resource_attributes)
                     lambda->set_has_resource_attributes(false);
 
                 add_list_items[i].lambda_func = lambda;
@@ -2841,8 +2834,7 @@ mi::Sint32 Link_unit::add_material(
 
         Function_enumerator enumerator(
             *m_tc_reg, add_list_items[i].lambda_func.get(), m_transaction, m_tex_idx,
-            m_lp_idx, m_bm_idx, m_res_index_map,
-            !resolve_resources, resolve_resources);
+            m_lp_idx, m_bm_idx, m_res_index_map, mode);
 
         // ... also enumerate resources from arguments ...
         if (compiled_material->get_parameter_count() != 0) {
@@ -2950,7 +2942,9 @@ mi::Sint32 Link_unit::add_function(
     MDL::Mdl_call_resolver resolver(m_transaction);
 
     // enumerate resources ...
-    bool resolve_resources = context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
+
     m_tc_reg->set_in_argument_mode(false);
     Function_enumerator enumerator(
         *m_tc_reg,
@@ -2960,10 +2954,9 @@ mi::Sint32 Link_unit::add_function(
         m_lp_idx,
         m_bm_idx,
         m_res_index_map,
-        !resolve_resources,
-        resolve_resources);
+        mode);
     lambda->enumerate_resources(resolver, enumerator, lambda->get_body());
-    if (!resolve_resources) {
+    if (!has_resource_attributes) {
         lambda->set_has_resource_attributes(false);
     }
 
@@ -3083,6 +3076,48 @@ static bool supports_simd(mi::neuraylib::IMdl_backend_api::Mdl_backend_kind kind
     return true;
 }
 
+Target_code *Mdl_llvm_backend::create_target_code(
+    mi::mdl::IGenerated_code_executable *code,
+    DB::Transaction                     *transaction) const
+{
+    mi::base::IAllocator *alloc = m_compiler->get_mdl_allocator();
+    if (m_trap_fp_exceptions && m_kind == mi::neuraylib::IMdl_backend_api::MB_NATIVE) {
+        return new Target_code_fp_checked(
+            alloc,
+            code,
+            transaction,
+            m_strings_mapped_to_ids,
+            m_calc_derivatives,
+            m_use_builtin_resource_handler,
+            m_kind);
+    }
+    return new Target_code(
+        alloc,
+        code,
+        transaction,
+        m_strings_mapped_to_ids,
+        m_calc_derivatives,
+        m_use_builtin_resource_handler,
+        m_kind);
+}
+
+Target_code *Mdl_llvm_backend::create_link_mode_target_code() const
+{
+    mi::base::IAllocator *alloc = m_compiler->get_mdl_allocator();
+    if (m_trap_fp_exceptions  && m_kind == mi::neuraylib::IMdl_backend_api::MB_NATIVE) {
+        return new Target_code_fp_checked(
+            alloc,
+            m_strings_mapped_to_ids,
+            m_use_builtin_resource_handler,
+            m_kind);
+    }
+    return new Target_code(
+        alloc,
+        m_strings_mapped_to_ids,
+        m_use_builtin_resource_handler,
+        m_kind);
+}
+
 Mdl_llvm_backend::Mdl_llvm_backend(
     mi::neuraylib::IMdl_backend_api::Mdl_backend_kind kind,
     mi::mdl::IMDL                                  *compiler,
@@ -3102,12 +3137,16 @@ Mdl_llvm_backend::Mdl_llvm_backend(
     m_strings_mapped_to_ids(string_ids),
     m_calc_derivatives(false),
     m_enable_spectral(false),
-    m_use_builtin_resource_handler(true)
+    m_use_builtin_resource_handler(true),
+    m_trap_fp_exceptions(false)
 {
     mi::mdl::Options &options = m_jit->access_options();
 
     // by default fast math is on
     options.set_option(MDL_JIT_OPTION_FAST_MATH, "true");
+
+    // by default fused float point operations are on if fast math is on
+    options.set_option(MDL_JIT_OPTION_ALLOW_FUSED_FP_OPS, "true");
 
     // by default opt-level is 2
     options.set_option(MDL_JIT_OPTION_OPT_LEVEL, "2");
@@ -3259,6 +3298,17 @@ mi::Sint32 Mdl_llvm_backend::set_option(
         jit_options.set_option(MDL_JIT_OPTION_FAST_MATH, value);
         return 0;
     }
+    if (strcmp(name, "allow_fused_fp_ops") == 0) {
+        if (strcmp(value, "off") == 0) {
+            value = "false";
+        } else if (strcmp(value, "on") == 0) {
+            value = "true";
+        } else {
+            return -2;
+        }
+        jit_options.set_option(MDL_JIT_OPTION_ALLOW_FUSED_FP_OPS, value);
+        return 0;
+    }
     if (strcmp(name, "opt_level") == 0) {
         if (strcmp(value, "0") == 0 || strcmp(value, "1") == 0 || strcmp(value, "2") == 0) {
             jit_options.set_option(MDL_JIT_OPTION_OPT_LEVEL, value);
@@ -3391,6 +3441,52 @@ mi::Sint32 Mdl_llvm_backend::set_option(
             return -2;
         }
         jit_options.set_option(MDL_JIT_OPTION_DISABLE_EXCEPTIONS, value);
+        return 0;
+    }
+    if (strcmp(name, "enable_full_debug") == 0) {
+        // Directly toggles MDL_JIT_OPTION_FULL_DEBUG. This is also enabled
+        // implicitly by "trap_fp_exceptions=on" (see below); exposing it
+        // directly lets callers turn DWARF debug-info emission on/off
+        // independently, e.g. for use with an external JIT-aware debugger.
+        if (strcmp(value, "on") == 0) {
+            value = "true";
+        } else if (strcmp(value, "off") == 0) {
+            value = "false";
+        } else {
+            return -2;
+        }
+        jit_options.set_option(MDL_JIT_OPTION_FULL_DEBUG, value);
+        return 0;
+    }
+    if (strcmp(name, "trap_fp_exceptions") == 0) {
+        // Only meaningful for the native back-end. We accept the option on
+        // any back-end so callers don't have to special-case it, but on
+        // non-native back-ends the flag is simply ignored at instantiation
+        // time.
+        //
+        // Turning it on also forces full JIT debug info: the VEH/signal
+        // handler symbolicates the offending PC via DWARF, which is empty
+        // without it. Turning it off does not switch debug info back off,
+        // since the user may have enabled it independently.
+        char const *bool_value = nullptr;
+        char const *trap_value = nullptr;
+        if (strcmp(value, "on") == 0) {
+            m_trap_fp_exceptions = true;
+            bool_value = "true";
+            trap_value = "true";
+        } else if (strcmp(value, "off") == 0) {
+            m_trap_fp_exceptions = false;
+            trap_value = "false";
+        } else {
+            return -2;
+        }
+        if (bool_value != nullptr) {
+            jit_options.set_option(MDL_JIT_OPTION_FULL_DEBUG, bool_value);
+        }
+        // Always propagate the explicit trap state to the JIT so the emitted
+        // object file is tagged accurately (the JIT option mirrors
+        // m_trap_fp_exceptions; unlike full_debug it is cleared on "off").
+        jit_options.set_option(MDL_JIT_OPTION_TRAP_FP_EXCEPTIONS, trap_value);
         return 0;
     }
     if (strcmp(name, "enable_ro_segment") == 0) {
@@ -3875,12 +3971,13 @@ mi::neuraylib::ITarget_code const *Mdl_llvm_backend::translate_environment(
     MDL::Mdl_call_resolver resolver(transaction);
 
     // enumerate resources: must be done before we compile
-    bool resolve_resources = context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
+
     Target_code_register tc_reg;
-    Function_enumerator enumerator(tc_reg, lambda.get(), transaction,
-        !resolve_resources, resolve_resources);
+    Function_enumerator enumerator(tc_reg, lambda.get(), transaction, mode);
     lambda->enumerate_resources(resolver, enumerator, lambda->get_body());
-    if (!resolve_resources)
+    if (!has_resource_attributes)
         lambda->set_has_resource_attributes(false);
 
     // now compile
@@ -3948,13 +4045,7 @@ mi::neuraylib::ITarget_code const *Mdl_llvm_backend::translate_environment(
         return nullptr;
     }
 
-    Target_code *tc = new Target_code(
-        code.get(),
-        transaction,
-        m_strings_mapped_to_ids,
-        m_calc_derivatives,
-        m_use_builtin_resource_handler,
-        m_kind);
+    Target_code *tc = create_target_code(code.get(), transaction);
 
     // Enter the resource-table here
     fill_resource_tables(tc_reg, tc);
@@ -4018,12 +4109,13 @@ mi::neuraylib::ITarget_code const *Mdl_llvm_backend::translate_material_expressi
         lambda->initialize_derivative_infos(&resolver);
 
     // ... enumerate resources: must be done before we compile ...
-    bool resolve_resources = context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
+
     Target_code_register tc_reg;
-    Function_enumerator enumerator(tc_reg, lambda.get(), transaction,
-        !resolve_resources, resolve_resources);
+    Function_enumerator enumerator(tc_reg, lambda.get(), transaction, mode);
     lambda->enumerate_resources(resolver, enumerator, lambda->get_body());
-    if (!resolve_resources)
+    if (!has_resource_attributes)
         lambda->set_has_resource_attributes(false);
 
     // ... also enumerate resources from arguments ...
@@ -4096,13 +4188,7 @@ mi::neuraylib::ITarget_code const *Mdl_llvm_backend::translate_material_expressi
         return nullptr;
     }
 
-    Target_code *tc = new Target_code(
-        code.get(),
-        transaction,
-        m_strings_mapped_to_ids,
-        m_calc_derivatives,
-        m_use_builtin_resource_handler,
-        m_kind);
+    Target_code *tc = create_target_code(code.get(), transaction);
 
     // Enter the resource-table here
     fill_resource_tables(tc_reg, tc);
@@ -4175,17 +4261,18 @@ const mi::neuraylib::ITarget_code* Mdl_llvm_backend::translate_material_df(
 
     // ... enumerate resources: must be done before we compile ...
     //     all resource information will be collected in root_lambda
-    bool resolve_resources = context->get_option<bool>(MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    MDL::Resource_mode mode = MDL::convert_context_options_to_mode(context);
+    bool has_resource_attributes = mode == MDL::DEFAULT;
+
     Target_code_register tc_reg;
-    Function_enumerator enumerator(tc_reg, root_lambda.get(), transaction,
-        !resolve_resources, resolve_resources);
+    Function_enumerator enumerator(tc_reg, root_lambda.get(), transaction, mode);
 
     for (size_t i = 0, n = dist_func->get_total_requested_node_count(); i < n; ++i) {
         root_lambda->enumerate_resources(
             resolver, enumerator, dist_func->get_requested_dag_node(i));
     }
 
-    if (!resolve_resources)
+    if (!has_resource_attributes)
         root_lambda->set_has_resource_attributes(false);
 
     // ... also enumerate resources from arguments ...
@@ -4246,13 +4333,7 @@ const mi::neuraylib::ITarget_code* Mdl_llvm_backend::translate_material_df(
         return nullptr;
     }
 
-    Target_code *tc = new Target_code(
-        code.get(),
-        transaction,
-        m_strings_mapped_to_ids,
-        m_calc_derivatives,
-        m_use_builtin_resource_handler,
-        m_kind);
+    Target_code *tc = create_target_code(code.get(), transaction);
 
     // Enter the resource-table here
     fill_resource_tables(tc_reg, tc);
@@ -4428,8 +4509,7 @@ mi::neuraylib::ITarget_code const *Mdl_llvm_backend::translate_link_unit(
     printf("TLU | Add ro data segment           : %f seconds.\n", et.count());
 #endif
 
-    tc->retain();
-    return tc.get();
+    return tc.extract();
 }
 
 mi::base::Lock Df_data_helper::m_lock;
@@ -4500,7 +4580,10 @@ DB::Tag Df_data_helper::store_texture(
         tiles[i] = new Df_data_tile(rx, ry, &data[i*offset], pixel_type, channels);
 
     SYSTEM::Access_module<IMAGE::Image_module> image_module(false);
-    mi::base::Handle<mi::neuraylib::ICanvas> canvas(image_module->create_canvas(tiles, 1.0f));
+    mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+        image_module->create_color_space(1.0f));
+    mi::base::Handle<mi::neuraylib::ICanvas> canvas(
+        image_module->create_canvas(tiles, color_space.get()));
 
     std::vector<mi::base::Handle<mi::neuraylib::ICanvas>> canvases(1);
     canvases[0] = canvas;
@@ -4512,7 +4595,7 @@ DB::Tag Df_data_helper::store_texture(
     DB::Tag img_tag = m_transaction->store_for_reference_counting(img, img_name.c_str());
 
     TEXTURE::Texture *tex = new TEXTURE::Texture();
-    tex->set_gamma(1.0f);
+    tex->set_color_space( TEXTURE::Color_space::create_lin_rec709());
     tex->set_image(img_tag);
     DB::Tag tex_tag = m_transaction->store(tex, tex_name.c_str());
 

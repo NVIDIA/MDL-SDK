@@ -1,52 +1,45 @@
 #*****************************************************************************
-# Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 function(FIND_DXC_EXT)
 
-    set(DXC_DIR "" CACHE PATH "Directory that contains the DXC include dir, libs and binaries")
-
-    # this path has to be specified by the user
-    if(NOT EXISTS ${DXC_DIR})
-        message(FATAL_ERROR "The dependency \"DirectX Shader Compiler\" could not be resolved. Please specify 'DXC_DIR' or disable 'MDL_ENABLE_D3D12_EXAMPLES'")
+    find_package(directx-dxc CONFIG QUIET)
+    if(NOT directx-dxc_FOUND)
+        set(MDL_DXC_FOUND OFF CACHE INTERNAL "")
         return()
     endif()
 
-    # assuming that the windows (x64) binaries from https://github.com/microsoft/DirectXShaderCompiler/releases are used
-    if(WINDOWS)
-        set(_DXC_INCLUDE "${DXC_DIR}/inc")
-        set(_DXC_LIBS "${DXC_DIR}/lib/x64/dxcompiler.lib")
-        set(_DXC_SHARED "${DXC_DIR}/bin/x64/dxcompiler.dll"
-                        "${DXC_DIR}/bin/x64/dxil.dll"
-        )
+    if(NOT TARGET Microsoft::DirectXShaderCompiler OR NOT TARGET Microsoft::DXIL)
+        message(FATAL_ERROR "The directx-dxc package does not provide the expected DXC targets.")
     endif()
-    foreach(_SHARED ${_DXC_INCLUDE} ${_DXC_SHARED}   ${MDL_DEPENDENCY_DXC_LIBS})
-        if(NOT EXISTS ${_SHARED})
-            message(FATAL_ERROR "The dependency \"DirectX Shader Compiler\" could not be resolved. The following library does not exist: \"${_SHARED}\". To continue without D3D12, you can disable the option 'MDL_ENABLE_D3D12_EXAMPLES'.")
+
+    get_target_property(_DXC_INCLUDE Microsoft::DirectXShaderCompiler INTERFACE_INCLUDE_DIRECTORIES)
+
+    # The package may specify imported paths for individual configurations only.
+    get_target_property(_DXC_LIBS Microsoft::DirectXShaderCompiler IMPORTED_IMPLIB)
+    if(NOT _DXC_LIBS)
+        get_target_property(_DXC_LIBS Microsoft::DirectXShaderCompiler IMPORTED_IMPLIB_RELEASE)
+    endif()
+    if(NOT _DXC_LIBS)
+        get_target_property(_DXC_LIBS Microsoft::DirectXShaderCompiler IMPORTED_IMPLIB_DEBUG)
+    endif()
+
+    set(_DXC_SHARED "")
+    foreach(_DXC_TARGET Microsoft::DirectXShaderCompiler Microsoft::DXIL)
+        get_target_property(_DXC_DLL ${_DXC_TARGET} IMPORTED_LOCATION)
+        if(NOT _DXC_DLL)
+            get_target_property(_DXC_DLL ${_DXC_TARGET} IMPORTED_LOCATION_RELEASE)
+        endif()
+        if(NOT _DXC_DLL)
+            get_target_property(_DXC_DLL ${_DXC_TARGET} IMPORTED_LOCATION_DEBUG)
+        endif()
+        list(APPEND _DXC_SHARED "${_DXC_DLL}")
+    endforeach()
+
+    foreach(_DXC_PATH ${_DXC_INCLUDE} ${_DXC_LIBS} ${_DXC_SHARED})
+        if(NOT EXISTS "${_DXC_PATH}")
+            message(FATAL_ERROR "The dependency \"DirectX Shader Compiler\" could not be resolved. The following path does not exist: \"${_DXC_PATH}\".")
         endif()
     endforeach()
 

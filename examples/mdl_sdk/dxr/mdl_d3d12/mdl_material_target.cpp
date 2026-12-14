@@ -1,35 +1,12 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "mdl_material_target.h"
 
 #include <iostream>
 #include <fstream>
+#include <functional>
 
 #include "base_application.h"
 #include "descriptor_heap.h"
@@ -76,6 +53,68 @@ bool compiled_material_contains_displacement(
     }
 
     return false;
+}
+
+struct Backface_default_test
+{
+    std::string expression = "false";
+    std::vector<std::pair<std::string, std::string>> conditions;
+};
+
+// A class-compiled DF can select the invalid DF through a parameter-dependent ternary.
+// Generate the same selection as a boolean expression, without treating other black BSDFs
+// (or a back face with an EDF) as the default back face.
+static Backface_default_test build_backface_default_test(
+    mi::neuraylib::ITransaction* transaction,
+    const mi::neuraylib::ICompiled_material* material)
+{
+    using namespace mi::neuraylib;
+    Backface_default_test result;
+    std::function<std::string(const std::string&)> is_invalid =
+        [&](const std::string& path) -> std::string
+    {
+        mi::base::Handle<const IExpression> expression(material->lookup_sub_expression(path.c_str()));
+        while (expression && expression->get_kind() == IExpression::EK_TEMPORARY)
+        {
+            mi::base::Handle<const IExpression_temporary> temporary(
+                expression->get_interface<IExpression_temporary>());
+            expression = material->get_temporary(temporary->get_index());
+        }
+        if (!expression)
+            return "false";
+
+        if (expression->get_kind() == IExpression::EK_CONSTANT)
+        {
+            mi::base::Handle<const IExpression_constant> constant(
+                expression->get_interface<IExpression_constant>());
+            mi::base::Handle<const IValue> value(constant->get_value());
+            return value->get_kind() == IValue::VK_INVALID_DF ? "true" : "false";
+        }
+        if (expression->get_kind() != IExpression::EK_DIRECT_CALL)
+            return "false";
+
+        mi::base::Handle<const IExpression_direct_call> call(
+            expression->get_interface<IExpression_direct_call>());
+        mi::base::Handle<const IFunction_definition> definition(
+            transaction->access<IFunction_definition>(call->get_definition()));
+        if (!definition || definition->get_semantic() != IFunction_definition::DS_TERNARY)
+            return "false";
+
+        const std::string true_result = is_invalid(path + ".true_exp");
+        const std::string false_result = is_invalid(path + ".false_exp");
+        if (true_result == false_result)
+            return true_result;
+
+        const std::string name = "mdl_backface_default_condition_"
+            + std::to_string(result.conditions.size());
+        const std::string condition_path = path + ".cond";
+        result.conditions.emplace_back(condition_path, name);
+        return "(" + name + "(state) ? " + true_result + " : " + false_result + ")";
+    };
+    const std::string scattering = is_invalid("backface.scattering");
+    const std::string emission = is_invalid("backface.emission.emission");
+    result.expression = "(" + scattering + " && " + emission + ")";
+    return result;
 }
 
 static std::string compute_shader_cache_filename(
@@ -318,7 +357,8 @@ bool Mdl_material_target::add_material_to_link_unit(
     Mdl_material_target_interface& interface_data,
     Mdl_material* material,
     mi::neuraylib::ILink_unit* link_unit,
-    mi::neuraylib::IMdl_execution_context* context)
+    mi::neuraylib::IMdl_execution_context* context,
+    const std::vector<std::pair<std::string, std::string>>& backface_conditions)
 {
     // get the compiled material and add the material to the link unit
     mi::base::Handle<const mi::neuraylib::ICompiled_material> compiled_material(
@@ -441,6 +481,9 @@ bool Mdl_material_target::add_material_to_link_unit(
             "init", "mdl_init"));
         interface_data.add_code_feature(Material_code_feature::HAS_INIT);
     }
+
+    for (const auto& condition : backface_conditions)
+        selected_functions.emplace_back(condition.first.c_str(), condition.second.c_str());
 
     // add surface emission if available
     if (exists("surface.emission.emission") &&
@@ -916,6 +959,7 @@ bool Mdl_material_target::generate()
 
     // add materials to link unit
     std::string process_hash;
+    Backface_default_test backface_default;
     for (auto& pair : m_materials)
     {
         // add materials with the same hash only once
@@ -924,9 +968,15 @@ bool Mdl_material_target::generate()
         {
             process_hash = hash;
 
+            mi::base::Handle<const mi::neuraylib::ICompiled_material> compiled_material(
+                m_sdk->get_transaction().access<const mi::neuraylib::ICompiled_material>(
+                    pair.second->get_material_compiled_db_name().c_str()));
+            backface_default = build_backface_default_test(
+                m_sdk->get_transaction().get(), compiled_material.get());
+
             // add this material to the link unit
             if (!loaded_from_shader_cache && !add_material_to_link_unit(
-                interface_data, pair.second, link_unit.get(), context.get()))
+                interface_data, pair.second, link_unit.get(), context.get(), backface_default.conditions))
             {
                 log_error("Adding to link unit failed: " + pair.second->get_name(), SRC);
                 return false;
@@ -1313,6 +1363,8 @@ bool Mdl_material_target::generate()
     m_hlsl_source_code += "#include \"content/common.hlsl\"\n";
     m_hlsl_source_code += "#include \"content/mdl_renderer_runtime.hlsl\"\n\n";
     m_hlsl_source_code += m_target_code ? m_target_code->get_code() : "/* NO CODE GENERATED */\n";
+    m_hlsl_source_code += "\nbool mdl_backface_is_default(in Shading_state_material state) { return "
+        + backface_default.expression + "; }\n";
 
     std::string color_sample_type(
         m_app->get_options()->enable_spectral ? "Spectral_sample" : "float3");

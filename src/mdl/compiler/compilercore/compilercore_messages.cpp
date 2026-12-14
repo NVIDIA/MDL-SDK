@@ -1,37 +1,13 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
 
 #include <mi/mdl/mdl_messages.h>
+#include <mi/mdl/mdl_declarations.h>
 #include <mi/base/interface_implement.h>
 
-#include <string>
 #include <vector>
 
 #include "compilercore_def_table.h"
@@ -459,7 +435,7 @@ void Messages_impl::serialize_msg_list(
 
         serializer.write_unsigned(msg->m_severity);
         serializer.write_unsigned(msg->m_code);
-        serializer.write_byte(msg->m_code);
+        serializer.write_byte(msg->m_class);
         serializer.write_encoded_tag(msg->m_filename_id);
         msg->m_pos.serialize(serializer);
         serializer.write_cstring(msg->m_msg);
@@ -549,6 +525,18 @@ Err_location::Err_location(Position const &pos)
 Err_location::Err_location(Definition const *def)
 : m_pos(def->get_position()), m_import_idx(def->get_original_import_idx())
 {
+    // Note: the position of a defintion is the range of the whole definition.
+    // For functions, the position is then the range of the whole function including its body,
+    // which makes no sense in a LSP client, as the whole function is flagged as an error.
+    // Hence, we try to restrict the position to the range of the function's name.
+    if (def->get_kind() == IDefinition::DK_FUNCTION) {
+        if (IDeclaration const *decl = def->get_declaration()) {
+            if (IDeclaration_function const *func_decl = as<IDeclaration_function>(decl)) {
+                ISimple_name const *name = func_decl->get_name();
+                m_pos = &name->access_position();
+            }
+        }
+    }
 }
 
 }  // mdl

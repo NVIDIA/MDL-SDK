@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2007-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /// \file
@@ -32,10 +8,14 @@
 #ifndef IO_SCENE_TEXTURE_I_TEXTURE_H
 #define IO_SCENE_TEXTURE_I_TEXTURE_H
 
+#include <string>
+
 #include <mi/base/uuid.h>
 #include <base/data/db/i_db_tag.h>
 #include <base/data/db/i_db_journal_type.h>
 #include <io/scene/scene/i_scene_scene_element.h>
+
+#include "i_texture_color_space.h"
 
 namespace mi { namespace neuraylib { class IReader; } }
 
@@ -43,6 +23,7 @@ namespace MI {
 
 namespace DB { class Transaction; }
 namespace DBIMAGE { class Image_set; }
+namespace MDL { enum Resource_mode : mi::Uint32; }
 namespace SERIAL { class Serializer; class Deserializer; }
 
 namespace TEXTURE {
@@ -60,14 +41,15 @@ static constexpr SERIAL::Class_id ID_TEXTURE = 0x5f546578;// '_Tex'
 
 /// The texture class.
 ///
-/// A texture references an image and adds remapping information to the image.
+/// A texture references an image, and adds a color space override and compression settings to the
+/// image.
 class Texture : public SCENE::Scene_element<Texture, ID_TEXTURE>
 {
 public:
 
     /// Default constructor.
     ///
-    /// The reference is set to the invalid tag.
+    /// The reference is set to the invalid tag. The default color space is \c cs_metadata.
     Texture();
 
     /// Copy constructor.
@@ -89,23 +71,25 @@ public:
     /// Returns the referenced volume data.
     DB::Tag get_volume_data() const;
 
-    /// Sets the gamma value of this texture.
+    /// Sets the color space of this texture.
     ///
-    /// The gamma value of the texture is an override for the gamma value of the underlying
-    /// image. The special value 0.0 means that the override is not set.
-    void set_gamma( mi::Float32 gamma);
+    /// The color space of the texture is an override for the color space value of the underlying
+    /// image, unless it is \c cs_metadata or \c cs_legacy which effectively disable this override.
+    void set_color_space( const Color_space& color_space);
 
-    /// Returns the gamma value of this texture.
+    /// Returns the color space of this texture.
     ///
-    /// The gamma value of the texture is an override for the gamma value of the underlying
-    /// image. The special value 0.0 means that the override is not set.
-    mi::Float32 get_gamma() const;
+    /// The color space of the texture is an override for the color space value of the underlying
+    /// image, unless it is \c cs_metadata or \c cs_legacy which effectively disable this override.
+    const Color_space& get_color_space() const;
 
-    /// Returns the effective gamma value.
+    /// Returns the effective color space.
     ///
-    /// Returns the gamma value of this texture, unless no override is set. In this case the
-    /// gamma value of the underlying image is returned (or 0.0 if no image is set).
-    mi::Float32 get_effective_gamma(
+    /// Returns the color space of this texture, unless it is the \c cs_metadata or \c cs_legacy
+    /// color space and the image reference is valid. For \c cs_metadata, the complete color space
+    /// of the underlying image is returned. For \c cs_legacy, a color space is created from the
+    /// legacy gamma value of the underlying image.
+    Color_space get_effective_color_space(
         DB::Transaction* transaction, mi::Size frame_id, mi::Size uvtile_id) const;
 
     /// Sets the texture compression method.
@@ -133,6 +117,7 @@ public:
     /// \return   The selector, or the empty string if not available.
     std::string get_selector( DB::Transaction* transaction) const;
 
+
     // methods of SERIAL::Serializable
 
     const SERIAL::Serializable* serialize( SERIAL::Serializer* serializer) const;
@@ -157,7 +142,7 @@ private:
 
     DB::Tag m_image;                   ///< The referenced image.
     DB::Tag m_volume_data;             ///< The referenced volume.
-    mi::Float32 m_gamma;               ///< The gamma value.
+    Color_space m_color_space;         ///< The color space.
     Texture_compression m_compression; ///< The compression method.
 };
 
@@ -169,7 +154,8 @@ private:
 /// the tag of the existing DB element is returned.
 ///
 /// \param transaction           The DB transaction to be used.
-/// \param image_set_desc        Description of the resolved image set to be loaded.
+/// \param image_set             Description of the resolved image set to be loaded.
+/// \param mode                  The resource mode to be used.
 /// \param impl_hash             Hash of the data in the implementation DB element. Use {0,0,0,0} if
 ///                              hash is not known.
 /// \param shared_proxy          Indicates whether a possibly already existing proxy DB element for
@@ -178,7 +164,7 @@ private:
 ///                              on \c impl_hash which is relevant for the impl class). Otherwise,
 ///                              an independent proxy DB element is created, even if the resource
 ///                              has already been loaded.
-/// \param gamma                 The gamma value of the texture.
+/// \param color_space           The color space of the texture.
 /// \param[out] result
 ///                              -   0: Success.
 ///                              -  -1: Invalid parameters (\c nullptr pointer or empty image set).
@@ -194,9 +180,10 @@ private:
 DB::Tag load_mdl_texture(
     DB::Transaction* transaction,
     DBIMAGE::Image_set* image_set,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     bool shared_proxy,
-    mi::Float32 gamma,
+    const Color_space& color_space,
     mi::Sint32& result);
 
 } // namespace TEXTURE
@@ -204,3 +191,4 @@ DB::Tag load_mdl_texture(
 } // namespace MI
 
 #endif // IO_SCENE_TEXTURE_I_TEXTURE_H
+

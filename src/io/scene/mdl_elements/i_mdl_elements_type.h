@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Types of the MDL type system
@@ -55,7 +31,7 @@ class IStruct_category : public
     mi::base::Interface_declare<0xacdcee65,0xdbca,0x4a19,0xb3,0xd1,0x65,0x86,0xb0,0x9b,0x5c,0xdb>
 {
 public:
-    enum Predefined_id {
+    enum Predefined_id : mi::Sint32 {
         CID_USER              = -1,
         CID_MATERIAL_CATEGORY =  0
     };
@@ -70,8 +46,6 @@ public:
 
     virtual mi::Size get_memory_consumption() const = 0;
 };
-
-mi_static_assert( sizeof( IStruct_category::Predefined_id) == sizeof( mi::Sint32));
 
 class IStruct_category_list : public
     mi::base::Interface_declare<0xd9fbaf31,0x70d6,0x4642,0x96,0x4b,0x38,0xbd,0xf5,0xde,0x03,0x9b>
@@ -132,7 +106,7 @@ class IType : public
     mi::base::Interface_declare<0xa0949f39,0xbec9,0x458a,0x80,0x04,0xc6,0xcc,0x58,0x79,0x61,0x48>
 {
 public:
-    enum Kind {
+    enum Kind : mi::Uint32 {
         TK_ALIAS,
         TK_BOOL,
         TK_INT,
@@ -154,7 +128,7 @@ public:
         TK_VDF
     };
 
-    enum Modifier {
+    enum Modifier : mi::Uint32 {
         MK_NONE    = 0,
         MK_UNIFORM = 2,
         MK_VARYING = 4
@@ -168,9 +142,6 @@ public:
 
     virtual bool is_declarative() const = 0;
 };
-
-mi_static_assert( sizeof( IType::Kind) == sizeof( mi::Uint32));
-mi_static_assert( sizeof( IType::Modifier) == sizeof( mi::Uint32));
 
 class IType_alias : public
     mi::base::Interface_declare<0xc110f1ed,0x8385,0x4a61,0xb6,0x1e,0x00,0xe9,0xb8,0x3c,0xf4,0xb1,
@@ -227,7 +198,7 @@ public:
     /// Datastructure used by #IType_factory to register enum types.
     using Value_annotations = std::vector<mi::base::Handle<const IAnnotation_block> >;
 
-    enum Predefined_id {
+    enum Predefined_id : mi::Sint32 {
         EID_USER           = -1,
         EID_TEX_GAMMA_MODE =  0,
         EID_INTENSITY_MODE =  1
@@ -253,8 +224,6 @@ public:
 
     virtual const IAnnotation_block* get_value_annotations( mi::Size index) const = 0;
 };
-
-mi_static_assert( sizeof( IType_enum::Predefined_id) == sizeof( mi::Sint32));
 
 class IType_float : public
     mi::base::Interface_declare<0xc57b325d,0x05eb,0x4dd5,0x81,0xde,0x2e,0xbc,0x1f,0xd1,0x76,0xdc,
@@ -378,13 +347,14 @@ public:
     /// Datastructure used by #IType_factory to register struct types.
     using Field_annotations = std::vector<mi::base::Handle<const IAnnotation_block> >;
 
-    enum Predefined_id {
+    enum Predefined_id : mi::Sint32 {
         SID_USER               = -1,
         SID_MATERIAL_EMISSION  =  0,
         SID_MATERIAL_SURFACE   =  1,
         SID_MATERIAL_VOLUME    =  2,
         SID_MATERIAL_GEOMETRY  =  3,
-        SID_MATERIAL           =  4
+        SID_MATERIAL           =  4,
+        SID_COLOR_SPACE        =  5
     };
 
     static const Kind s_kind = TK_STRUCT;
@@ -415,8 +385,6 @@ public:
     virtual const IStruct_category* get_struct_category() const = 0;
 };
 
-mi_static_assert( sizeof( IType_struct::Predefined_id) == sizeof( mi::Sint32));
-
 class IType_reference : public
     mi::base::Interface_declare<0x2d682296,0x5789,0x42fd,0xa8,0x2a,0x70,0xd9,0x38,0x0f,0x3a,0x8d,
                                 IType>
@@ -436,7 +404,7 @@ class IType_texture : public
 public:
     static const Kind s_kind = TK_TEXTURE;
 
-    enum Shape {
+    enum Shape : mi::Uint32 {
         TS_2D        = 0,
         TS_3D        = 1,
         TS_CUBE      = 2,
@@ -446,8 +414,6 @@ public:
 
     virtual Shape get_shape() const = 0;
 };
-
-mi_static_assert( sizeof( IType_texture::Shape) == sizeof( mi::Uint32));
 
 class IType_light_profile : public
     mi::base::Interface_declare<0x6bac728e,0x19e3,0x49a3,0xb0,0xbd,0xbc,0x8a,0xbc,0xe2,0x46,0x79,

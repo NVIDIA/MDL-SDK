@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/traversal/compiled_material_traverser_print.cpp
@@ -132,7 +108,7 @@ std::string Compiled_material_traverser_print::print_mdl(
 
     // version string
     std::stringstream output;
-    output << "mdl 1.11;\n\n";
+    output << "mdl 1.12;\n\n";
 
     // add required includes
     size_t last_sep_pos = std::string::npos;
@@ -597,35 +573,10 @@ void Compiled_material_traverser_print::visit_begin(
                     ctx->m_print << '\"' << mdl_path << '\"';
                     ctx->m_used_resources.insert(mdl_path); // keep track of this information
 
-                    // get the texture for gamma value
-                    const mi::base::Handle<const mi::neuraylib::ITexture> texture(
-                        ctx->m_transaction->access<mi::neuraylib::ITexture>(
-                        texture_value->get_value()));
-
-                    if (texture)
-                    {
-                        // gamma
-                        const float gamma = texture->get_gamma();
-                        if (gamma == 0.0)
-                        {
-                            ctx->m_print << ", gamma: ::tex::gamma_default";
-                        }
-                        else if (gamma == 1.0)
-                        {
-                            ctx->m_print << ", gamma: ::tex::gamma_linear";
-                        }
-                        else if (gamma == 2.2)
-                        {
-                            ctx->m_print << ", gamma: ::tex::gamma_srgb";
-                        }
-                        ctx->m_imports.insert("::tex::gamma_mode");
-                    }
-                    else
-                    {
-                        // when the compiler removes unresolved resources, this is never reached
-                        std::cerr << "[Compiled_material_traverser_print] unsolved texture: '"
-                            << mdl_path << "'. The default gamma value might be incorrect.\n";
-                    }
+                    const mi::base::Handle<const mi::neuraylib::IValue_struct> color_space(
+                        texture_value->get_color_space());
+                    ctx->m_print << ", color_space: ";
+                    print_color_space_value(color_space.get(), ctx);
 
                 }
                 ctx->m_print << ")";
@@ -1132,6 +1083,54 @@ const std::string Compiled_material_traverser_print::type_to_string(
     return "UNKNOWN_TYPE";
 }
 
+void Compiled_material_traverser_print::print_color_space_value(
+    const mi::neuraylib::IValue_struct* color_space,
+    Compiled_material_traverser_print::Context* context)
+{
+    const char* origin = color_space->get_origin_identifier();
+    if (origin)
+    {
+        context->m_print << origin;
+        context->m_imports.insert(origin);
+        return;
+    }
+
+    mi::base::Handle<const mi::neuraylib::IType_struct> struct_type(color_space->get_type());
+    context->m_print << struct_type_to_string(struct_type.get(), context) << "(";
+
+    mi::Size element_count = color_space->get_size();
+    for (mi::Size i = 0; i < element_count; ++i)
+    {
+        if (i > 0)
+            context->m_print << ", ";
+
+        mi::base::Handle<const mi::neuraylib::IValue> element(color_space->get_value(i));
+        if (element->get_kind() == mi::neuraylib::IValue::VK_FLOAT)
+        {
+            mi::base::Handle<const mi::neuraylib::IValue_float> value(
+                element->get_interface<const mi::neuraylib::IValue_float>());
+            context->m_print << std::showpoint << value->get_value() << "f";
+            continue;
+        }
+
+        mi::base::Handle<const mi::neuraylib::IValue_vector> vector(
+            element->get_interface<const mi::neuraylib::IValue_vector>());
+        mi::base::Handle<const mi::neuraylib::IType_vector> vector_type(vector->get_type());
+        context->m_print << vector_type_to_string(vector_type.get(), context) << "(";
+        mi::Size vector_size = vector->get_size();
+        for (mi::Size j = 0; j < vector_size; ++j)
+        {
+            if (j > 0)
+                context->m_print << ", ";
+            mi::base::Handle<const mi::neuraylib::IValue_float> value(
+                vector->get_value(j)->get_interface<const mi::neuraylib::IValue_float>());
+            context->m_print << std::showpoint << value->get_value() << "f";
+        }
+        context->m_print << ")";
+    }
+    context->m_print << ")";
+}
+
 // Returns the type of an enum as string
 std::string Compiled_material_traverser_print::enum_type_to_string(
     const mi::neuraylib::IType_enum* enum_type,
@@ -1343,4 +1342,3 @@ bool is_call_like_operator(mi::neuraylib::IFunction_definition::Semantics semant
 
 // unhandled semantics:
 // DS_INTRINSIC_DAG_ARRAY_LENGTH which is not relevant for compiled materials
-

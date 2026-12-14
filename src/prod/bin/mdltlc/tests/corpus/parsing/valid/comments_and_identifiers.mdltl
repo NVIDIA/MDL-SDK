@@ -1,0 +1,13 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Comments_and_identifiers topdown {
+    import ::nvidia::distilling_support;
+    import ::Custom::Module;
+
+    /* nested comments are part of the MDLTL scanner contract:
+       /* this inner block must be ignored too */
+    */
+    ::Custom::Module::node(_value) --> ::Custom::Module::replacement(_value); // line comment
+}

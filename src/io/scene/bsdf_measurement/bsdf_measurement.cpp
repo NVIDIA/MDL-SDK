@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -50,8 +26,10 @@
 #include <base/data/db/i_db_transaction.h>
 #include <base/util/registry/i_config_registry.h>
 #include <base/util/string_utils/i_string_utils.h>
+
 #include <io/scene/scene/i_scene_journal_types.h>
 #include <io/scene/mdl_elements/mdl_elements_detail.h>
+#include <io/scene/mdl_elements/i_mdl_elements_value.h> // Resource_mode
 
 namespace fs = std::filesystem;
 
@@ -88,11 +66,36 @@ std::string dump_data( const mi::neuraylib::IBsdf_isotropic_data* data)
     return s.str();
 }
 
+class Dummy_bsdf_buffer
+  : public mi::base::Interface_implement<mi::neuraylib::IBsdf_buffer>
+{
+public:
+    const Float32* get_data() const { return &m_buffer[0]; }
+private:
+    mi::Float32 m_buffer[1] = { 0.0f };
+};
+
+class Dummy_bsdf_isotropic_data
+  : public mi::base::Interface_implement<mi::neuraylib::IBsdf_isotropic_data>
+{
+public:
+    Dummy_bsdf_isotropic_data() { m_dummy_bsdf_buffer = new Dummy_bsdf_buffer; }
+    mi::Uint32 get_resolution_theta() const { return 1; }
+    mi::Uint32 get_resolution_phi() const { return 1; }
+    mi::neuraylib::Bsdf_type get_type() const { return mi::neuraylib::BSDF_SCALAR; }
+    const mi::neuraylib::IBsdf_buffer* get_bsdf_buffer() const
+    { m_dummy_bsdf_buffer->retain(); return m_dummy_bsdf_buffer.get(); }
+private:
+    mi::base::Handle<Dummy_bsdf_buffer> m_dummy_bsdf_buffer;
+
+};
+
 } // namespace
 
 Bsdf_measurement::Bsdf_measurement()
   : m_impl_tag( DB::Tag()),
     m_impl_hash{0,0,0,0},
+    m_cached_is_loaded( false),
     m_cached_is_valid( false)
 {
 }
@@ -127,7 +130,8 @@ mi::Sint32 Bsdf_measurement::reset_file(
         return result;
 
     const mi::base::Uuid impl_hash{0,0,0,0};
-    reset_shared( transaction, reflection.get(), transmission.get(), impl_hash);
+    reset_shared(
+        transaction, /*is_loaded*/ true, reflection.get(), transmission.get(), impl_hash);
 
     m_original_filename = original_filename;
     m_resolved_filename = resolved_filename;
@@ -154,7 +158,8 @@ mi::Sint32 Bsdf_measurement::reset_reader(
         return result;
 
     const mi::base::Uuid impl_hash{0,0,0,0};
-    reset_shared( transaction, reflection.get(), transmission.get(), impl_hash);
+    reset_shared(
+        transaction, /*is_loaded*/ true, reflection.get(), transmission.get(), impl_hash);
 
     m_original_filename.clear();
     m_resolved_filename.clear();
@@ -178,15 +183,25 @@ mi::Sint32 Bsdf_measurement::reset_mdl(
     const std::string& container_filename,
     const std::string& container_membername,
     const std::string& mdl_file_path,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash)
 {
+    ASSERT( M_BSDF_MEASUREMENT, mode != MDL::NOT_RESOLVED);
+
     mi::base::Handle<mi::neuraylib::IBsdf_isotropic_data> reflection;
     mi::base::Handle<mi::neuraylib::IBsdf_isotropic_data> transmission;
-    mi::Sint32 result = import_from_reader( reader, reflection, transmission);
-    if( result != 0)
-        return result;
 
-    reset_shared( transaction, reflection.get(), transmission.get(), impl_hash);
+    if( mode == MDL::DEFAULT) {
+        mi::Sint32 result = import_from_reader( reader, reflection, transmission);
+        if( result != 0)
+            return result;
+    } else {
+        reflection = new Dummy_bsdf_isotropic_data;
+    }
+
+    bool is_loaded = mode == MDL::DEFAULT;
+    reset_shared(
+        transaction, is_loaded, reflection.get(), transmission.get(), impl_hash);
 
     m_original_filename.clear();
     m_resolved_filename = filename;
@@ -195,7 +210,8 @@ mi::Sint32 Bsdf_measurement::reset_mdl(
     m_mdl_file_path = mdl_file_path;
 
     std::ostringstream s;
-    s << "Loading BSDF measurement ";
+    s << (mode == MDL::DEFAULT ? "Loading " : "Skipped loading ");
+    s << "BSDF measurement ";
     if( !m_resolved_filename.empty())
         s << '\"' << m_resolved_filename << '\"';
     else if( !m_resolved_container_filename.empty())
@@ -203,8 +219,10 @@ mi::Sint32 Bsdf_measurement::reset_mdl(
           << m_resolved_container_filename << '\"';
     else
         s << "from MDL file path \"" << m_mdl_file_path << '\"';
-    s << ", reflection: " << dump_data( reflection.get());
-    s << ", transmission: " << dump_data( transmission.get());
+    if( mode == MDL::DEFAULT) {
+        s << ", reflection: " << dump_data( reflection.get());
+        s << ", transmission: " << dump_data( transmission.get());
+    }
     LOG::mod_log->info( M_SCENE, LOG::Mod_log::C_IO, "%s", s.str().c_str());
 
     return 0;
@@ -222,13 +240,15 @@ void Bsdf_measurement::set_reflection(
     mi::base::Handle<const mi::neuraylib::IBsdf_isotropic_data> transmission(
         get_transmission<mi::neuraylib::IBsdf_isotropic_data>( transaction));
     const mi::base::Uuid impl_hash{0,0,0,0};
-    reset_shared( transaction, reflection, transmission.get(), impl_hash);
+    reset_shared( transaction, /*is_loaded*/ true, reflection, transmission.get(), impl_hash);
 }
 
 const mi::base::IInterface* Bsdf_measurement::get_reflection( DB::Transaction* transaction) const
 {
-   if( !m_impl_tag)
+    if( !m_impl_tag)
         return nullptr;
+
+    check_is_loaded();
 
     DB::Access<Bsdf_measurement_impl> impl( m_impl_tag, transaction);
     return impl->get_reflection();
@@ -247,13 +267,15 @@ void Bsdf_measurement::set_transmission(
     mi::base::Handle<const mi::neuraylib::IBsdf_isotropic_data> reflection(
         get_reflection<mi::neuraylib::IBsdf_isotropic_data>( transaction));
     const mi::base::Uuid impl_hash{0,0,0,0};
-    reset_shared( transaction, reflection.get(), transmission, impl_hash);
+    reset_shared( transaction, /*is_loaded*/ true, reflection.get(), transmission, impl_hash);
 }
 
 const mi::base::IInterface* Bsdf_measurement::get_transmission( DB::Transaction* transaction) const
 {
-   if( !m_impl_tag)
+    if( !m_impl_tag)
         return nullptr;
+
+    check_is_loaded();
 
     DB::Access<Bsdf_measurement_impl> impl( m_impl_tag, transaction);
     return impl->get_transmission();
@@ -273,6 +295,7 @@ const SERIAL::Serializable* Bsdf_measurement::serialize( SERIAL::Serializer* ser
     SERIAL::write( serializer, m_impl_tag);
     SERIAL::write( serializer, m_impl_hash);
 
+    SERIAL::write( serializer, m_cached_is_loaded);
     SERIAL::write( serializer, m_cached_is_valid);
 
     return this + 1;
@@ -293,6 +316,7 @@ SERIAL::Serializable* Bsdf_measurement::deserialize( SERIAL::Deserializer* deser
     SERIAL::read( deserializer, &m_impl_tag);
     SERIAL::read( deserializer, &m_impl_hash);
 
+    SERIAL::read( deserializer, &m_cached_is_loaded);
     SERIAL::read( deserializer, &m_cached_is_valid);
 
     // Adjust m_original_filename and m_resolved_filename for this host.
@@ -347,6 +371,7 @@ void Bsdf_measurement::dump() const
     s << "Implementation tag: " << m_impl_tag.get_uint() << std::endl;
     s << "Implementation hash: " << hash_to_string( m_impl_hash) << std::endl;
 
+    s << "Is loaded (cached): " << (m_cached_is_loaded  ? "true" : "false") << std::endl;
     s << "Is valid (cached): " << (m_cached_is_valid  ? "true" : "false") << std::endl;
 
     LOG::mod_log->info( M_SCENE, LOG::Mod_log::C_DATABASE, "%s", s.str().c_str());
@@ -377,6 +402,7 @@ void Bsdf_measurement::get_scene_element_references( DB::Tag_set* result) const
 
 void Bsdf_measurement::reset_shared(
     DB::Transaction* transaction,
+    bool is_loaded,
     const mi::neuraylib::IBsdf_isotropic_data* reflection,
     const mi::neuraylib::IBsdf_isotropic_data* transmission,
     const mi::base::Uuid& impl_hash)
@@ -394,7 +420,7 @@ void Bsdf_measurement::reset_shared(
         }
     }
 
-    auto* impl = new Bsdf_measurement_impl( reflection, transmission);
+    auto* impl = new Bsdf_measurement_impl( is_loaded, reflection, transmission);
 
     setup_cached_values( impl);
 
@@ -409,15 +435,30 @@ void Bsdf_measurement::reset_shared(
 
 void Bsdf_measurement::setup_cached_values( const Bsdf_measurement_impl* impl)
 {
-    m_cached_is_valid = impl->is_valid();
+    m_cached_is_loaded = impl->is_loaded();
+    m_cached_is_valid  = impl->is_valid();
+}
+
+void Bsdf_measurement::check_is_loaded() const
+{
+    if( m_cached_is_loaded)
+        return;
+
+    MI_ASSERT( !m_mdl_file_path.empty());
+    abort(); // TODO MDL-1020 remove again
+    LOG::mod_log->warning( M_SCENE, LOG::ILogger::C_IO,
+        "Access to BSDF measurement data of \"%s\" which has not been loaded.",
+        m_mdl_file_path.c_str());
 }
 
 Bsdf_measurement_impl::Bsdf_measurement_impl() = default;
 
 Bsdf_measurement_impl::Bsdf_measurement_impl(
+    bool is_loaded,
     const mi::neuraylib::IBsdf_isotropic_data* reflection,
     const mi::neuraylib::IBsdf_isotropic_data* transmission)
 {
+    m_is_loaded = is_loaded;
     m_reflection = make_handle_dup( reflection);
     m_transmission = make_handle_dup( transmission);
 }
@@ -425,6 +466,7 @@ Bsdf_measurement_impl::Bsdf_measurement_impl(
 Bsdf_measurement_impl::Bsdf_measurement_impl( const Bsdf_measurement_impl& other)
   : SCENE::Scene_element<Bsdf_measurement_impl, ID_BSDF_MEASUREMENT_IMPL>( other)
 {
+    m_is_loaded = other.m_is_loaded;
     m_reflection = other.m_reflection;
     m_transmission = other.m_transmission;
 }
@@ -454,6 +496,7 @@ const SERIAL::Serializable* Bsdf_measurement_impl::serialize( SERIAL::Serializer
 {
     Scene_element_base::serialize( serializer);
 
+    SERIAL::write( serializer, m_is_loaded);
     serialize_bsdf_data( serializer, m_reflection.get());
     serialize_bsdf_data( serializer, m_transmission.get());
 
@@ -464,6 +507,7 @@ SERIAL::Serializable* Bsdf_measurement_impl::deserialize( SERIAL::Deserializer* 
 {
     Scene_element_base::deserialize( deserializer);
 
+    SERIAL::read( deserializer, &m_is_loaded);
     m_reflection = deserialize_bsdf_data( deserializer);
     m_transmission = deserialize_bsdf_data( deserializer); //-V656 PVS
 
@@ -789,10 +833,13 @@ DB::Tag load_mdl_bsdf_measurement(
     const std::string& container_filename,
     const std::string& container_membername,
     const std::string& mdl_file_path,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     bool shared_proxy,
     mi::Sint32& result)
 {
+    ASSERT( M_BSDF_MEASUREMENT, mode != MDL::NOT_RESOLVED);
+
     if( !reader) {
         result = -1;
         return {};
@@ -811,8 +858,14 @@ DB::Tag load_mdl_bsdf_measurement(
         shared_proxy = false;
     }
 
+    // Avoid false sharing between different resource modes.
+    bool not_loaded = mode == MDL::NOT_LOADED;
+    const mi::base::Uuid invalid_hash{0,0,0,0};
+    const mi::base::Uuid& effective_impl_hash = not_loaded ? invalid_hash : impl_hash;
+    const char* mode_suffix = not_loaded ? "_nl" : "";
+
     std::string db_name = shared_proxy ? "MI_default_" : "";
-    db_name += "bsdf_measurement_" + identifier;
+    db_name += "bsdf_measurement_" + identifier + mode_suffix;
     if( !shared_proxy)
         db_name = MDL::DETAIL::generate_unique_db_name( transaction, db_name.c_str());
 
@@ -824,7 +877,8 @@ DB::Tag load_mdl_bsdf_measurement(
 
     auto bsdfm = std::make_unique<Bsdf_measurement>();
     result = bsdfm->reset_mdl( transaction,
-        reader, filename, container_filename, container_membername, mdl_file_path, impl_hash);
+        reader, filename, container_filename, container_membername, mdl_file_path, mode,
+        effective_impl_hash);
     ASSERT( M_BSDF_MEASUREMENT, result == 0 || result == -7);
     if( result != 0)
         return {};

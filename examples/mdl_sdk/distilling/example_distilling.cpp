@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/distilling/example_distilling.cpp
@@ -41,56 +17,29 @@
 #include <thread>
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "example_distilling_shared.h"
 
 #include "utils/profiling.h"
+
+using mi::examples::io::parse_number;
 using namespace mi::examples::profiling;
 
-// Small struct used to store the result of a texture baking process
-// of a material sub expression
+// Frame and UV tile canvases belong to one expression's bake loop.
+using Uvtile = std::pair<mi::Sint32, mi::Sint32>;
+using Canvases = std::map<mi::Size,
+    std::map<Uvtile, mi::base::Handle<mi::neuraylib::ICanvas>>>;
+
+// Selected path and any explicit default supplied by the target model.
 struct Material_parameter
 {
-    // Small struct used to store the UV tiles
-    // This approach assumes that there are no u/v transformations, otherwise it ends up baking the wrong u/v pairs
-    struct UVTile
-    {
-        UVTile(mi::Sint32 u, mi::Sint32 v)
-            :min_uv(u, v)
-        {}
-        std::pair<mi::Sint32, mi::Sint32> min_uv;
-        bool operator < (const UVTile & o) const
-        {
-            return min_uv < o.min_uv;
-        }
-    };
-    using Uvtiles = std::map<UVTile, mi::base::Handle<mi::neuraylib::ICanvas>>;
-    using Frame_number = mi::Size;
-    using Canvases = std::map <Frame_number, Uvtiles>;
-    Canvases canvases;
+    mi::base::Handle<mi::IData> value;
+    std::string bake_path;
 
-    typedef void (Remap_func(mi::base::IInterface*));
-
-    mi::base::Handle<mi::IData>                 value;
-    mi::base::Handle<mi::neuraylib::ICanvas>    texture;
-
-    std::string                                 value_type;
-    std::string                                 bake_path;
-
-    Remap_func*                                 remap_func;
-
-    Material_parameter() : remap_func(nullptr)
-    {
-
-    }
-
-    Material_parameter(
-        const std::string& value_type,
-        Remap_func* func = nullptr)
-        : value_type(value_type)
-        , remap_func(func)
-    {
-
-    }
+    // True if the parameter holds a color, which is exported color-managed (encoded into
+    // the default color space of the file format). All other parameters are data and are
+    // exported unchanged. Set explicitly for color parameters in setup_target_material().
+    bool is_color = false;
 };
 
 typedef std::map<std::string, Material_parameter> Material;
@@ -184,8 +133,7 @@ const mi::neuraylib::ICompiled_material* create_distilled_material(
         distiller_api->distill_material(compiled_material, target_model, nullptr, &result));
     check_success(result == 0);
 
-    distilled_material->retain();
-    return distilled_material.get();
+    return distilled_material.extract();
 }
 
 // remap normal
@@ -258,9 +206,10 @@ void setup_target_material(
             mi::neuraylib::IFunction_definition::DS_INTRINSIC_DF_DIFFUSE_REFLECTION_BSDF);
 
         // Setup diffuse material parameters
-        out_material["color"] = Material_parameter("Rgb_fp");
-        out_material["roughness"] = Material_parameter("Float32");
-        out_material["normal"] = Material_parameter("Float32<3>", remap_normal);
+        out_material["color"] = Material_parameter();
+        out_material["color"].is_color = true;
+        out_material["roughness"] = Material_parameter();
+        out_material["normal"] = Material_parameter();
 
         // Specify bake paths
         out_material["color"].bake_path = "surface.scattering.tint";
@@ -271,17 +220,18 @@ void setup_target_material(
     else if (target_model == "ue4" || target_model == "transmissive_pbr")
     {
         // Setup some UE4 material parameters
-        out_material["base_color"] = Material_parameter("Rgb_fp");
-        out_material["metallic"]  = Material_parameter("Float32");
-        out_material["specular"]  = Material_parameter("Float32");
-        out_material["roughness"]  = Material_parameter("Float32");
-        out_material["normal"] = Material_parameter("Float32<3>", remap_normal);
+        out_material["base_color"] = Material_parameter();
+        out_material["base_color"].is_color = true;
+        out_material["metallic"]  = Material_parameter();
+        out_material["specular"]  = Material_parameter();
+        out_material["roughness"]  = Material_parameter();
+        out_material["normal"] = Material_parameter();
 
-        out_material["clearcoat_weight"] = Material_parameter("Float32");
-        out_material["clearcoat_roughness"] = Material_parameter("Float32");
-        out_material["clearcoat_normal"] = Material_parameter("Float32<3>", remap_normal);
+        out_material["clearcoat_weight"] = Material_parameter();
+        out_material["clearcoat_roughness"] = Material_parameter();
+        out_material["clearcoat_normal"] = Material_parameter();
 
-        out_material["opacity"] = Material_parameter("Float32");
+        out_material["opacity"] = Material_parameter();
 
         std::string path_prefix = "surface.scattering.";
 
@@ -291,16 +241,20 @@ void setup_target_material(
             is_transmissive_pbr = true;
 
             // insert parameters that only apply to transmissive_pbr
-            out_material["anisotropy"] = Material_parameter("Float32");
-            out_material["anisotropy_rotation"] = Material_parameter("Float32");
-            out_material["transparency"] = Material_parameter("Float32");
-            out_material["transmission_color"] = Material_parameter("Rgb_fp");
+            out_material["anisotropy"] = Material_parameter();
+            out_material["anisotropy_rotation"] = Material_parameter();
+            out_material["transparency"] = Material_parameter();
+            out_material["transmission_color"] = Material_parameter();
+            out_material["transmission_color"].is_color = true;
 
             // uniform
-            out_material["attenuation_color"] = Material_parameter("Rgb_fp");
-            out_material["attenuation_distance"] = Material_parameter("Float32");
-            out_material["subsurface_color"] = Material_parameter("Rgb_fp");
-            out_material["volume_ior"] = Material_parameter("Rgb_fp");
+            out_material["attenuation_color"] = Material_parameter();
+            out_material["attenuation_color"].is_color = true;
+            out_material["attenuation_distance"] = Material_parameter();
+            out_material["subsurface_color"] = Material_parameter();
+            out_material["subsurface_color"].is_color = true;
+            out_material["volume_ior"] = Material_parameter();
+            out_material["volume_ior"].is_color = false; // index of refraction, not a color
 
             // collect volume properties, they are guaranteed to exist
             out_material["attenuation_color"].bake_path = "volume.absorption_coefficient.s.v.attenuation";
@@ -421,14 +375,17 @@ void setup_target_material(
     else if (target_model == "specular_glossy")
     {
         // Setup parameters for the specular - glossy material model
-        out_material["base_color"] = Material_parameter("Rgb_fp");
-        out_material["f0"] = Material_parameter("Rgb_fp");
-        out_material["f0_color"] = Material_parameter("Rgb_fp");
-        out_material["f0_refl"] = Material_parameter("Float32");
-        out_material["f0_weight"] = Material_parameter("Float32");
-        out_material["glossiness"]  = Material_parameter("Float32", rough_to_gloss);
-        out_material["opacity"]  = Material_parameter("Float32");
-        out_material["normal_map"] = Material_parameter("Float32<3>", remap_normal);
+        out_material["base_color"] = Material_parameter();
+        out_material["base_color"].is_color = true;
+        out_material["f0"] = Material_parameter();
+        out_material["f0"].is_color = true;
+        out_material["f0_color"] = Material_parameter();
+        out_material["f0_color"].is_color = true;
+        out_material["f0_refl"] = Material_parameter();
+        out_material["f0_weight"] = Material_parameter();
+        out_material["glossiness"]  = Material_parameter();
+        out_material["opacity"]  = Material_parameter();
+        out_material["normal_map"] = Material_parameter();
 
         // Specular-glossy distillation can result in a diffuse bsdf, a glossy bsdf
         // or a curve-weighted combination of both. Explicitly check the cases
@@ -467,11 +424,11 @@ void setup_target_material(
     }
 }
 
-// If \p value is a texture, add all its u/v pairs and frame number to \p param.
+// If \p value is a texture, add all its u/v pairs and frame numbers.
 mi::Size build_canvases(
     mi::neuraylib::ITransaction* transaction,
     const mi::neuraylib::IValue* value,
-    Material_parameter& param)
+    Canvases& canvases)
 {
     if( value->get_kind() !=  mi::neuraylib::IValue::VK_TEXTURE)
         return 0;
@@ -501,7 +458,7 @@ mi::Size build_canvases(
     if (!is_animated && !is_uvtile)
     {
         // Exclude non uvtile and non animated texture from the traversal
-        // These are handled later as Material_parameter::[texture, value]
+        // These are handled as a single canvas or constant.
         return 0;
     }
 
@@ -520,7 +477,7 @@ mi::Size build_canvases(
             assert(0 == rtn);
             if (0 == rtn)
             {
-                param.canvases[frame_number][Material_parameter::UVTile(u, v)] = NULL;
+                canvases[frame_number][Uvtile(u, v)] = nullptr;
             }
             else
             {
@@ -532,7 +489,7 @@ mi::Size build_canvases(
     return count;
 }
 
-// Adds u/v pairs and frame numbers of all found textures to \p param.
+// Adds u/v pairs and frame numbers of all found textures.
 //
 // Note that this simple traversal does not keep track of referenced temporaries and parameters
 // and traverses them once for each reference.
@@ -540,7 +497,7 @@ mi::Size build_canvases(
     mi::neuraylib::ITransaction* transaction,
     const mi::neuraylib::IExpression* expression,
     const mi::neuraylib::ICompiled_material* cm,
-    Material_parameter& param,
+    Canvases& canvases,
     std::vector<bool>& visited_temps)
 {
     switch( expression->get_kind()) {
@@ -548,7 +505,7 @@ mi::Size build_canvases(
             mi::base::Handle<const mi::neuraylib::IExpression_constant> constant(
                 expression->get_interface<mi::neuraylib::IExpression_constant>());
             mi::base::Handle<const mi::neuraylib::IValue> value( constant->get_value());
-            return build_canvases( transaction, value.get(), param);
+            return build_canvases( transaction, value.get(), canvases);
         }
         case mi::neuraylib::IExpression::EK_DIRECT_CALL: {
             mi::base::Handle<const mi::neuraylib::IExpression_direct_call> direct_call(
@@ -558,7 +515,7 @@ mi::Size build_canvases(
             mi::Size count = 0;
             for( mi::Size i = 0; i < args->get_size(); ++i) {
                 mi::base::Handle<const mi::neuraylib::IExpression> arg( args->get_expression( i));
-                count += build_canvases( transaction, arg.get(), cm, param, visited_temps);
+                count += build_canvases( transaction, arg.get(), cm, canvases, visited_temps);
             }
             return count;
         }
@@ -572,7 +529,7 @@ mi::Size build_canvases(
             visited_temps[index] = true;
             mi::base::Handle<const mi::neuraylib::IExpression> temporary(
                 cm->get_temporary( index));
-            return build_canvases( transaction, temporary.get(), cm, param, visited_temps);
+            return build_canvases( transaction, temporary.get(), cm, canvases, visited_temps);
         }
         case mi::neuraylib::IExpression::EK_PARAMETER: {
             mi::base::Handle<const mi::neuraylib::IExpression_parameter> parameter_ref(
@@ -580,7 +537,7 @@ mi::Size build_canvases(
             mi::Size index = parameter_ref->get_index();
             mi::base::Handle<const mi::neuraylib::IValue> parameter(
                 cm->get_argument( index));
-            return build_canvases( transaction, parameter.get(), param);
+            return build_canvases( transaction, parameter.get(), canvases);
         }
         case mi::neuraylib::IExpression::EK_CALL:
             break;
@@ -590,61 +547,27 @@ mi::Size build_canvases(
     return 0;
 }
 
-mi::Size build_canvases(
-    mi::neuraylib::ITransaction* transaction,
-    const mi::neuraylib::ICompiled_material* cm,
-    Material& out_material)
-{
-    Timing timing("Build canvases");
-    mi::Size count = 0;
+class Canvas_exporter;
 
-    std::vector<bool> visited_temps(cm->get_temporary_count(), false);
+void process_parameter(
+    const std::string& param_name,
+    const std::string& bake_path,
+    mi::IData* value,
+    mi::neuraylib::ICanvas* texture,
+    const Canvases& canvases,
+    const std::string& material_name,
+    bool save_baked_textures,
+    Canvas_exporter& canvas_exporter,
+    const std::string& output_dir);
 
-    for (Material::iterator it = out_material.begin(); it != out_material.end(); ++it)
-    {
-        Material_parameter& param = it->second;
+void calculate_f0(
+    mi::neuraylib::ICanvas* output,
+    mi::neuraylib::ICanvas* color_texture, mi::IData* color_value,
+    mi::neuraylib::ICanvas* weight_texture, mi::IData* weight_value,
+    mi::neuraylib::ICanvas* refl_texture, mi::IData* refl_value);
 
-        // Do not attempt to bake empty paths
-        if (param.bake_path.empty())
-            continue;
-
-        mi::base::Handle<const mi::neuraylib::IExpression> expr(
-            cm->lookup_sub_expression(param.bake_path.c_str()));
-
-        count += build_canvases(transaction, expr.get(), cm, param, visited_temps);
-    }
-
-    return count;
-}
-
-mi::IData* create_constant(mi::neuraylib::ITransaction* transaction, const std::string & value_type)
-{
-    if (value_type == "Rgb_fp")
-    {
-        mi::base::Handle<mi::IColor> v(
-            transaction->create<mi::IColor>());
-        return v->get_interface<mi::IData>();
-    }
-    else if (value_type == "Float32<3>")
-    {
-        mi::base::Handle<mi::IFloat32_3> v(
-            transaction->create<mi::IFloat32_3>());
-        return v->get_interface<mi::IData>();
-    }
-    else if (value_type == "Float32")
-    {
-        mi::base::Handle<mi::IFloat32> v(
-            transaction->create<mi::IFloat32>());
-        return v->get_interface<mi::IData>();
-    }
-
-    std::cout << "Ignoring unsupported value type '" << value_type
-        << "'" << std::endl;
-    return NULL;
-}
-
-// Constructs a material for the target model, extracts the bake paths relevant for this
-// model from the compiled material and bakes those paths into textures or constant values
+// Select, bake, and consume one expression at a time. Only the inputs to f0
+// survive beyond their own iteration.
 void bake_target_material_inputs(
     mi::neuraylib::Baker_resource baker_resource,
     mi::Uint32 baking_samples,
@@ -653,126 +576,177 @@ void bake_target_material_inputs(
     mi::Float32 max_u,
     mi::Float32 min_v,
     mi::Float32 max_v,
+    bool uv_range_set,
     bool constant_detection,
     mi::neuraylib::ITransaction* transaction,
     const mi::neuraylib::ICompiled_material* cm,
     mi::neuraylib::IMdl_distiller_api* distiller_api,
     mi::neuraylib::IImage_api* image_api,
-    Material& out_material)
+    const std::string& target_model,
+    const std::string& material_name,
+    bool save_baked_textures,
+    Canvas_exporter& canvas_exporter,
+    const std::string& output_dir,
+    Material& material)
 {
     Timing timing("Baking");
-    for(Material::iterator it_mat = out_material.begin();
-        it_mat != out_material.end(); ++it_mat)
+    mi::base::Handle<mi::IData> f0_color_value, f0_weight_value, f0_refl_value;
+    mi::base::Handle<mi::neuraylib::ICanvas> f0_color_texture, f0_weight_texture, f0_refl_texture;
+    bool warned_uv_range = false;
+
+    std::cout << "--------------------------------------------------------------------------------" << std::endl;
+    std::cout << "Material model: " << target_model << std::endl;
+    std::cout << "--------------------------------------------------------------------------------" << std::endl;
+
+    for (auto& entry : material)
     {
-        Material_parameter& param = it_mat->second;
+        const std::string& param_name = entry.first;
+        Material_parameter& param = entry.second;
+        mi::base::Handle<mi::IData> baked_value(param.value);
+        mi::base::Handle<mi::neuraylib::ICanvas> texture;
+        Canvases canvases;
 
-        // Do not attempt to bake empty paths
-        if(param.bake_path.empty())
-            continue;
-
-        // Create baker for current path
-        mi::base::Handle<const mi::neuraylib::IBaker> baker(distiller_api->create_baker(
-            cm, param.bake_path.c_str(), baker_resource));
-        check_success(baker.is_valid_interface());
-
-        if(baker->is_uniform())
+        if (!param.bake_path.empty())
         {
-            // Create constant
-            mi::base::Handle<mi::IData> value(create_constant(transaction, param.value_type));
-            if (!value)
+            mi::base::Handle<const mi::neuraylib::IExpression> expr(
+                cm->lookup_sub_expression(param.bake_path.c_str()));
+            std::vector<bool> visited_temps(cm->get_temporary_count(), false);
+            mi::Size tile_count = build_canvases(
+                transaction, expr.get(), cm, canvases, visited_temps);
+            if (tile_count > 0 && uv_range_set && !warned_uv_range)
             {
-                continue;
+                std::cerr << "WARNING: UV range will be ignored for UV tile textured parameters\n";
+                warned_uv_range = true;
             }
 
-            // Bake constant value
-            mi::Sint32 result = baker->bake_constant(value.get());
-            check_success(result == 0);
+            mi::base::Handle<const mi::neuraylib::IBaker> baker(distiller_api->create_baker(
+                cm, param.bake_path.c_str(), baker_resource));
+            check_success(baker.is_valid_interface());
 
-            if(param.remap_func)
-                param.remap_func(value.get());
-
-            param.value = value;
-        }
-        else
-        {
-            if (!param.canvases.empty())
+            auto remap = [&param_name](mi::base::IInterface* result)
             {
-                Material_parameter::Canvases::iterator it;
-                for (it = param.canvases.begin(); it != param.canvases.end(); it++)
+                if (param_name == "normal" || param_name == "clearcoat_normal" ||
+                    param_name == "normal_map")
+                    remap_normal(result);
+                else if (param_name == "glossiness")
+                    rough_to_gloss(result);
+            };
+
+            if (baker->is_uniform())
+            {
+                mi::base::Handle<mi::IData> value(
+                    transaction->create<mi::IData>(baker->get_type_name()));
+                if (value)
                 {
-                    Material_parameter::Frame_number frame_number(it->first);
-
-                    Material_parameter::Uvtiles::iterator it2;
-                    for (it2 = it->second.begin(); it2 != it->second.end(); it2++)
+                    mi::Sint32 result = baker->bake_constant(value.get());
+                    check_success(result == 0);
+                    remap(value.get());
+                    baked_value = value;
+                }
+            }
+            else if (!canvases.empty())
+            {
+                for (auto& frame : canvases)
+                {
+                    for (auto& tile : frame.second)
                     {
-                        Material_parameter::UVTile uv(it2->first);
-
-                        // Create a canvas
                         mi::base::Handle<mi::neuraylib::ICanvas> canvas(
-                            image_api->create_canvas(param.value_type.c_str(), baking_resolution, baking_resolution));
-
-                        // Bake texture
-                        mi::Float32 min_u(mi::Float32(uv.min_uv.first));
-                        mi::Float32 max_u(min_u + 1);
-                        mi::Float32 min_v(mi::Float32(uv.min_uv.second));
-                        mi::Float32 max_v(min_v + 1);
-                        mi::Float32 animation_time = mi::Float32(frame_number);
-                        mi::Sint32 result = baker->bake_texture(canvas.get(), min_u, max_u, min_v, max_v, animation_time, baking_samples);
+                            image_api->create_canvas(baker->get_pixel_type(),
+                                baking_resolution, baking_resolution));
+                        mi::Float32 tile_min_u = mi::Float32(tile.first.first);
+                        mi::Float32 tile_min_v = mi::Float32(tile.first.second);
+                        mi::Sint32 result = baker->bake_texture(canvas.get(),
+                            tile_min_u, tile_min_u + 1, tile_min_v, tile_min_v + 1,
+                            mi::Float32(frame.first), baking_samples);
                         check_success(result == 0);
+                        remap(canvas.get());
 
-                        if (param.remap_func)
-                            param.remap_func(canvas.get());
+                        // Non-color results are data and must be exported unchanged.
+                        if (!param.is_color)
+                            mi::examples::color_space::tag_as_data(image_api, canvas.get());
 
-                        it2->second = canvas;
+                        tile.second = canvas;
                     }
                 }
             }
             else
             {
-                // Create a canvas
                 mi::base::Handle<mi::neuraylib::ICanvas> canvas(
-                    image_api->create_canvas(param.value_type.c_str(), baking_resolution, baking_resolution));
-
+                    image_api->create_canvas(baker->get_pixel_type(),
+                        baking_resolution, baking_resolution));
                 bool is_constant = false;
                 mi::base::Handle<mi::IData> value;
-                mi::Sint32 result = -1;
+                mi::Sint32 result;
                 if (constant_detection)
                 {
-                    // Create constant
-                    value = create_constant(transaction, param.value_type);
+                    value = transaction->create<mi::IData>(baker->get_type_name());
                     result = baker->bake_texture_with_constant_detection(
-                        canvas.get(),
-                        value.get(),
-                        is_constant,
-                        min_u, max_u, min_v, max_v, 0.0f/*animation_time*/, baking_samples);
+                        canvas.get(), value.get(), is_constant,
+                        min_u, max_u, min_v, max_v, 0.0f, baking_samples);
                 }
                 else
-                {
                     result = baker->bake_texture(
-                        canvas.get(),
-                        min_u, max_u, min_v, max_v, 0.0f/*animation_time*/, baking_samples);
-                }
+                        canvas.get(), min_u, max_u, min_v, max_v, 0.0f, baking_samples);
                 check_success(result == 0);
                 check_success(is_constant ? value : true);
 
                 if (is_constant && value)
                 {
-                    if (param.remap_func)
-                        param.remap_func(value.get());
-
-                    param.value = value;
-                    canvas = NULL;
+                    remap(value.get());
+                    baked_value = value;
                 }
                 else
                 {
-                    if (param.remap_func)
-                        param.remap_func(canvas.get());
+                    remap(canvas.get());
 
-                    param.texture = canvas;
-                    value = NULL;
+                    // Non-color results are data and must be exported unchanged.
+                    if (!param.is_color)
+                        mi::examples::color_space::tag_as_data(image_api, canvas.get());
+
+                    texture = canvas;
                 }
             }
         }
+
+        if (param_name == "f0_color")
+        {
+            f0_color_value = baked_value;
+            f0_color_texture = texture;
+        }
+        else if (param_name == "f0_weight")
+        {
+            f0_weight_value = baked_value;
+            f0_weight_texture = texture;
+        }
+        else if (param_name == "f0_refl")
+        {
+            f0_refl_value = baked_value;
+            f0_refl_texture = texture;
+        }
+
+        if (param_name != "f0")
+            process_parameter(param_name, param.bake_path, baked_value.get(), texture.get(),
+                canvases, material_name, save_baked_textures, canvas_exporter, output_dir);
+    }
+
+    if (target_model == "specular_glossy")
+    {
+        mi::base::Handle<mi::IData> f0_value;
+        mi::base::Handle<mi::neuraylib::ICanvas> f0_texture;
+        mi::Float32 weight = 1.0f;
+        if (f0_weight_value)
+            mi::get_value(f0_weight_value.get(), weight);
+        if (weight == 0.0f)
+            f0_value = create_value(transaction, "Color", mi::Color(0.0f));
+        else
+        {
+            f0_texture = image_api->create_canvas("Rgb_fp", baking_resolution, baking_resolution);
+            calculate_f0(f0_texture.get(), f0_color_texture.get(), f0_color_value.get(),
+                f0_weight_texture.get(), f0_weight_value.get(),
+                f0_refl_texture.get(), f0_refl_value.get());
+        }
+        process_parameter("f0", "", f0_value.get(), f0_texture.get(), Canvases(),
+            material_name, save_baked_textures, canvas_exporter, output_dir);
     }
 }
 
@@ -790,24 +764,14 @@ void init_value(mi::neuraylib::ICanvas* canvas, mi::IData* value, T*& out_array,
     }
 }
 
-void calculate_f0(mi::neuraylib::ITransaction* trans, Material& material)
+void calculate_f0(
+    mi::neuraylib::ICanvas* output,
+    mi::neuraylib::ICanvas* color_texture, mi::IData* color_value,
+    mi::neuraylib::ICanvas* weight_texture, mi::IData* weight_value,
+    mi::neuraylib::ICanvas* refl_texture, mi::IData* refl_value)
 {
-    // if refl_weight value exists and is zero, set f0 to zero, too
-    if(material["f0_weight"].value)
-    {
-        float v;
-        mi::get_value(material["f0_weight"].value.get(), v);
-
-        if(v==0.0f)
-        {
-            material["f0"].value = create_value(trans, "Color", mi::Color(0.0f));
-            material["f0"].texture = 0;
-            return;
-        }
-    }
-
-    mi::Uint32 rx = material["f0"].texture->get_resolution_x();
-    mi::Uint32 ry = material["f0"].texture->get_resolution_y();
+    mi::Uint32 rx = output->get_resolution_x();
+    mi::Uint32 ry = output->get_resolution_y();
 
     mi::Color   f0_color_value(0.0f);
     mi::Float32 f0_weight_value = 0.0f;
@@ -818,15 +782,10 @@ void calculate_f0(mi::neuraylib::ITransaction* trans, Material& material)
     mi::Float32* f0_weight = nullptr;
     mi::Float32* f0_refl = nullptr;
 
-    init_value(material["f0"].texture.get(), nullptr,
-        f0, /* dummy */ f0_color_value);
-
-    init_value(material["f0_color"].texture.get(), material["f0_color"].value.get(),
-        f0_color, f0_color_value);
-    init_value(material["f0_weight"].texture.get(), material["f0_weight"].value.get(),
-        f0_weight, f0_weight_value);
-    init_value(material["f0_refl"].texture.get(), material["f0_refl"].value.get(),
-        f0_refl, f0_refl_value);
+    init_value(output, nullptr, f0, /* dummy */ f0_color_value);
+    init_value(color_texture, color_value, f0_color, f0_color_value);
+    init_value(weight_texture, weight_value, f0_weight, f0_weight_value);
+    init_value(refl_texture, refl_value, f0_refl, f0_refl_value);
 
     const mi::Uint32 n =rx * ry;
     for(mi::Uint32 i=0; i<n; ++i)
@@ -856,11 +815,15 @@ public:
         m_canvases[filename] = mi::base::make_handle_dup(canvas);
     }
 
-    void do_export(mi::neuraylib::IMdl_impexp_api * mdl_impexp_api)
+    void do_export(
+        mi::neuraylib::IMdl_impexp_api * mdl_impexp_api,
+        const mi::IMap* export_options)
     {
-        auto export_canvas = [mdl_impexp_api](const char* filename, const mi::neuraylib::ICanvas* canvas)
+        // The export options are only read, so they can be shared by all threads.
+        auto export_canvas = [mdl_impexp_api, export_options](
+            const char* filename, const mi::neuraylib::ICanvas* canvas)
         {
-            check_success(mdl_impexp_api->export_canvas(filename, canvas) == 0);
+            check_success(mdl_impexp_api->export_canvas(filename, canvas, export_options) == 0);
         };
         std::vector<std::thread> threads;
 
@@ -886,169 +849,133 @@ public:
     }
 };
 
-// Print some information about baked material parameters to the console and
-// save the baked textures to disk
-void process_target_material(
-    const std::string& target_model,
+// Report one result while its canvas and tile layout are still local to the bake.
+void process_parameter(
+    const std::string& param_name,
+    const std::string& bake_path,
+    mi::IData* value,
+    mi::neuraylib::ICanvas* texture,
+    const Canvases& canvases,
     const std::string& material_name,
-    const Material& material,
     bool save_baked_textures,
-    bool parallel,
-    mi::neuraylib::IMdl_impexp_api* mdl_impexp_api,
-    const std::string& output_dir = ".")
+    Canvas_exporter& canvas_exporter,
+    const std::string& output_dir)
 {
-    Timing timing("Saving");
-
-    // Build a slash-terminated prefix so output filenames land in output_dir.
     std::string dir_prefix = output_dir;
     if (!dir_prefix.empty() && dir_prefix.back() != '/' && dir_prefix.back() != '\\')
         dir_prefix += '/';
 
-    std::cout << "--------------------------------------------------------------------------------"
-        << std::endl;
-    std::cout << "Material model: " << target_model << std::endl;
-    std::cout << "--------------------------------------------------------------------------------"
-        << std::endl;
-
-    Canvas_exporter canvas_exporter(parallel);
-    for(Material::const_iterator it_mat = material.begin();
-        it_mat != material.end(); ++it_mat)
+    std::cout << "Parameter: '" << param_name << "': ";
+    if (bake_path.empty())
     {
-        const std::string& param_name = it_mat->first;
-        const Material_parameter& param = it_mat->second;
+        std::cout << " no matching bake path found in target material." << std::endl;
+        if (value)
+            std::cout << "--> value set to ";
+        if (texture)
+            std::cout << "--> calculated ";
+    }
+    else
+        std::cout << "path '" << bake_path << "' baked to ";
 
-        std::cout << "Parameter: '" << param_name << "': ";
-        if(param.bake_path.empty())
+    if (!canvases.empty())
+    {
+        bool multiple_frames = canvases.size() > 1;
+        bool multiple_textures_first_frame =
+            multiple_frames || canvases.begin()->second.size() > 1;
+        std::cout << "texture" << (multiple_textures_first_frame ? "s:" : ":")
+            << std::endl << std::endl;
+        for (const auto& frame : canvases)
         {
-            std::cout << " no matching bake path found in target material."
-                << std::endl;
-
-            if(param.value)
-                std::cout << "--> value set to ";
-            if(param.texture)
-                std::cout << "--> calculated ";
+            bool multiple_uvtiles = frame.second.size() > 1;
+            for (const auto& tile : frame.second)
+            {
+                if (!tile.second)
+                    continue;
+                if (save_baked_textures)
+                {
+                    std::stringstream file_name;
+                    file_name << dir_prefix << material_name << "-" << param_name;
+                    if (multiple_frames)
+                        file_name << "_frame" << frame.first;
+                    if (multiple_uvtiles)
+                        file_name << "_u" << tile.first.first << "_v" << tile.first.second;
+                    file_name << ".png";
+                    canvas_exporter.add_canvas(file_name.str(), tile.second.get());
+                    std::cout << file_name.str() << std::endl;
+                }
+                else
+                    std::cout << "<Not saved>" << std::endl;
+            }
+        }
+    }
+    else if (texture)
+    {
+        std::cout << "texture:" << std::endl << std::endl;
+        if (save_baked_textures)
+        {
+            std::stringstream file_name;
+            file_name << dir_prefix << material_name << "-" << param_name << ".png";
+            canvas_exporter.add_canvas(file_name.str(), texture);
+            std::cout << file_name.str() << std::endl;
         }
         else
-            std::cout << "path '"<< param.bake_path << "' baked to ";
-
-        if (!param.canvases.empty())
-        {
-            bool multiple_frames = param.canvases.size() > 1;
-            bool multiple_textures_first_frame = multiple_frames || param.canvases.begin()->second.size() > 1;
-            std::cout << "texture" << (multiple_textures_first_frame ? "s:" : ":") << std::endl << std::endl;
-            Material_parameter::Canvases::const_iterator it_cvs;
-            for (it_cvs = param.canvases.begin(); it_cvs != param.canvases.end(); it_cvs++)
-            {
-                bool multiple_uvtiles = it_cvs->second.size() > 1;
-
-                Material_parameter::Frame_number frame_number = it_cvs->first;
-
-                Material_parameter::Uvtiles::const_iterator it2;
-                for (it2 = it_cvs->second.begin(); it2 != it_cvs->second.end(); it2++)
-                {
-                    if (!it2->second) // texture
-                        continue;
-
-                    if (save_baked_textures)
-                    {
-                        // write texture to disc
-                        // these filenames match the UVTILE0 convention (independent of the convention used for the input)
-                        // 0-based uv-tileset, expands to "_u"u"_v"v
-                        std::stringstream file_name;
-                        file_name << dir_prefix << material_name << "-" << param_name;
-                        if(multiple_frames)
-                            file_name << "_frame" << frame_number;
-                        if (multiple_uvtiles)
-                            file_name << "_u" << it2->first.min_uv.first << "_v" << it2->first.min_uv.second;
-                        file_name << ".png";
-
-                        canvas_exporter.add_canvas(file_name.str(), it2->second.get());
-                        std::cout << file_name.str() << std::endl;
-                    }
-                    else
-                    {
-                        std::cout << "<Not saved>" << std::endl;
-                    }
-                }
-            }
-        }
-        else if (param.texture)
-        {
-            std::cout << "texture:" << std::endl << std::endl;
-            if (save_baked_textures)
-            {
-                // write texture to disc
-                std::stringstream file_name;
-                file_name << dir_prefix << material_name << "-" << param_name << ".png";
-                canvas_exporter.add_canvas(file_name.str(), param.texture.get());
-                std::cout << file_name.str() << std::endl;
-            }
-            else
-            {
-                std::cout << "<Not saved>" << std::endl;
-            }
-        }
-        else if(param.value)
-        {
-            std::cout << "constant ";
-            if(param.value_type == "Rgb_fp")
-            {
-                mi::base::Handle<mi::IColor> color(
-                    param.value->get_interface<mi::IColor>());
-                mi::Color c;
-                color->get_value(c);
-                std::cout << "color ("
-                    << c.r << ", " << c.g << ", " << c.b << ")."<< std::endl << std::endl;
-            }
-            else if(param.value_type == "Float32")
-            {
-                mi::base::Handle<mi::IFloat32> value(
-                    param.value->get_interface<mi::IFloat32>());
-                mi::Float32 v;
-                value->get_value(v);
-                std::cout << "float "  << v << "." << std::endl;
-            }
-            else if(param.value_type == "Float32<3>")
-            {
-                mi::base::Handle<mi::IFloat32_3> value(
-                    param.value->get_interface<mi::IFloat32_3>());
-                mi::Float32_3 v;
-                value->get_value(v);
-                std::cout << "vector ("
-                    << v.x << ", " << v.y << ", " << v.z << ")."<< std::endl << std::endl;
-            }
-        }
-        std::cout
-            << "--------------------------------------------------------------------------------"
-            << std::endl;
+            std::cout << "<Not saved>" << std::endl;
     }
-
-    // Export canvases
-    canvas_exporter.do_export(mdl_impexp_api);
+    else if (value)
+    {
+        std::cout << "constant ";
+        std::string type_name(value->get_type_name());
+        if (type_name == "Color")
+        {
+            mi::base::Handle<mi::IColor> typed_value(value->get_interface<mi::IColor>());
+            mi::Color color;
+            typed_value->get_value(color);
+            std::cout << "color (" << color.r << ", " << color.g << ", "
+                << color.b << ")." << std::endl << std::endl;
+        }
+        else if (type_name == "Float32")
+        {
+            mi::base::Handle<mi::IFloat32> typed_value(value->get_interface<mi::IFloat32>());
+            mi::Float32 number;
+            typed_value->get_value(number);
+            std::cout << "float " << number << "." << std::endl;
+        }
+        else if (type_name == "Float32<3>")
+        {
+            mi::base::Handle<mi::IFloat32_3> typed_value(
+                value->get_interface<mi::IFloat32_3>());
+            mi::Float32_3 vector;
+            typed_value->get_value(vector);
+            std::cout << "vector (" << vector.x << ", " << vector.y << ", "
+                << vector.z << ")." << std::endl << std::endl;
+        }
+    }
+    std::cout << "--------------------------------------------------------------------------------"
+        << std::endl;
 }
 
 // Prints program usage
-static void usage(const char *name)
+static void usage(const char *name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << name << " [options] [<material_name1> ...]\n"
-        << "-h                      print this text\n"
-        << "--target                distilling target:diffuse|ue4|transmissive_pbr|\n"
+        << "-h|--help               print this text and exit\n"
+        << "--target <name>         distilling target:diffuse|ue4|transmissive_pbr|\n"
         << "                        specular_glossy (default: ue4)\n"
-        << "--baker_resource        baking device: gpu|cpu|gpu_with_cpu_fallback (default: cpu)\n"
-        << "--samples               baking samples (default: 4)\n"
-        << "--resolution            baking resolution (default: 1024)\n"
-        << "--uv_range              baking UV range: min_u max_u min_v max_v (default: 0.0f 1.0f 0.0f 1.0f)\n"
+        << "--baker_resource <device> baking device: gpu|cpu|gpu_with_cpu_fallback (default: cpu)\n"
+        << "--samples <num>         baking samples per pixel (default: 4)\n"
+        << "--resolution <num>      square baking resolution in pixels (default: 1024)\n"
+        << "--uv_range <min_u> <max_u> <min_v> <max_v> baking UV range (default: 0 1 0 1)\n"
         << "--material_file <file>  file containing fully qualified names of materials to distill\n"
         << "--output_dir <dir>      directory where baked textures are written (default: .)\n"
         << "--do_not_save_textures  if set, avoid saving baked textures to file\n"
         << "--no_constant_detection if set, do not perform constant detection optimization when baking textures\n"
         << "--module <module_name>  distill all materials from the module, can occur multiple times\n"
         << "--no_parallel           do not save texture files in parallel threads\n"
-        << "--mdl_path <path>       mdl search path, can occur multiple times.\n"
+        << "-p|--mdl_path <path>    mdl search path, can occur multiple times.\n"
         << "--plugin <filename>     add additional distiller plugin, can be used more than once.\n";
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 void load_materials_from_file(const std::string & material_file, std::vector<std::string> & material_names)
@@ -1129,7 +1056,9 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const char *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "--mdl_path") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) {
                 if (i < argc - 1)
                     configure_options.additional_mdl_paths.push_back(argv[++i]);
                 else
@@ -1163,11 +1092,7 @@ int MAIN_UTF8(int argc, char* argv[])
             else if (strcmp(opt, "--samples") == 0) {
                 if (i < argc - 1)
                 {
-                    int val(atoi(argv[++i]));
-                    if (val > 0)
-                        baking_samples = val;
-                    else
-                        std::cout << "Invalid number of samples ignored\n";
+                    baking_samples = parse_number<int>(argv[++i], "--samples", 1);
                 }
                 else
                     usage(argv[0]);
@@ -1175,11 +1100,7 @@ int MAIN_UTF8(int argc, char* argv[])
             else if (strcmp(opt, "--resolution") == 0) {
                 if (i < argc - 1)
                 {
-                    int val(atoi(argv[++i]));
-                    if (val > 0)
-                        baking_resolution = val;
-                    else
-                        std::cout << "Invalid resolution ignored\n";
+                    baking_resolution = parse_number<int>(argv[++i], "--resolution", 1);
                 }
                 else
                     usage(argv[0]);
@@ -1191,14 +1112,7 @@ int MAIN_UTF8(int argc, char* argv[])
                 {
                     if (i < argc - 1)
                     {
-                        mi::Float32 val;
-                        int ok = sscanf(argv[++i], "%f", &val);
-                        if (ok != 1)
-                        {
-                            std::cout << "Invalid UV range\n";
-                            usage(argv[0]);
-                        }
-                        uv_range[idx] = val;
+                        uv_range[idx] = parse_number<float>(argv[++i], "--uv_range");
                     }
                     else
                     {
@@ -1352,19 +1266,7 @@ int MAIN_UTF8(int argc, char* argv[])
                 distilled_material.get(),
                 out_material);
 
-            // Search for UV textures, number of frames, ...
-            // number of frames is relevant to animated textures.
-            mi::Size canvas_count = build_canvases(
-                transaction.get(),
-                distilled_material.get(),
-                out_material);
-
-            if (canvas_count > 0 && uv_range_set)
-            {
-                std::cerr << "WARNING: UV range will be ignored for UV tile textured parameters\n";
-            }
-
-            // Bake material inputs
+            Canvas_exporter canvas_exporter(parallel);
             bake_target_material_inputs(
                 baker_resource,
                 baking_samples,
@@ -1373,37 +1275,29 @@ int MAIN_UTF8(int argc, char* argv[])
                 max_u,
                 min_v,
                 max_v,
+                uv_range_set,
                 constant_detection,
                 transaction.get(),
                 distilled_material.get(),
                 distilling_api.get(),
                 image_api.get(),
-                out_material);
-
-            if (target_model == "specular_glossy")
-            {
-                // the specular glossy models f0 parameter cannot
-                // be directly taken from the distilling result but
-                // needs to be calculated
-
-                // Create f0 canvas
-                out_material["f0"].texture =
-                    image_api->create_canvas("Rgb_fp", baking_resolution, baking_resolution);
-
-                // fill it
-                calculate_f0(transaction.get(), out_material);
-            }
-            // Process resulting material, in this case we simply
-            // print some information about the baked parameters
-            // and save the textures to disk, if any
-            process_target_material(
                 target_model,
                 material_simple_name,
-                out_material,
                 save_baked_textures,
-                parallel,
-                mdl_impexp_api.get(),
-                output_dir);
+                canvas_exporter,
+                output_dir,
+                out_material);
+            {
+                Timing timing("Saving");
+                // Colors are encoded into the default color space of the file format;
+                // canvases tagged as data are written unchanged.
+                mi::base::Handle<mi::neuraylib::IFactory> factory(
+                    neuray->get_api_component<mi::neuraylib::IFactory>());
+                mi::base::Handle<mi::IMap> export_options(
+                    mi::examples::color_space::create_default_color_space_export_options(
+                        factory.get()));
+                canvas_exporter.do_export(mdl_impexp_api.get(), export_options.get());
+            }
         }
         transaction->commit();
     }

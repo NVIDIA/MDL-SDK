@@ -94,7 +94,8 @@ namespace {
   public:
     static char ID;
 
-    CorrelatedValuePropagation(): FunctionPass(ID) {
+    explicit CorrelatedValuePropagation(bool AllowNarrowDivRem = true)
+      : FunctionPass(ID), AllowNarrowDivRem(AllowNarrowDivRem) {
      initializeCorrelatedValuePropagationPass(*PassRegistry::getPassRegistry());
     }
 
@@ -107,6 +108,10 @@ namespace {
       AU.addPreserved<DominatorTreeWrapperPass>();
       AU.addPreserved<LazyValueInfoWrapperPass>();
     }
+
+  private:
+    // If false, sdiv/srem/udiv/urem are never narrowed to a smaller bit width
+    bool AllowNarrowDivRem;
   };
 
 } // end anonymous namespace
@@ -121,8 +126,8 @@ INITIALIZE_PASS_END(CorrelatedValuePropagation, "correlated-propagation",
                 "Value Propagation", false, false)
 
 // Public interface to the Value Propagation pass
-Pass *llvm::createCorrelatedValuePropagationPass() {
-  return new CorrelatedValuePropagation();
+Pass *llvm::createCorrelatedValuePropagationPass(bool AllowNarrowDivRem) {
+  return new CorrelatedValuePropagation(AllowNarrowDivRem);
 }
 
 static bool processSelect(SelectInst *S, LazyValueInfo *LVI) {
@@ -678,7 +683,8 @@ static bool processUDivOrURem(BinaryOperator *Instr, LazyValueInfo *LVI) {
   return true;
 }
 
-static bool processSRem(BinaryOperator *SDI, LazyValueInfo *LVI) {
+static bool processSRem(BinaryOperator *SDI, LazyValueInfo *LVI,
+                        bool AllowNarrowDivRem) {
   assert(SDI->getOpcode() == Instruction::SRem);
   if (SDI->getType()->isVectorTy())
     return false;
@@ -724,7 +730,9 @@ static bool processSRem(BinaryOperator *SDI, LazyValueInfo *LVI) {
   SDI->eraseFromParent();
 
   // Try to simplify our new urem.
-  processUDivOrURem(URem, LVI);
+  if (AllowNarrowDivRem) {
+    processUDivOrURem(URem, LVI);
+  }
 
   return true;
 }
@@ -734,7 +742,8 @@ static bool processSRem(BinaryOperator *SDI, LazyValueInfo *LVI) {
 /// If this is the case, replace the SDiv with a UDiv. Even for local
 /// conditions, this can sometimes prove conditions instcombine can't by
 /// exploiting range information.
-static bool processSDiv(BinaryOperator *SDI, LazyValueInfo *LVI) {
+static bool processSDiv(BinaryOperator *SDI, LazyValueInfo *LVI,
+                        bool AllowNarrowDivRem) {
   assert(SDI->getOpcode() == Instruction::SDiv);
   if (SDI->getType()->isVectorTy())
     return false;
@@ -781,25 +790,31 @@ static bool processSDiv(BinaryOperator *SDI, LazyValueInfo *LVI) {
   SDI->eraseFromParent();
 
   // Try to simplify our new udiv.
-  processUDivOrURem(UDiv, LVI);
+  if (AllowNarrowDivRem) {
+    processUDivOrURem(UDiv, LVI);
+  }
 
   return true;
 }
 
-static bool processSDivOrSRem(BinaryOperator *Instr, LazyValueInfo *LVI) {
+static bool processSDivOrSRem(BinaryOperator *Instr, LazyValueInfo *LVI,
+                              bool AllowNarrowDivRem) {
   assert(Instr->getOpcode() == Instruction::SDiv ||
          Instr->getOpcode() == Instruction::SRem);
   if (Instr->getType()->isVectorTy())
     return false;
 
   if (Instr->getOpcode() == Instruction::SDiv)
-    if (processSDiv(Instr, LVI))
+    if (processSDiv(Instr, LVI, AllowNarrowDivRem))
       return true;
 
   if (Instr->getOpcode() == Instruction::SRem)
-    if (processSRem(Instr, LVI))
+    if (processSRem(Instr, LVI, AllowNarrowDivRem))
       return true;
 
+  if (!AllowNarrowDivRem) {
+    return false;
+  }
   return narrowSDivOrSRem(Instr, LVI);
 }
 
@@ -930,7 +945,7 @@ static Constant *getConstantAt(Value *V, Instruction *At, LazyValueInfo *LVI) {
 }
 
 static bool runImpl(Function &F, LazyValueInfo *LVI, DominatorTree *DT,
-                    const SimplifyQuery &SQ) {
+                    const SimplifyQuery &SQ, bool AllowNarrowDivRem) {
   bool FnChanged = false;
   // Visiting in a pre-order depth-first traversal causes us to simplify early
   // blocks before querying later blocks (which require us to analyze early
@@ -962,11 +977,14 @@ static bool runImpl(Function &F, LazyValueInfo *LVI, DominatorTree *DT,
         break;
       case Instruction::SRem:
       case Instruction::SDiv:
-        BBChanged |= processSDivOrSRem(cast<BinaryOperator>(II), LVI);
+        BBChanged |=
+            processSDivOrSRem(cast<BinaryOperator>(II), LVI, AllowNarrowDivRem);
         break;
       case Instruction::UDiv:
       case Instruction::URem:
-        BBChanged |= processUDivOrURem(cast<BinaryOperator>(II), LVI);
+        if (AllowNarrowDivRem) {
+          BBChanged |= processUDivOrURem(cast<BinaryOperator>(II), LVI);
+        }
         break;
       case Instruction::AShr:
         BBChanged |= processAShr(cast<BinaryOperator>(II), LVI);
@@ -1020,7 +1038,7 @@ bool CorrelatedValuePropagation::runOnFunction(Function &F) {
   LazyValueInfo *LVI = &getAnalysis<LazyValueInfoWrapperPass>().getLVI();
   DominatorTree *DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
 
-  return runImpl(F, LVI, DT, getBestSimplifyQuery(*this, F));
+  return runImpl(F, LVI, DT, getBestSimplifyQuery(*this, F), AllowNarrowDivRem);
 }
 
 PreservedAnalyses
@@ -1028,7 +1046,9 @@ CorrelatedValuePropagationPass::run(Function &F, FunctionAnalysisManager &AM) {
   LazyValueInfo *LVI = &AM.getResult<LazyValueAnalysis>(F);
   DominatorTree *DT = &AM.getResult<DominatorTreeAnalysis>(F);
 
-  bool Changed = runImpl(F, LVI, DT, getBestSimplifyQuery(AM, F));
+  // The new pass manager is not used by neuray, always keep the upstream behavior.
+  bool Changed = runImpl(F, LVI, DT, getBestSimplifyQuery(AM, F),
+                         /*AllowNarrowDivRem=*/true);
 
   PreservedAnalyses PA;
   if (!Changed) {

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2014-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -36,6 +12,7 @@
 
 #include <mi/neuraylib/iarray.h>
 #include <mi/neuraylib/iattribute_container.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/inumber.h>
 #include <mi/neuraylib/istring.h>
 #include <mi/neuraylib/istructure.h>
@@ -43,10 +20,12 @@
 #include <base/lib/log/i_log_logger.h>
 #include <base/system/main/access_module.h>
 #include <io/scene/mdl_elements/i_mdl_elements_utilities.h>
+#include <io/scene/mdl_elements/mdl_elements_utilities.h>
 #include <io/scene/mdl_elements/i_mdl_elements_module.h>
 #include <io/scene/mdl_elements/i_mdl_elements_module_builder.h>
 #include <io/scene/mdl_elements/i_mdl_elements_function_call.h>
 #include <io/scene/mdl_elements/i_mdl_elements_function_definition.h>
+#include <io/scene/texture/i_texture_color_space.h>
 #include <mdl/compiler/compilercore/compilercore_modules.h>
 #include <mdl/compiler/compilercore/compilercore_tools.h>
 #include <mdl/integration/mdlnr/i_mdlnr.h>
@@ -115,7 +94,7 @@ mi::neuraylib::IMdl_execution_context* Mdl_factory_impl::clone(
     return new Mdl_execution_context_impl( new MDL::Execution_context( *mdl_context));
 }
 
-mi::neuraylib::IValue_texture* Mdl_factory_impl::create_texture(
+mi::neuraylib::IValue_texture* Mdl_factory_impl::deprecated_create_texture(
     mi::neuraylib::ITransaction* transaction,
     const char* file_path,
     mi::neuraylib::IType_texture::Shape shape,
@@ -127,8 +106,56 @@ mi::neuraylib::IValue_texture* Mdl_factory_impl::create_texture(
     MDL::Execution_context default_context;
     MDL::Execution_context* mdl_context = unwrap_and_clear_context( context, default_context);
 
-    if( !transaction) {
+    return create_texture_shared(
+        transaction,
+        file_path,
+        shape,
+        TEXTURE::Color_space::create_from_gamma( gamma),
+        selector,
+        shared,
+        mdl_context);
+}
+
+mi::neuraylib::IValue_texture* Mdl_factory_impl::create_texture(
+    mi::neuraylib::ITransaction* transaction,
+    const char* file_path,
+    mi::neuraylib::IType_texture::Shape shape,
+    const mi::neuraylib::IColor_space* color_space,
+    const char* selector,
+    bool shared,
+    mi::neuraylib::IMdl_execution_context* context)
+{
+    MDL::Execution_context default_context;
+    MDL::Execution_context* mdl_context = unwrap_and_clear_context( context, default_context);
+
+    if( !color_space) {
         add_error_message( mdl_context, "Invalid parameters (nullptr).", -1);
+        return nullptr;
+    }
+
+    return create_texture_shared(
+        transaction,
+        file_path,
+        shape,
+        TEXTURE::Color_space::create_from_interface( color_space).value(),
+        selector,
+        shared,
+        mdl_context);
+}
+
+mi::neuraylib::IValue_texture* Mdl_factory_impl::create_texture_shared(
+    mi::neuraylib::ITransaction* transaction,
+    const char* file_path,
+    mi::neuraylib::IType_texture::Shape shape,
+    const TEXTURE::Color_space& color_space,
+    const char* selector,
+    bool shared,
+    MDL::Execution_context* context)
+{
+    ASSERT( M_NEURAY_API, context);
+
+    if( !transaction) {
+        add_error_message( context, "Invalid parameters (nullptr).", -1);
         return nullptr;
     }
 
@@ -137,7 +164,7 @@ mi::neuraylib::IValue_texture* Mdl_factory_impl::create_texture(
 
     MDL::IType_texture::Shape int_shape = ext_shape_to_int_shape( shape);
     mi::base::Handle<MDL::IValue_texture> result( MDL::create_texture(
-        db_transaction, file_path, int_shape, gamma, selector, shared, mdl_context));
+        db_transaction, file_path, int_shape, color_space, selector, shared, context));
     if( !result)
         return nullptr;
 

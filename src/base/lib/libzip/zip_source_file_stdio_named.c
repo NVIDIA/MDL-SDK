@@ -1,9 +1,9 @@
 /*
   zip_source_file_stdio_named.c -- source for stdio file opened by name
-  Copyright (C) 1999-2020 Dieter Baron and Thomas Klausner
+  Copyright (C) 1999-2024 Dieter Baron and Thomas Klausner
 
   This file is part of libzip, a library to manipulate ZIP archives.
-  The authors can be contacted at <libzip@nih.at>
+  The authors can be contacted at <info@libzip.org>
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -36,7 +36,9 @@
 #include "zip_source_file.h"
 #include "zip_source_file_stdio.h"
 
+#include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
@@ -53,6 +55,9 @@
 #define CAN_CLONE
 #endif
 
+static bool copy_permissions(zip_source_file_context_t *ctx);
+static int create_temp_file(zip_source_file_context_t *ctx, bool create_file);
+
 static zip_int64_t _zip_stdio_op_commit_write(zip_source_file_context_t *ctx);
 static zip_int64_t _zip_stdio_op_create_temp_output(zip_source_file_context_t *ctx);
 #ifdef CAN_CLONE
@@ -63,6 +68,7 @@ static zip_int64_t _zip_stdio_op_remove(zip_source_file_context_t *ctx);
 static void _zip_stdio_op_rollback_write(zip_source_file_context_t *ctx);
 static char *_zip_stdio_op_strdup(zip_source_file_context_t *ctx, const char *string);
 static zip_int64_t _zip_stdio_op_write(zip_source_file_context_t *ctx, const void *data, zip_uint64_t len);
+static FILE *_zip_fopen_close_on_exec(const char *name, bool writeable);
 
 /* clang-format off */
 static zip_source_file_operations_t ops_stdio_named = {
@@ -86,18 +92,17 @@ static zip_source_file_operations_t ops_stdio_named = {
 };
 /* clang-format on */
 
-ZIP_EXTERN zip_source_t *
-zip_source_file(zip_t *za, const char *fname, zip_uint64_t start, zip_int64_t len) {
-    if (za == NULL)
+ZIP_EXTERN zip_source_t *zip_source_file(zip_t *za, const char *fname, zip_uint64_t start, zip_int64_t len) {
+    if (za == NULL) {
         return NULL;
+    }
 
     return zip_source_file_create(fname, start, len, &za->error);
 }
 
 
-ZIP_EXTERN zip_source_t *
-zip_source_file_create(const char *fname, zip_uint64_t start, zip_int64_t length, zip_error_t *error) {
-    if (fname == NULL || length < -1) {
+ZIP_EXTERN zip_source_t *zip_source_file_create(const char *fname, zip_uint64_t start, zip_int64_t length, zip_error_t *error) {
+    if (fname == NULL || length < ZIP_LENGTH_UNCHECKED) {
         zip_error_set(error, ZIP_ER_INVAL, 0);
         return NULL;
     }
@@ -106,14 +111,33 @@ zip_source_file_create(const char *fname, zip_uint64_t start, zip_int64_t length
 }
 
 
-static zip_int64_t
-_zip_stdio_op_commit_write(zip_source_file_context_t *ctx) {
-    if (fclose(ctx->fout) < 0) {
+static zip_int64_t _zip_stdio_op_commit_write(zip_source_file_context_t *ctx) {
+    bool ok = true;
+
+    /* On some systems, a write clears setuid/setgid bits, so make sure fclose doesn't write after copying permissions. */
+    if (fflush((FILE *)ctx->fout) < 0) {
         zip_error_set(&ctx->error, ZIP_ER_WRITE, errno);
+        (void)fclose((FILE *)ctx->fout);
+        (void)remove(ctx->tmpname);
+        return -1;
+    }
+
+    if (!ctx->temp_output_created) {
+        ok = copy_permissions(ctx);
+    }
+
+    if (fclose((FILE *)ctx->fout) < 0) {
+        zip_error_set(&ctx->error, ZIP_ER_CLOSE, errno);
+        (void)remove(ctx->tmpname);
+        return -1;
+    }
+    if (!ok) {
+        (void)remove(ctx->tmpname);
         return -1;
     }
     if (rename(ctx->tmpname, ctx->fname) < 0) {
         zip_error_set(&ctx->error, ZIP_ER_RENAME, errno);
+        (void)remove(ctx->tmpname);
         return -1;
     }
 
@@ -121,52 +145,27 @@ _zip_stdio_op_commit_write(zip_source_file_context_t *ctx) {
 }
 
 
-static zip_int64_t
-_zip_stdio_op_create_temp_output(zip_source_file_context_t *ctx) {
-    char *temp;
-    int tfd;
-    int mode;
-    FILE *tfp;
-    struct stat st;
+static zip_int64_t _zip_stdio_op_create_temp_output(zip_source_file_context_t *ctx) {
+    int fd = create_temp_file(ctx, true);
 
-    if ((temp = (char *)malloc(strlen(ctx->fname) + 8)) == NULL) {
-        zip_error_set(&ctx->error, ZIP_ER_MEMORY, 0);
+    if (fd < 0) {
         return -1;
     }
 
-    if (stat(ctx->fname, &st) == 0) {
-        mode = st.st_mode;
-    }
-    else {
-        mode = -1;
-    }
-
-    sprintf(temp, "%s.XXXXXX", ctx->fname);
-
-    if ((tfd = _zip_mkstempm(temp, mode)) == -1) {
+    if ((ctx->fout = fdopen(fd, "r+b")) == NULL) {
         zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-        free(temp);
+        close(fd);
+        (void)remove(ctx->tmpname);
+        free(ctx->tmpname);
+        ctx->tmpname = NULL;
         return -1;
     }
-
-    if ((tfp = fdopen(tfd, "r+b")) == NULL) {
-        zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-        close(tfd);
-        (void)remove(temp);
-        free(temp);
-        return -1;
-    }
-
-    ctx->fout = tfp;
-    ctx->tmpname = temp;
 
     return 0;
 }
 
 #ifdef CAN_CLONE
-static zip_int64_t
-_zip_stdio_op_create_temp_output_cloning(zip_source_file_context_t *ctx, zip_uint64_t offset) {
-    char *temp;
+static zip_int64_t _zip_stdio_op_create_temp_output_cloning(zip_source_file_context_t *ctx, zip_uint64_t offset) {
     FILE *tfp;
 
     if (offset > ZIP_OFF_MAX) {
@@ -174,48 +173,37 @@ _zip_stdio_op_create_temp_output_cloning(zip_source_file_context_t *ctx, zip_uin
         return -1;
     }
 
-    if ((temp = (char *)malloc(strlen(ctx->fname) + 8)) == NULL) {
-        zip_error_set(&ctx->error, ZIP_ER_MEMORY, 0);
-        return -1;
-    }
-    sprintf(temp, "%s.XXXXXX", ctx->fname);
-
 #ifdef HAVE_CLONEFILE
-#ifndef __clang_analyzer__
-    /* we can't use mkstemp, since clonefile insists on creating the file */
-    if (mktemp(temp) == NULL) {
-        zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-        free(temp);
+    /* clonefile insists on creating the file, so just create a name */
+    if (create_temp_file(ctx, false) < 0) {
         return -1;
     }
-#endif
 
-    if (clonefile(ctx->fname, temp, 0) < 0) {
+    if (clonefile(ctx->fname, ctx->tmpname, 0) < 0) {
         zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-        free(temp);
+        free(ctx->tmpname);
+        ctx->tmpname = NULL;
         return -1;
     }
-    if ((tfp = _zip_fopen_close_on_exec(temp, true)) == NULL) {
+    if ((tfp = _zip_fopen_close_on_exec(ctx->tmpname, true)) == NULL) {
         zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-        (void)remove(temp);
-        free(temp);
+        (void)remove(ctx->tmpname);
+        free(ctx->tmpname);
+        ctx->tmpname = NULL;
         return -1;
     }
 #else
     {
         int fd;
         struct file_clone_range range;
-        struct stat st;
+        zip_os_stat_t st;
 
-        if (fstat(fileno(ctx->f), &st) < 0) {
+        if (zip_os_fstat(fileno(ctx->f), &st) < 0) {
             zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-            free(temp);
             return -1;
         }
 
-        if ((fd = mkstemp(temp)) < 0) {
-            zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
-            free(temp);
+        if ((fd = create_temp_file(ctx, true)) < 0) {
             return -1;
         }
 
@@ -229,43 +217,47 @@ _zip_stdio_op_create_temp_output_cloning(zip_source_file_context_t *ctx, zip_uin
         if (ioctl(fd, FICLONERANGE, &range) < 0) {
             zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
             (void)close(fd);
-            (void)remove(temp);
-            free(temp);
+            (void)remove(ctx->tmpname);
+            free(ctx->tmpname);
+            ctx->tmpname = NULL;
             return -1;
         }
 
         if ((tfp = fdopen(fd, "r+b")) == NULL) {
             zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
             (void)close(fd);
-            (void)remove(temp);
-            free(temp);
+            (void)remove(ctx->tmpname);
+            free(ctx->tmpname);
+            ctx->tmpname = NULL;
             return -1;
         }
     }
 #endif
 
     if (ftruncate(fileno(tfp), (off_t)offset) < 0) {
+        zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
         (void)fclose(tfp);
-        (void)remove(temp);
-        free(temp);
+        (void)remove(ctx->tmpname);
+        free(ctx->tmpname);
+        ctx->tmpname = NULL;
         return -1;
     }
-    if (fseeko(tfp, (off_t)offset, SEEK_SET) < 0) {
-        (void)fclose(tfp);
-        (void)remove(temp);
-        free(temp);
+    if (zip_os_fseek(tfp, (zip_off_t)offset, SEEK_SET) < 0) {
         zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
+        (void)fclose(tfp);
+        (void)remove(ctx->tmpname);
+        free(ctx->tmpname);
+        ctx->tmpname = NULL;
+        return -1;
     }
 
     ctx->fout = tfp;
-    ctx->tmpname = temp;
 
     return 0;
 }
 #endif
 
-static bool
-_zip_stdio_op_open(zip_source_file_context_t *ctx) {
+static bool _zip_stdio_op_open(zip_source_file_context_t *ctx) {
     if ((ctx->f = _zip_fopen_close_on_exec(ctx->fname, false)) == NULL) {
         zip_error_set(&ctx->error, ZIP_ER_OPEN, errno);
         return false;
@@ -274,8 +266,7 @@ _zip_stdio_op_open(zip_source_file_context_t *ctx) {
 }
 
 
-static zip_int64_t
-_zip_stdio_op_remove(zip_source_file_context_t *ctx) {
+static zip_int64_t _zip_stdio_op_remove(zip_source_file_context_t *ctx) {
     if (remove(ctx->fname) < 0) {
         zip_error_set(&ctx->error, ZIP_ER_REMOVE, errno);
         return -1;
@@ -284,22 +275,19 @@ _zip_stdio_op_remove(zip_source_file_context_t *ctx) {
 }
 
 
-static void
-_zip_stdio_op_rollback_write(zip_source_file_context_t *ctx) {
+static void _zip_stdio_op_rollback_write(zip_source_file_context_t *ctx) {
     if (ctx->fout) {
-        fclose(ctx->fout);
+        fclose((FILE *)ctx->fout);
     }
     (void)remove(ctx->tmpname);
 }
 
-static char *
-_zip_stdio_op_strdup(zip_source_file_context_t *ctx, const char *string) {
+static char *_zip_stdio_op_strdup(zip_source_file_context_t *ctx, const char *string) {
     return strdup(string);
 }
 
 
-static zip_int64_t
-_zip_stdio_op_write(zip_source_file_context_t *ctx, const void *data, zip_uint64_t len) {
+static zip_int64_t _zip_stdio_op_write(zip_source_file_context_t *ctx, const void *data, zip_uint64_t len) {
     size_t ret;
 
     clearerr((FILE *)ctx->fout);
@@ -310,4 +298,137 @@ _zip_stdio_op_write(zip_source_file_context_t *ctx, const void *data, zip_uint64
     }
 
     return (zip_int64_t)ret;
+}
+
+
+static int create_temp_file(zip_source_file_context_t *ctx, bool create_file) {
+    char *temp;
+    mode_t mode;
+    zip_os_stat_t st;
+    int fd = 0;
+    char *start, *end;
+
+    if (zip_os_stat(ctx->fname, &st) == 0) {
+        /* If the file already exists, we copy permissions on commit, so err on the side of caution. */
+        ctx->temp_output_created = false;
+        mode = 0600;
+    }
+    else {
+        /* If we create a new file, we want 0666 with umask applied. Since we can't read the current umask, we can't apply that mode on commit, so we set it here instead. */
+        ctx->temp_output_created = true;
+        mode = 0666;
+    }
+
+    size_t temp_size = strlen(ctx->fname) + 13;
+    if ((temp = (char *)malloc(temp_size)) == NULL) {
+        zip_error_set(&ctx->error, ZIP_ER_MEMORY, 0);
+        return -1;
+    }
+    snprintf_s(temp, temp_size, "%s.XXXXXX.part", ctx->fname);
+    end = temp + strlen(temp) - 5;
+    start = end - 6;
+
+    for (;;) {
+        zip_uint32_t value = zip_random_uint32();
+        char *xs = start;
+
+        while (xs < end) {
+            char digit = value % 36;
+            if (digit < 10) {
+                *(xs++) = digit + '0';
+            }
+            else {
+                *(xs++) = digit - 10 + 'a';
+            }
+            value /= 36;
+        }
+
+        if (create_file) {
+            if ((fd = open(temp, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, mode)) >= 0) {
+                break;
+            }
+            if (errno != EEXIST) {
+                zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
+                free(temp);
+                return -1;
+            }
+        }
+        else {
+            if (zip_os_stat(temp, &st) < 0) {
+                if (errno == ENOENT) {
+                    break;
+                }
+                else {
+                    zip_error_set(&ctx->error, ZIP_ER_TMPOPEN, errno);
+                    free(temp);
+                    return -1;
+                }
+            }
+        }
+    }
+
+    ctx->tmpname = temp;
+
+    return fd; /* initialized to 0 if !create_file */
+}
+
+
+/*
+ * fopen replacement that sets the close-on-exec flag
+ * some implementations support an fopen 'e' flag for that,
+ * but e.g. macOS doesn't.
+ */
+static FILE *_zip_fopen_close_on_exec(const char *name, bool writeable) {
+    int fd;
+    int flags;
+    FILE *fp;
+
+    flags = O_CLOEXEC;
+    if (writeable) {
+        flags |= O_RDWR;
+    }
+    else {
+        flags |= O_RDONLY;
+    }
+
+    /* mode argument needed on Windows */
+    if ((fd = open(name, flags, 0666)) < 0) {
+        return NULL;
+    }
+    if ((fp = fdopen(fd, writeable ? "r+b" : "rb")) == NULL) {
+        close(fd);
+        return NULL;
+    }
+    return fp;
+}
+
+static bool copy_permissions(zip_source_file_context_t *ctx) {
+    zip_os_stat_t st;
+    bool ok = true;
+
+    /* Prefer fstat over stat when possible. */
+    if (ctx->f != NULL) {
+        if (zip_os_fstat(fileno((FILE *)ctx->f), &st) < 0) {
+            ok = false;
+        }
+    }
+    else {
+        if (zip_os_stat(ctx->fname, &st) < 0) {
+            ok = false;
+        }
+    }
+    if (!ok) {
+        zip_error_set(&ctx->error, ZIP_ER_CLOSE, errno);
+        return false;
+    }
+
+    /* Use file descriptor and not file name to avoid an exploitable race condition. */
+    if (fchmod(fileno((FILE *)ctx->fout), st.st_mode) < 0) {
+        zip_error_set(&ctx->error, ZIP_ER_CLOSE, errno);
+        return false;
+    }
+
+    /* TODO: copy ACLs */
+
+    return true;
 }

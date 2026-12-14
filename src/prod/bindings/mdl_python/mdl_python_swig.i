@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /* File : example.i */
@@ -74,31 +50,7 @@
 
 %{
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "mi/mdl_sdk.h"
@@ -1163,6 +1115,7 @@ DICE_INTERFACE(IBsdf_measurement)
 DICE_INTERFACE(IBuffer)
 DICE_INTERFACE(ICanvas)
 DICE_INTERFACE(ICanvas_base)
+DICE_INTERFACE(IColor_space)
 DICE_INTERFACE(ICompiled_material)
 DICE_INTERFACE(IDatabase);
 DICE_INTERFACE(IDeserialized_function_name)
@@ -1666,6 +1619,53 @@ EXTEND_FUNCTION_AS(mi::neuraylib::ITransaction, edit)
 
 // special handling for: mi::neuraylib::Image_api
 // ----------------------------------------------------------------------------
+// Raw arrays are exposed through a checked NumPy wrapper below.
+%ignore mi::neuraylib::IImage_api::convert_color_space(
+    mi::Float32*, mi::Size, mi::Size, mi::Size,
+    const mi::neuraylib::IColor_space*, const mi::neuraylib::IColor_space*, bool) const;
+%extend SmartPtr<mi::neuraylib::IImage_api> {
+    mi::Sint32 _convert_color_space_array(
+        uint64_t data, mi::Size count, mi::Size channels, mi::Size stride,
+        const mi::neuraylib::IColor_space* old_color_space,
+        const mi::neuraylib::IColor_space* new_color_space,
+        bool adapt_white_point = true) const
+    {
+        return $self->get()->convert_color_space(
+            reinterpret_cast<mi::Float32*>(data), count, channels, stride,
+            old_color_space, new_color_space, adapt_white_point);
+    }
+
+    %pythoncode %{
+        def convert_color_space_array(self, data: "numpy.ndarray", count: int, channels: int,
+                                     stride: int, old_color_space, new_color_space,
+                                     adapt_white_point: bool = True) -> int:
+            r"""
+            Converts float32 pixel data in place. The array must be writable, aligned, and
+            C-contiguous, with native byte order. Its shape is ignored. Count is the number
+            of pixels, channels is between 1 and 3, and stride is measured in float elements.
+            Extra components such as alpha and padding are preserved.
+            If adapt_white_point is False, Bradford white-point adaptation is skipped.
+            Returns the status code of IImage_api.convert_color_space().
+            Raises TypeError for invalid types and ValueError for invalid layouts or bounds.
+            """
+            if not _numpyAvailable:
+                raise ImportError("convert_color_space_array requires NumPy") # pragma: no cover
+            if not isinstance(data, numpy.ndarray) or data.dtype != numpy.dtype(numpy.float32):
+                raise TypeError("data must be a native float32 NumPy array")
+            if not (data.flags.c_contiguous and data.flags.writeable and data.flags.aligned):
+                raise ValueError("data must be writable, aligned, and C-contiguous")
+            if not all(isinstance(value, int) for value in (count, channels, stride)):
+                raise TypeError("count, channels, and stride must be integers") # pragma: no cover
+            if count < 0 or not 1 <= channels <= 3 or stride < channels:
+                raise ValueError("invalid pixel count, channel count, or stride")
+            if count * stride > data.size:
+                raise ValueError("data is too small for the requested pixels")
+            return self._convert_color_space_array(
+                data.ctypes.data, count, channels, stride, old_color_space, new_color_space,
+                adapt_white_point)
+    %}
+}
+
 %ignore mi::neuraylib::IImage_api::create_canvas_cuda;
 %ignore mi::neuraylib::IImage_api::read_raw_pixels;  // Not supported at this point, TODO involve numpy here
 %ignore mi::neuraylib::IImage_api::write_raw_pixels;  // Not supported at this point, TODO involve numpy here
@@ -1779,6 +1779,51 @@ EXTEND_FUNCTION_AS(mi::neuraylib::ITransaction, edit)
 // special handling for: mi::neuraylib::ICanvas_base
 // ----------------------------------------------------------------------------
 %ignore mi::neuraylib::get_resolution;
+
+%define EXTEND_CANVAS_GAMMA_COMPATIBILITY(IINTERFACE_TYPE)
+%extend SmartPtr<mi::neuraylib::IINTERFACE_TYPE> {
+
+    /// Returns the gamma-only projection of the color space.
+    ///
+    /// \note This method projects the color space returned by #get_color_space() as described by
+    ///       #mi::neuraylib::IImage_api::project_to_gamma().
+    ///
+    /// The alpha channel (if present) is always linear.
+    ///
+    /// \see #get_color_space(), #set_gamma()
+    mi::Float32 get_gamma() const
+    {
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            g_neuray->get_api_component<mi::neuraylib::IImage_api>());
+        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+            $self->get()->get_color_space());
+        return image_api->project_to_gamma(color_space.get());
+    }
+
+    /// Sets the color space using a gamma-only representation.
+    ///
+    /// The alpha channel (if present) is always linear.
+    ///
+    /// \note This method constructs a color space as described by
+    ///       #mi::neuraylib::IImage_api::create_color_space(mi::Float32)const and passes it to
+    ///       #set_color_space().
+    ///
+    /// This method just sets the gamma value. It does \em not change the pixel data itself.
+    ///
+    /// \see #set_color_space(), #get_gamma()
+    void set_gamma(mi::Float32 gamma)
+    {
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            g_neuray->get_api_component<mi::neuraylib::IImage_api>());
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            image_api->create_color_space(gamma));
+        $self->get()->set_color_space(color_space.get());
+    }
+}
+%enddef
+
+EXTEND_CANVAS_GAMMA_COMPATIBILITY(ICanvas)
+EXTEND_CANVAS_GAMMA_COMPATIBILITY(ICanvas_base)
 
 // special handling for: mi::neuraylib::ITile
 // ----------------------------------------------------------------------------
@@ -2172,6 +2217,7 @@ EXTEND_FUNCTION_AS(mi::neuraylib::ITransaction, edit)
 %include "mi/neuraylib/ifunction_definition.h"
 %include "mi/neuraylib/iimage.h"
 %include "mi/neuraylib/imaterial_instance.h"
+%include "mi/neuraylib/icolor_space.h"
 %include "mi/neuraylib/iimage_api.h"
 %include "mi/neuraylib/imdl_configuration.h"
 %include "mi/neuraylib/imdl_distiller_api.h"
@@ -2210,6 +2256,7 @@ NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::IBsdf_measurement)
 NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::IBuffer)
 NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::ICanvas)
 NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::ICanvas_base)
+NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::IColor_space)
 NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::ICompiled_material)
 NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::IDatabase)
 NEURAY_DEFINE_HANDLE_TYPEMAP(mi::neuraylib::IDeserialized_function_name)
@@ -2320,6 +2367,7 @@ NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, IBsdf_measurement)
 NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, IBuffer)
 NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, ICanvas)
 NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, ICanvas_base)
+NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, IColor_space)
 NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, ICompiled_material)
 NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, IDatabase)
 NEURAY_CREATE_HANDLE_TEMPLATE(mi::neuraylib, IDeserialized_function_name)

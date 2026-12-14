@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/dxr/example_dxr_options.h
@@ -31,7 +7,9 @@
 #ifndef MDL_D3D12_EXAMPLE_DXR_OPTIONS_H
 #define MDL_D3D12_EXAMPLE_DXR_OPTIONS_H
 
+#include <mi/base/miwindows.h>
 #include <shellapi.h>
+
 #include "mdl_d3d12/common.h"
 #include "mdl_d3d12/base_application.h"
 
@@ -44,6 +22,7 @@
 
 namespace mi { namespace examples { namespace dxr
 {
+    using mi::examples::io::parse_number;
     class Example_dxr_options : public mi::examples::mdl_d3d12::Base_options
     {
     public:
@@ -119,7 +98,7 @@ namespace mi { namespace examples { namespace dxr
         << "                          generated with names defined by the loader.\n"
         << "                          If empty, no files are written (default: <empty>).\n"
 
-        << "--res <res_x> <res_y>     Resolution (default: " << defaults.window_width
+        << "--res <res_x> <res_y>     Resolution (minimum: 64x48, default: " << defaults.window_width
                                       << "x" << defaults.window_height << ")\n"
 
         << "--gpu <num>               Select a specific (non-default GPU) in case there are.\n"
@@ -144,7 +123,7 @@ namespace mi { namespace examples { namespace dxr
         << "--hdr_scale <factor>      Environment intensity scale factor\n"
         << "                          (default: " << defaults.hdr_scale << ")\n"
 
-        << "--hdr_rotate <angle>      Environment rotation in degree\n"
+        << "--hdr_rotate <angle>      Environment rotation in degrees [0, 360]\n"
         << "                          (default: " << defaults.hdr_rotate << ")\n"
 
         << "--background <r> <g> <b>  Constant background color to replace the environment only \n"
@@ -154,6 +133,8 @@ namespace mi { namespace examples { namespace dxr
         << "                                        scene as well as the computed one if the scene\n"
         << "                                        has no camera. Parameters specify position and\n"
         << "                                        focus point.\n"
+
+        << "--fov <degrees>           Vertical camera field of view (0 < fov <= 90).\n"
 
         << "--show_camera             In the Camera panel, show world-space position and focus\n"
         << "                          (same convention as `--camera`) and a copy-ready command line.\n"
@@ -166,7 +147,7 @@ namespace mi { namespace examples { namespace dxr
            "                          search path(s) to the MDL search path. Only the scene path\n"
            "                          and paths explicitly stated using '-p|--mdl_path' are added.\n"
 
-        << "--max_path_length <num>   Maximum path length, clamped to 2..100,\n"
+        << "--max_path_length <num>   Maximum path length, range: 2..100,\n"
         << "                          default " << defaults.ray_depth << "\n"
 
         << "--max_sss_steps <num>     Maximum number of volume scattering steps in addition to \n"
@@ -175,7 +156,7 @@ namespace mi { namespace examples { namespace dxr
         << "--iterations <num>        Number of progressive iterations. In GUI-mode, this is the\n"
         << "                          iterations per frame. In NO-GUI-mode it is the total count.\n"
 
-        << "--enable_derivs           Enable automatic derivatives (not used in the ray tracer).\n"
+        << "--enable_derivs           Enable automatic derivatives for primary ray hits.\n"
 
         << "--tex_res <num>           Size of the texture results buffer (in float4). (default: " <<
                                       defaults.texture_results_cache_size <<")\n"
@@ -354,16 +335,16 @@ namespace mi { namespace examples { namespace dxr
                 }
                 else if (wcscmp(opt, L"--res") == 0 && i < argc - 2)
                 {
-                    options.window_width = std::max(_wtoi(argv[++i]), 64);
-                    options.window_height = std::max(_wtoi(argv[++i]), 48);
+                    options.window_width = parse_number<int>(argv[++i], "--res", 64);
+                    options.window_height = parse_number<int>(argv[++i], "--res", 48);
                 }
                 else if (wcscmp(opt, L"--iterations") == 0 && i < argc - 1)
                 {
-                    options.iterations = std::max(_wtoi(argv[++i]), 1);
+                    options.iterations = parse_number<int>(argv[++i], "--iterations", 1);
                 }
                 else if (wcscmp(opt, L"--gpu") == 0 && i < argc - 1)
                 {
-                    options.gpu = std::max(_wtoi(argv[++i]), -1);
+                    options.gpu = parse_number<int>(argv[++i], "--gpu", -1);
                 }
                 else if (wcscmp(opt, L"--gpu_debug") == 0)
                 {
@@ -454,41 +435,41 @@ namespace mi { namespace examples { namespace dxr
                 }
                 else if (wcscmp(opt, L"--hdr_scale") == 0 && i < argc - 1)
                 {
-                    options.hdr_scale = std::max(0.0f, static_cast<float>(_wtof(argv[++i])));
+                    options.hdr_scale = parse_number<float>(argv[++i], "--hdr_scale", 0.0f);
                 }
                 else if (wcscmp(opt, L"--hdr_rotate") == 0 && i < argc - 1)
                 {
                     options.hdr_rotate =
-                        std::max(0.0f, std::min(static_cast<float>(_wtof(argv[++i])), 360.0f)) / 360.0f;
+                        parse_number<float>(argv[++i], "--hdr_rotate", 0.0f, 360.0f) / 360.0f;
                 }
                 else if (wcscmp(opt, L"--background") == 0 && i < argc - 3)
                 {
                     options.background_color_enabled = true;
                     options.background_color = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "--background", 0.0f),
+                        parse_number<float>(argv[++i], "--background", 0.0f),
+                        parse_number<float>(argv[++i], "--background", 0.0f)
                     };
                 }
                 else if (wcscmp(opt, L"--camera") == 0 && i < argc - 6)
                 {
                     options.camera_pose_override = true;
                     options.camera_position = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "--camera"),
+                        parse_number<float>(argv[++i], "--camera"),
+                        parse_number<float>(argv[++i], "--camera")
                     };
                     options.camera_focus = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "--camera"),
+                        parse_number<float>(argv[++i], "--camera"),
+                        parse_number<float>(argv[++i], "--camera")
                     };
                 }
                 else if (wcscmp(opt, L"--fov") == 0 && i < argc - 1)
                 {
-                    options.camera_fov =
-                        std::max(0.0f,
-                            std::min(static_cast<float>(_wtof(argv[++i])), 90.0f)) * float(M_PI) / 180.0f;
+                    options.camera_fov = parse_number<float>(
+                        argv[++i], "--fov", (std::numeric_limits<float>::min)(), 90.0f)
+                        * float(M_PI) / 180.0f;
                 }
                 else if (wcscmp(opt, L"--mat_selective") == 0 && i < argc - 2)
                 {
@@ -507,7 +488,7 @@ namespace mi { namespace examples { namespace dxr
                 else if (wcscmp(opt, L"--displacement_subdivision") == 0 && i < argc - 1)
                 {
                     options.displacement_subdivision =
-                        static_cast<uint32_t>(std::max(_wtoi(argv[++i]), 0));
+                        static_cast<uint32_t>(parse_number<int>(argv[++i], "--displacement_subdivision", 0));
                 }
                 else if (wcscmp(opt, L"--no_firefly_clamp") == 0)
                 {
@@ -515,11 +496,11 @@ namespace mi { namespace examples { namespace dxr
                 }
                 else if (wcscmp(opt, L"--burn_out") == 0 && i < argc - 1)
                 {
-                    options.tone_mapping_burn_out = static_cast<float>(_wtof(argv[++i]));
+                    options.tone_mapping_burn_out = parse_number<float>(argv[++i], "--burn_out");
                 }
                 else if (wcscmp(opt, L"--cam_exposure") == 0 && i < argc - 1)
                 {
-                    options.exposure_compensation = static_cast<float>(_wtof(argv[++i]));
+                    options.exposure_compensation = parse_number<float>(argv[++i], "--cam_exposure");
                     }
                 else if (wcscmp(opt, L"--enable_derivs") == 0)
                 {
@@ -527,7 +508,7 @@ namespace mi { namespace examples { namespace dxr
                 }
                 else if (wcscmp(opt, L"--tex_res") == 0 && i < argc - 1)
                 {
-                    options.texture_results_cache_size = std::max(_wtoi(argv[++i]), 1);
+                    options.texture_results_cache_size = parse_number<int>(argv[++i], "--tex_res", 1);
                 }
                 else if (wcscmp(opt, L"-h") == 0 || wcscmp(opt, L"--help") == 0)
                 {
@@ -563,23 +544,23 @@ namespace mi { namespace examples { namespace dxr
                 {
                     options.point_light_enabled = true;
                     options.point_light_position = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "-l"),
+                        parse_number<float>(argv[++i], "-l"),
+                        parse_number<float>(argv[++i], "-l")
                     };
                     options.point_light_intensity = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "-l", 0.0f),
+                        parse_number<float>(argv[++i], "-l", 0.0f),
+                        parse_number<float>(argv[++i], "-l", 0.0f)
                     };
                 }
                 else if (wcscmp(opt, L"--max_path_length") == 0 && i < argc - 1)
                 {
-                    options.ray_depth = std::min(std::max(2, _wtoi(argv[++i])), 100);
+                    options.ray_depth = parse_number<int>(argv[++i], "--max_path_length", 2, 100);
                 }
                 else if (wcscmp(opt, L"--max_sss_steps") == 0 && i < argc - 1)
                 {
-                    options.sss_depth = std::max(0, _wtoi(argv[++i]));
+                    options.sss_depth = parse_number<int>(argv[++i], "--max_sss_steps", 0);
                 }
                 else if ((wcscmp(opt, L"-p") == 0 || wcscmp(opt, L"--mdl_path") == 0) && i < argc - 1)
                 {
@@ -611,7 +592,7 @@ namespace mi { namespace examples { namespace dxr
                 }
                 else if (wcscmp(opt, L"--mpsu") == 0 && i < argc - 1)
                 {
-                    options.meters_per_scene_unit = static_cast<float>(_wtof(argv[++i]));
+                    options.meters_per_scene_unit = parse_number<float>(argv[++i], "--mpsu", (std::numeric_limits<float>::min)());
                 }
                 else if (wcscmp(opt, L"--uv_flip") == 0)
                 {
@@ -620,15 +601,15 @@ namespace mi { namespace examples { namespace dxr
                 else if (wcscmp(opt, L"--uv_scale") == 0 && i < argc - 2)
                 {
                     options.uv_scale = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "--uv_scale"),
+                        parse_number<float>(argv[++i], "--uv_scale")
                     };
                 }
                 else if (wcscmp(opt, L"--uv_offset") == 0 && i < argc - 2)
                 {
                     options.uv_offset = {
-                        static_cast<float>(_wtof(argv[++i])),
-                        static_cast<float>(_wtof(argv[++i]))
+                        parse_number<float>(argv[++i], "--uv_offset"),
+                        parse_number<float>(argv[++i], "--uv_offset")
                     };
                 }
                 else if (wcscmp(opt, L"--uv_clamp") == 0)
@@ -760,11 +741,11 @@ namespace mi { namespace examples { namespace dxr
                 }
                 else if (wcscmp(opt, L"--spectral_min_wavelength") == 0 && i < argc - 1)
                 {
-                    options.spectral_min_wavelength = static_cast<float>(_wtof(argv[++i]));
+                    options.spectral_min_wavelength = parse_number<float>(argv[++i], "--spectral_min_wavelength", 380.0f, 780.0f);
                 }
                 else if (wcscmp(opt, L"--spectral_max_wavelength") == 0 && i < argc - 1)
                 {
-                    options.spectral_max_wavelength = static_cast<float>(_wtof(argv[++i]));
+                    options.spectral_max_wavelength = parse_number<float>(argv[++i], "--spectral_max_wavelength", 380.0f, 780.0f);
                 }
                 #if MDL_ENABLE_MATERIALX
                     else if (wcscmp(opt, L"--mtlx_path") == 0 && i < argc - 1)

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -2686,6 +2662,27 @@ typename SLWriterPass<BasePass>::Value *SLWriterPass<BasePass>::translate_consta
         cast<Type_vector>(Base::convert_type(cv->getType())), values);
 }
 
+// Try to fold already translated array elements into one array literal.
+template<typename BasePass>
+typename SLWriterPass<BasePass>::Expr *SLWriterPass<BasePass>::fold_array_literal(
+    Type_array              *arr_type,
+    Array_ref<Expr *> const &elems)
+{
+    size_t num_elems = elems.size();
+    Small_VLA<Value *, 8> values(Base::m_alloc, num_elems);
+
+    for (size_t i = 0; i < num_elems; ++i) {
+        Expr_literal *lit = as<Expr_literal>(elems[i]);
+        if (lit == nullptr) {
+            return nullptr;
+        }
+        values[i] = lit->get_value();
+    }
+
+    Value *arr_value = Base::m_value_factory.get_array(arr_type, values);
+    return Base::m_expr_factory.create_literal(Base::zero_loc, arr_value);
+}
+
 // Translate an LLVM ConstantArray value to an AST compound expression.
 template<typename BasePass>
 typename SLWriterPass<BasePass>::Expr *SLWriterPass<BasePass>::translate_constant_array(
@@ -2701,6 +2698,12 @@ typename SLWriterPass<BasePass>::Expr *SLWriterPass<BasePass>::translate_constan
     }
 
     Type_array *arr_type = cast<Type_array>(Base::convert_type(cv->getType()));
+
+    if (is_global) {
+        if (Expr *lit = fold_array_literal(arr_type, values)) {
+            return lit;
+        }
+    }
     return Base::create_initializer(Base::zero_loc, arr_type, values);
 }
 
@@ -2720,6 +2723,12 @@ typename SLWriterPass<BasePass>::Expr *SLWriterPass<BasePass>::translate_constan
     }
 
     Type_array *arr_type = cast<Type_array>(Base::convert_type(cv->getType()));
+
+    if (is_global) {
+        if (Expr *lit = fold_array_literal(arr_type, agg_elems)) {
+            return lit;
+        }
+    }
     return Base::create_initializer(Base::zero_loc, arr_type, agg_elems);
 }
 

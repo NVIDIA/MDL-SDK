@@ -1,30 +1,6 @@
 #!/bin/env python
 #*****************************************************************************
-# Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 # This script generated signatures for compiler known functions.
@@ -441,6 +417,20 @@ class SignatureParser:
 		}
 		return cases.get(self.m_inv_types[type_code], False)
 
+	def is_float_or_float_vector_type(self, type_code):
+		"""If type_code is an float type or float vector type, return True, else False."""
+		cases = {
+			"float":  True,
+			"float2": True,
+			"float3": True,
+			"float4": True,
+			"double": True,
+			"double2": True,
+			"double3": True,
+			"double4": True
+		}
+		return cases.get(self.m_inv_types[type_code], False)
+
 	def is_int_type(self, type_code):
 		"""If type_code is an int type, return True, else False."""
 		return self.m_inv_types[type_code] == "int"
@@ -764,6 +754,11 @@ class SignatureParser:
 				# support lerp with 3 arguments
 				self.intrinsic_modes[name + signature] = "math::lerp"
 				return True
+			elif name == "make_dual":
+				if self.is_float_or_float_vector_type(params[0]):
+					# support make_dual(floatX, floatX, floatX) and make_dual(doubleX, doubleX, doubleX)
+					self.intrinsic_modes[name + signature] = "math::make_dual"
+					return True
 		elif len(params) == 2:
 			if name == "dot":
 				# support dot with 2 arguments
@@ -834,9 +829,10 @@ class SignatureParser:
 				self.intrinsic_modes[name + signature] = "math::normalize"
 				return True
 			elif name == "DX" or name == "DY":
-				# support DX(floatX), DY(floatX)
-				self.intrinsic_modes[name + signature] = "math::DX|DY"
-				return True
+				if self.is_float_or_float_vector_type(params[0]):
+					# support DX(floatX), DY(floatX) and DX(doubleX), DY(doubleX)
+					self.intrinsic_modes[name + signature] = "math::DX|DY"
+					return True
 
 		if all_atomic and self.is_atomic_type(ret_type):
 			if name == "log10":
@@ -2856,6 +2852,17 @@ class SignatureParser:
 				res = ctx.get_dual(res);
 			}
 			""" % { "comp": intrinsic.lower() }
+			self.format_code(f, code)
+
+		elif mode == "math::make_dual":
+			code = """
+			if (inst.get_return_derivs()) {
+				res = ctx.get_dual(a, b, c);
+			} else {
+				// no derivatives requested? -> just return the value
+				res = a;
+			}
+			"""
 			self.format_code(f, code)
 
 		elif mode == "math::component_wise":

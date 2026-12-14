@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 #if nothing is specified, we assume a debug build
@@ -244,7 +220,6 @@ if(MDL_LOG_PLATFORM_INFOS)
     message(STATUS "[INFO] CUDA8_PATH:                               ${CUDA8_PATH}")
     message(STATUS "[INFO] PANTORA_AXF_DIR:                          ${PANTORA_AXF_DIR}")
     if(WINDOWS)
-        message(STATUS "[INFO] DXC_DIR:                                  ${DXC_DIR}")
         message(STATUS "[INFO] AGILITY_SDK_ENABLED:                      ${AGILITY_SDK_ENABLED}")
         message(STATUS "[INFO] AGILITY_SDK_DIR:                          ${AGILITY_SDK_DIR}")
     endif()
@@ -267,6 +242,7 @@ option(MDL_ENABLE_MATERIALX "Enable MaterialX in examples that support it." OFF)
 option(MDL_ENABLE_SLANG "Enable Slang in examples that support it." OFF)
 option(MDL_ENABLE_PYTHON_BINDINGS "Enable the generation of python bindings." OFF)
 option(MDL_ENABLE_PYTHON_UNIT_TEST_COVERAGE "Generates a coverage report when running python unit test. Requires the `coverage` module installed." OFF)
+option(MDL_ENABLE_DF_OVRTX "Enable the df_ovrtx example (requires CUDA, Vulkan, and the ovrtx library)." OFF)
 
 if(EXISTS ${MDL_SRC_FOLDER}/api)
     option(MDL_BUILD_DOCUMENTATION "Enable the build of the API reference documentation." ON)

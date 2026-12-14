@@ -1,0 +1,47 @@
+mdl 1.12;
+
+import ::color_space::*;
+
+export const color_space::color_space custom_a = color_space::color_space(
+    float2(0.64, 0.33),
+    float2(0.30, 0.60),
+    float2(0.15, 0.06),
+    float2(0.3127, 0.3290),
+    2.2,
+    0.0);
+
+export const color_space::color_space custom_b = color_space::color_space(
+    float2(0.65, 0.33),
+    float2(0.30, 0.60),
+    float2(0.15, 0.06),
+    float2(0.3127, 0.3290),
+    2.2,
+    0.0);
+
+export const texture_2d custom_texture_a = texture_2d(
+    "/resources/example.png", custom_a, "");
+
+export const texture_2d custom_texture_b = texture_2d(
+    "/resources/example.png", custom_b, "");
+
+export texture_2d make_2d() =
+    texture_2d(
+        "/resources/example.png",
+        color_space::cs_srgb_rec709,
+        "");
+
+export texture_3d make_3d() =
+    texture_3d(
+        "/resources/example.png",
+        color_space::cs_lin_rec709,
+        "");
+
+export texture_cube make_cube() =
+    texture_cube(
+        "/resources/example.png",
+        color_space::cs_lin_rec709);
+
+export texture_ptex make_ptex() =
+    texture_ptex(
+        "/resources/example.png",
+        color_space::cs_data);

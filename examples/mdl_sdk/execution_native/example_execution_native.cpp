@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/execution_native/example_execution_native.cpp
@@ -39,7 +15,10 @@
 #include <vector>
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "texture_support_native.h"
+
+using mi::examples::io::parse_number;
 
 // Command line options structure.
 struct Options {
@@ -194,8 +173,7 @@ mi::neuraylib::ITarget_code const *generate_native(
     check_success(print_messages(context));
     check_success(code_native);
 
-    code_native->retain();
-    return code_native.get();
+    return code_native.extract();
 }
 
 // Bake the material expression created with the native backend into a canvas with the given
@@ -275,8 +253,7 @@ mi::neuraylib::ICanvas *bake_expression_native(
         }
     }
 
-    canvas->retain();
-    return canvas.get();
+    return canvas.extract();
 }
 
 // Bake the material expression created with the native backend into a canvas with the given
@@ -373,8 +350,7 @@ mi::neuraylib::ICanvas *bake_expression_native_with_derivs(
         }
     }
 
-    canvas->retain();
-    return canvas.get();
+    return canvas.extract();
 }
 
 // Prepare the textures for our own texture runtime.
@@ -392,40 +368,32 @@ bool prepare_textures(
         mi::base::Handle<const mi::neuraylib::IImage> image(
             transaction->access<mi::neuraylib::IImage>(texture->get_image()));
         mi::base::Handle<const mi::neuraylib::ICanvas> canvas(image->get_canvas(0, 0, 0));
-        char const *image_type = image->get_type(0, 0);
 
         if (image->is_uvtile() || image->is_animated()) {
             std::cerr << "The example does not support uvtile and/or animated textures!" << std::endl;
             return false;
         }
 
-        // For simplicity, the texture access functions are only implemented for float4 and gamma
-        // is pre-applied here (all images are converted to linear space).
+        // For simplicity, the texture access functions are only implemented for float4, so the
+        // texture data is converted into the operating color space and to "Color" here.
+        const char* texture_name = target_code->get_texture(i);
+        if (mi::examples::color_space::convert_to_operating_color_space(
+                image_api, texture.get(), /*frame_id*/ 0, /*uvtile_id*/ 0, "Color",
+                canvas, texture_name) != 0)
+            return false;
 
-        // Convert to linear color space if necessary
-        if (texture->get_effective_gamma(0, 0) != 1.0f) {
-            // Copy/convert to float4 canvas and adjust gamma from "effective gamma" to 1.
-            mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-                image_api->convert(canvas.get(), "Color"));
-            gamma_canvas->set_gamma(texture->get_effective_gamma(0, 0));
-            image_api->adjust_gamma(gamma_canvas.get(), 1.0f);
-            canvas = gamma_canvas;
-        }
-        else if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0) {
-            // Convert to expected format
-            canvas = image_api->convert(canvas.get(), "Color");
-        }
         textures.push_back(Texture(canvas));
     }
     return true;
 }
 
 // Print command line usage to console and terminate the application.
-void usage(char const *prog_name)
+void usage(char const *prog_name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << prog_name << " [options] [<material_name>]\n"
         << "Options:\n"
+        << "  -h|--help              print this text and exit\n"
         << "  --res <x> <y>          resolution (default: 700x520)\n"
         << "  --cc                   use class compilation\n"
         << "  --cr                   use custom texture runtime\n"
@@ -435,6 +403,8 @@ void usage(char const *prog_name)
         << "                         (default: example_native.png)\n"
         << "  -p|--mdl_path <path>   mdl search path, can occur multiple times\n"
         << std::endl;
+    if (exit_code == EXIT_SUCCESS)
+        exit(EXIT_SUCCESS);
     exit_failure();
 }
 
@@ -454,11 +424,13 @@ int MAIN_UTF8(int argc, char *argv[])
     for (int i = 1; i < argc; ++i) {
         char const *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "-o") == 0 && i < argc - 1) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "-o") == 0 && i < argc - 1) {
                 options.outputfile = argv[++i];
             } else if (strcmp(opt, "--res") == 0 && i < argc - 2) {
-                options.res_x = std::max(atoi(argv[++i]), 1);
-                options.res_y = std::max(atoi(argv[++i]), 1);
+                options.res_x = parse_number<int>(argv[++i], "--res", 1);
+                options.res_y = parse_number<int>(argv[++i], "--res", 1);
             } else if (strcmp(opt, "--cc") == 0) {
                 options.use_class_compilation = true;
             } else if (strcmp(opt, "--cr") == 0) {

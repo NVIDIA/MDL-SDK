@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -69,6 +45,48 @@ DAG_DbgInfo const DAG_DbgInfo::builtin(0u, 1u, 2u);
 typedef Store<bool> Flag_store;
 
 namespace {
+
+void serialize_texture_color_space(
+    DAG_serializer &serializer, Resource_texture_color_space const &color_space)
+{
+    serializer.write_float(color_space.red_primary[0]);
+    serializer.write_float(color_space.red_primary[1]);
+    serializer.write_float(color_space.green_primary[0]);
+    serializer.write_float(color_space.green_primary[1]);
+    serializer.write_float(color_space.blue_primary[0]);
+    serializer.write_float(color_space.blue_primary[1]);
+    serializer.write_float(color_space.white_point[0]);
+    serializer.write_float(color_space.white_point[1]);
+    serializer.write_float(color_space.gamma);
+    serializer.write_float(color_space.linear_bias);
+    serializer.write_float(color_space.adaptation_white_point[0]);
+    serializer.write_float(color_space.adaptation_white_point[1]);
+    serializer.write_cstring(
+        color_space.origin_identifier != NULL ? color_space.origin_identifier : "");
+}
+
+Resource_texture_color_space deserialize_texture_color_space(
+    DAG_deserializer &deserializer, Memory_arena &arena)
+{
+    Resource_texture_color_space color_space;
+    color_space.red_primary[0] = deserializer.read_float();
+    color_space.red_primary[1] = deserializer.read_float();
+    color_space.green_primary[0] = deserializer.read_float();
+    color_space.green_primary[1] = deserializer.read_float();
+    color_space.blue_primary[0] = deserializer.read_float();
+    color_space.blue_primary[1] = deserializer.read_float();
+    color_space.white_point[0] = deserializer.read_float();
+    color_space.white_point[1] = deserializer.read_float();
+    color_space.gamma = deserializer.read_float();
+    color_space.linear_bias = deserializer.read_float();
+    color_space.adaptation_white_point[0] = deserializer.read_float();
+    color_space.adaptation_white_point[1] = deserializer.read_float();
+    char const *origin_identifier = deserializer.read_cstring();
+    color_space.origin_identifier = origin_identifier[0] != '\0'
+        ? Arena_strdup(arena, origin_identifier)
+        : NULL;
+    return color_space;
+}
 
 
 /// RAII scope for temporarily setting ignore_referenced_strings on an Instance_analyzer.
@@ -842,9 +860,26 @@ int Resource_tagger::get_resource_tag(
     // for now, linear search
     char const *url = res->get_string_value();
     char const *sel = "";
+    IValue_struct const *tex_color_space = NULL;
+    IType_texture::Shape tex_shape = IType_texture::TS_2D;
 
-    if (IValue_texture const *tex = as<IValue_texture>(res)) {
+    IValue_texture const *tex = as<IValue_texture>(res);
+    if (tex != NULL) {
         sel = tex->get_selector();
+        tex_color_space = tex->get_color_space();
+        tex_shape = tex->get_type()->get_shape();
+        MDL_ASSERT(tex_color_space != NULL);
+    }
+
+    // The shape and color space are part of a texture's identity. Compare them here (as
+    // add_resource_tag() stores them), otherwise such resources collapse onto the same map entry
+    // and set_resource_tag() trips over conflicting tags.
+    Resource_texture_color_space color_space;
+    if (Resource_tag_tuple::has_color_space(kind)) {
+        bool const valid =
+            Resource_texture_color_space::for_lookup(tex_color_space, color_space);
+        MDL_ASSERT(valid);
+        (void)valid;
     }
 
     for (size_t i = 0, n = m_resource_tag_map.size(); i < n; ++i) {
@@ -852,7 +887,9 @@ int Resource_tagger::get_resource_tag(
 
         if (e.m_kind == kind &&
             strcmp(e.m_url,      url) == 0 &&
-            strcmp(e.m_selector, sel) == 0)
+            strcmp(e.m_selector, sel) == 0 &&
+            (kind != Resource_tag_tuple::RK_TEXTURE || e.m_tex_shape == tex_shape) &&
+            e.m_color_space == color_space)
         {
             return e.m_tag;
         }
@@ -2249,6 +2286,9 @@ void Generated_code_dag::compile(Module const *module)
     if (m_node_factory.needs_nvidia_df_import()) {
         add_import("::nvidia::df");
     }
+    if (m_node_factory.needs_color_space_import() && m_module_name != "::color_space") {
+        add_import("::color_space");
+    }
     // check if ::anno is needed as well
     if (m_needs_anno) {
         add_import("::anno");
@@ -3597,12 +3637,22 @@ void Generated_code_dag::Material_instance::add_resource_tag(
     ISymbol const *shared_value = m_dag_unit.get_shared_symbol(res->get_string_value());
     char const    *shared_sel   = NULL;
 
-    if (IValue_texture const *tex = as<IValue_texture>(res)) {
+    IValue_texture const *tex = as<IValue_texture>(res);
+    IValue_struct const *tex_color_space = NULL;
+    IType_texture::Shape tex_shape = IType_texture::TS_2D;
+    if (tex != NULL) {
         ISymbol const *shared_selector = m_dag_unit.get_shared_symbol(tex->get_selector());
         shared_sel                     = shared_selector->get_name();
+        tex_color_space                = tex->get_color_space();
+        tex_shape                      = tex->get_type()->get_shape();
+        MDL_ASSERT(tex_color_space != NULL);
     }
+    Resource_tag_tuple::Kind kind = kind_from_value(res);
+    Resource_texture_color_space color_space;
+    if (Resource_tag_tuple::has_color_space(kind))
+        color_space = Resource_texture_color_space(m_dag_unit.get_arena(), tex_color_space);
     m_resource_tag_map[l] = Resource_tag_tuple(
-        kind_from_value(res), shared_value->get_name(), shared_sel, tag);
+        kind, shared_value->get_name(), shared_sel, tag, color_space, tex_shape);
 }
 
 // Create a call.
@@ -3909,7 +3959,10 @@ Generated_code_dag::Error_code Generated_code_dag::Material_instance::initialize
     // add all resource entries from the code DAG
     for (size_t i = 0, n = code_dag->get_resource_tag_map_entries_count(); i < n; ++i) {
         Resource_tag_tuple const *t = code_dag->get_resource_tag_map_entry(i);
-        m_resource_tag_map.push_back(*t);
+        Resource_tag_tuple copy(*t);
+        copy.m_color_space = Resource_texture_color_space(
+            m_dag_unit.get_arena(), t->m_color_space);
+        m_resource_tag_map.push_back(copy);
     }
 
     calc_hashes();
@@ -4161,8 +4214,10 @@ restart:
 DAG_DbgInfo Instance_cloner::copy_dbg_info(
     DAG_DbgInfo dbg_info)
 {
-    // FIXME: NYI
-    return DAG_DbgInfo();
+    // Note: we just copy the debug info here: This is valid, because clone() copies the whole
+    // file table of the source instance into the (initially empty) file table of the clone,
+    // hence all file IDs stay identical and no translation is needed.
+    return dbg_info;
 }
 
 // Clone an instance.
@@ -4188,7 +4243,12 @@ Generated_code_dag::Material_instance *Instance_cloner::clone(
 
     if (src_unit.has_dbg_info()) {
         DAG_unit &curr_unit = curr->get_dag_unit();
-        curr_unit.copy_fname_table(src_unit);
+
+        // The file table of the new instance is empty, so all file IDs are identical
+        // and copy_dbg_info() does not need to translate them.
+        bool same_file_ids = curr_unit.copy_fname_table(src_unit);
+        MDL_ASSERT(same_file_ids && "File ID table of cloned instance was not empty");
+        (void)same_file_ids;
     }
 
     Store<DAG_node_factory_impl *> nf(m_node_factory,  curr->get_node_factory());
@@ -4229,8 +4289,12 @@ Generated_code_dag::Material_instance *Instance_cloner::clone(
         if (selector != NULL && selector[0] != '\0') {
             shared_sel = curr->m_dag_unit.get_shared_symbol(selector)->get_name();
         }
+        Resource_texture_color_space color_space(
+            curr->m_dag_unit.get_arena(), res_tuple->m_color_space);
         curr->m_resource_tag_map.push_back(
-            Resource_tag_tuple(kind, shared_value->get_name(), shared_sel, tag));
+            Resource_tag_tuple(
+                kind, shared_value->get_name(), shared_sel, tag, color_space,
+                res_tuple->m_tex_shape));
     }
 
     if (flags & Material_instance::CF_RECALC_HASH) {
@@ -4374,6 +4438,8 @@ void Generated_code_dag::Material_instance::serialize(
         dag_serializer.write_byte(e.m_kind);
         dag_serializer.write_cstring(e.m_url);
         dag_serializer.write_cstring(e.m_selector);
+        dag_serializer.write_byte(e.m_tex_shape);
+        serialize_texture_color_space(dag_serializer, e.m_color_space);
         dag_serializer.write_db_tag(e.m_tag);
     }
 
@@ -4449,6 +4515,10 @@ Generated_code_dag::Material_instance const *Generated_code_dag::Material_instan
         Resource_tag_tuple::Kind kind = Resource_tag_tuple::Kind(dag_deserializer.read_byte());
         string value(dag_deserializer.read_cstring(), dag_deserializer.get_allocator());
         string selector(dag_deserializer.read_cstring(), dag_deserializer.get_allocator());
+        IType_texture::Shape tex_shape =
+            IType_texture::Shape(dag_deserializer.read_byte());
+        Resource_texture_color_space color_space =
+            deserialize_texture_color_space(dag_deserializer, instance->m_dag_unit.get_arena());
         unsigned tag = dag_deserializer.read_db_tag();
 
         ISymbol const *shared_value = instance->m_dag_unit.get_shared_symbol(value.c_str());
@@ -4458,7 +4528,8 @@ Generated_code_dag::Material_instance const *Generated_code_dag::Material_instan
             shared_sel = instance->m_dag_unit.get_shared_symbol(selector.c_str())->get_name();
         }
         instance->m_resource_tag_map.push_back(
-            Resource_tag_tuple(kind, shared_value->get_name(), shared_sel, tag));
+            Resource_tag_tuple(
+                kind, shared_value->get_name(), shared_sel, tag, color_space, tex_shape));
     }
 
     // m_resource_tagger not deserialized.
@@ -8032,13 +8103,23 @@ void Generated_code_dag::add_resource_tag(
     ISymbol const *shared_value = m_dag_unit.get_shared_symbol(res->get_string_value());
     char const    *shared_sel   = NULL;
 
-    if (IValue_texture const *tex = as<IValue_texture>(res)) {
+    IValue_texture const *tex = as<IValue_texture>(res);
+    IValue_struct const *tex_color_space = NULL;
+    IType_texture::Shape tex_shape = IType_texture::TS_2D;
+    if (tex != NULL) {
         ISymbol const *shared_selector = m_dag_unit.get_shared_symbol(tex->get_selector());
         shared_sel = shared_selector->get_name();
+        tex_color_space = tex->get_color_space();
+        tex_shape = tex->get_type()->get_shape();
+        MDL_ASSERT(tex_color_space != NULL);
     }
 
+    Resource_tag_tuple::Kind kind = kind_from_value(res);
+    Resource_texture_color_space color_space;
+    if (Resource_tag_tuple::has_color_space(kind))
+        color_space = Resource_texture_color_space(m_dag_unit.get_arena(), tex_color_space);
     m_resource_tag_map[l] = Resource_tag_tuple(
-        kind_from_value(res), shared_value->get_name(), shared_sel, tag);
+        kind, shared_value->get_name(), shared_sel, tag, color_space, tex_shape);
 }
 
 // Serialize this code DAG.
@@ -8108,6 +8189,8 @@ void Generated_code_dag::serialize(
         dag_serializer.write_byte(e.m_kind);
         dag_serializer.write_cstring(e.m_url);
         dag_serializer.write_cstring(e.m_selector);
+        dag_serializer.write_byte(e.m_tex_shape);
+        serialize_texture_color_space(dag_serializer, e.m_color_space);
         dag_serializer.write_db_tag(e.m_tag);
     }
 
@@ -8665,6 +8748,10 @@ Generated_code_dag const *Generated_code_dag::deserialize(
         Resource_tag_tuple::Kind kind = Resource_tag_tuple::Kind(dag_deserializer.read_byte());
         string value(dag_deserializer.read_cstring(), dag_deserializer.get_allocator());
         string selector(dag_deserializer.read_cstring(), dag_deserializer.get_allocator());
+        IType_texture::Shape tex_shape =
+            IType_texture::Shape(dag_deserializer.read_byte());
+        Resource_texture_color_space color_space =
+            deserialize_texture_color_space(dag_deserializer, code->m_dag_unit.get_arena());
         unsigned tag = dag_deserializer.read_db_tag();
 
         ISymbol const *shared_value = code->m_dag_unit.get_shared_symbol(value.c_str());
@@ -8674,7 +8761,8 @@ Generated_code_dag const *Generated_code_dag::deserialize(
             shared_sel = code->m_dag_unit.get_shared_symbol(selector.c_str())->get_name();
         }
         code->m_resource_tag_map.push_back(
-            Resource_tag_tuple(kind, shared_value->get_name(), shared_sel, tag));
+            Resource_tag_tuple(
+                kind, shared_value->get_name(), shared_sel, tag, color_space, tex_shape));
     }
 
     DEC_SCOPE(); DOUT(("DAG END\n\n"));

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -89,18 +65,20 @@ bool Image_plugin_impl::init( mi::neuraylib::IPlugin_api* plugin_api)
     if( debugging_configuration) {
         bool success = option_to_flag(
             debugging_configuration.get(),
-            "ignore_gamma_metadata_on_import",
-            g_ignore_gamma_metadata_on_import);
+            "oiio_ignore_color_space_metadata_on_import",
+            g_ignore_color_space_metadata_on_import);
         if( !success)
             log( mi::base::MESSAGE_SEVERITY_WARNING,
-                "Failed to parse the debug option \"ignore_gamma_metadata_on_import\"");
+                "Failed to parse the debug option "
+                "\"oiio_ignore_color_space_metadata_on_import\"");
         success = option_to_flag(
             debugging_configuration.get(),
-            "linear_gamma_for_single_uint16_channel",
-            g_linear_gamma_for_single_uint16_channel);
+            "oiio_simplified_color_space_metadata_on_export",
+            g_simplified_color_space_metadata_on_export);
         if( !success)
             log( mi::base::MESSAGE_SEVERITY_WARNING,
-                "Failed to parse the debug option \"linear_gamma_for_single_uint16_channel\"");
+                "Failed to parse the debug option "
+                "\"oiio_simplified_color_space_metadata_on_export\"");
     }
 
     // Explicit extensions since we map the OIIO name "jpeg2000" to two different plugins.
@@ -122,8 +100,8 @@ bool Image_plugin_impl::init( mi::neuraylib::IPlugin_api* plugin_api)
     using namespace IMAGE;
 
     // Limiting the supported pixel types for export here has the consequence that necessary
-    // conversions happen already on our side (which takes care of "force_default_gamma") and not
-    // on the OpenImageIO side.
+    // conversions happen already on our side (which takes care of "force_default_color_space") and
+    // not on the OpenImageIO side.
     if( m_name == "oiio_bmp")
         m_pixel_types = { PT_RGBA, PT_RGB };
     else if( m_name == "oiio_exr")
@@ -281,10 +259,10 @@ mi::neuraylib::IImage_file* Image_plugin_impl::open_for_writing(
     mi::Uint32 nr_of_layers,
     mi::Uint32 miplevels,
     bool is_cubemap,
-    mi::Float32 gamma,
+    const mi::neuraylib::IColor_space* color_space,
     const mi::IMap* export_options) const
 {
-   if( !writer || !pixel_type)
+   if( !writer || !pixel_type || !color_space)
         return nullptr;
 
     if( !writer->supports_absolute_access())
@@ -294,8 +272,7 @@ mi::neuraylib::IImage_file* Image_plugin_impl::open_for_writing(
         return nullptr;
 
     // Invalid canvas properties
-    if( resolution_x == 0 || resolution_y == 0 || nr_of_layers == 0 || miplevels == 0
-        || gamma <= 0.0f)
+    if( resolution_x == 0 || resolution_y == 0 || nr_of_layers == 0 || miplevels == 0)
         return nullptr;
 
     // Features not implemented
@@ -315,7 +292,7 @@ mi::neuraylib::IImage_file* Image_plugin_impl::open_for_writing(
         resolution_x,
         resolution_y,
         nr_of_layers,
-        gamma,
+        color_space,
         export_options);
     if( !result->is_valid()) {
         delete result;

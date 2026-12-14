@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2006-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Scene element Image
@@ -140,7 +116,8 @@ public:
     /// without uv-tileset marker are treated as a single uv-tile (per frame) with u- and
     /// v-coordinates of 0.
     ///
-    /// \param filename       The filename of the image to load.
+    /// \param filename       The filename of the image to load. The resource search paths are used
+    ///                       to resolve relative filenames.
     /// \param selector       The selector, or \c nullptr. See section 2.3.1 in [\ref MDLLS] for
     ///                       details.
     /// \return
@@ -155,6 +132,8 @@ public:
     ///
     /// \see #mi::neuraylib::IMdl_factory::create_texture() for a way to create a texture based
     ///      on an MDL file path instead of a filename.
+    /// \see #mi::neuraylib::IMdl_configuration::get_resource_path() and related methods for
+    ///      resource search paths.
     virtual Sint32 reset_file( const char* filename, const char* selector = nullptr) = 0;
 
     /// Sets the image to the data provided by a reader.
@@ -392,6 +371,17 @@ public:
     ///                    of failure, e.g., because of an invalid uv-tile ID.
     virtual const ICanvas* get_canvas( Size frame_id, Size uvtile_id, Uint32 level) const = 0;
 
+    /// Returns the legacy gamma value of a uv-tile.
+    ///
+    /// For reader-based images, this is the value reported by the image plugin. For canvas-based
+    /// images, this is the default gamma for the pixel type (1.0 for HDR and 2.2 for LDR pixel
+    /// types).
+    ///
+    /// The legacy gamma value is used to implement support for the color space \c cs_legacy.
+    ///
+    /// Invalid frame or uv-tile IDs return the value of the dummy image (2.2).
+    virtual Float32 get_legacy_gamma( Size frame_id, Size uvtile_id) const = 0;
+
     //@}
     /// \name Properties of the canvases (convenience methods)
     //@{
@@ -410,7 +400,8 @@ public:
     ///
     /// \param frame_id    The frame ID of the mipmap.
     /// \param uvtile_id   The uv-tile ID of the mipmap to get the number of levels for.
-    /// \return            The number of levels, or ~0U in case of an invalid frame ID or uv-tile ID.
+    /// \return            The number of levels, or ~0U in case of an invalid frame ID or uv-tile
+    ///                    ID.
     virtual Uint32 get_levels( Size frame_id, Size uvtile_id) const = 0;
 
     /// Returns the horizontal resolution of a canvas.
@@ -441,6 +432,8 @@ public:
     virtual Uint32 resolution_z( Size frame_id, Size uvtile_id, Uint32 level) const = 0;
 
     //@}
+
+    virtual bool is_loaded() const = 0;
 };
 
 /**@}*/ // end group mi_neuray_misc

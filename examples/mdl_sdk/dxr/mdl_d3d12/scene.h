@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/dxr/mdl_d3d12/scene.h
@@ -451,6 +427,13 @@ namespace mi { namespace examples { namespace mdl_d3d12
                 Texture_info anisotropy_texture = {};
             };
 
+            // corresponds to glTF Extension: KHR_materials_retroreflection
+            struct Model_data_materials_retroreflection
+            {
+                float retroreflection_factor = 0.0f;
+                Texture_info retroreflection_texture = {};
+            };
+
             struct Pbr_model_data_metallic_roughness
             {
                 Texture_info base_color_texture = {};
@@ -467,6 +450,7 @@ namespace mi { namespace examples { namespace mdl_d3d12
                 Model_data_materials_volume volume;
                 Model_data_materials_iridescence iridescence;
                 Model_data_materials_anisotropy anisotropy;
+                Model_data_materials_retroreflection retroreflection;
             };
 
             // corresponds to glTF Extension: KHR_materials_pbrSpecularGlossiness
@@ -812,6 +796,11 @@ namespace mi { namespace examples { namespace mdl_d3d12
         {
             DirectX::XMMATRIX view_inv;
             DirectX::XMMATRIX perspective_inv;
+            // World-space pixel steps on the camera plane at camera-space depth one.
+            DirectX::XMFLOAT4 pixel_step_x;
+            DirectX::XMFLOAT4 pixel_step_y;
+            // Covector converting a world-space displacement into positive camera depth.
+            DirectX::XMFLOAT4 camera_depth_axis;
         };
 
         // --------------------------------------------------------------------

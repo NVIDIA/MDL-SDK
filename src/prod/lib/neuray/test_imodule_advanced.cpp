@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -37,12 +13,12 @@
 #define MI_TEST_IMPLEMENT_TEST_MAIN_INSTEAD_OF_MAIN
 
 #include <base/system/test/i_test_auto_driver.h>
-#include <base/system/test/i_test_auto_case.h>
 
 #include <mi/neuraylib/argument_editor.h>
 #include <mi/neuraylib/definition_wrapper.h>
 #include <mi/neuraylib/ibsdf_measurement.h>
 #include <mi/neuraylib/icanvas.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/icompiled_material.h>
 #include <mi/neuraylib/idebug_configuration.h>
 #include <mi/neuraylib/iimage.h>
@@ -51,14 +27,14 @@
 #include <mi/neuraylib/imdl_configuration.h>
 #include <mi/neuraylib/iplugin_configuration.h>
 #include <mi/neuraylib/ireader.h>
+#include <mi/neuraylib/itexture.h>
 
 #include <mi/neuraylib/imdl_compiler.h>
 
-#include <cctype>
-#include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <limits>
 #include <string>
-#include <vector>
 
 #include "test_shared.h"
 
@@ -628,6 +604,7 @@ void check_set_get_value(
         mi::base::Handle<const mi::neuraylib::IType_struct> type_struct(
             tf->create_struct( "::" TEST_MDL "::foo_struct"));
         mi::base::Handle<mi::neuraylib::IValue_struct> data( vf->create_struct( type_struct.get()));
+        MI_CHECK( !data->get_origin_identifier());
         mi::Sint32 value_int = -1;
         mi::Float32 value_float = -1.0f;
         result = get_value( data.get(), zero_size, value_int);
@@ -733,6 +710,29 @@ void check_wrappers(
     {
         mi::neuraylib::Argument_editor ae_fail( transaction, "invalid", nullptr);
         MI_CHECK( !ae_fail.is_valid());
+
+        // Read-only use permits omitting the MDL factory, including querying the factory accessors.
+        mi::neuraylib::IMdl_factory* factories[] = {nullptr, mdl_factory};
+        for( auto* supplied_factory : factories) {
+            for( bool intent_to_edit : {false, true}) {
+                mi::neuraylib::Argument_editor editor( transaction,
+                    "mdl::" TEST_MDL "::fd_deferred(int[N])_wrapper",
+                    supplied_factory, intent_to_edit);
+                MI_CHECK( editor.is_valid());
+                mi::base::Handle<mi::neuraylib::IMdl_factory> returned_factory(
+                    editor.get_mdl_factory());
+                mi::base::Handle<mi::neuraylib::IValue_factory> value_factory(
+                    editor.get_value_factory());
+                mi::base::Handle<mi::neuraylib::IExpression_factory> expression_factory(
+                    editor.get_expression_factory());
+                MI_CHECK_EQUAL( supplied_factory, returned_factory.get());
+                MI_CHECK_EQUAL( !!supplied_factory, !!value_factory);
+                MI_CHECK_EQUAL( !!supplied_factory, !!expression_factory);
+                mi::Size length = 0;
+                MI_CHECK_EQUAL( 0, editor.get_array_length( "param0", length));
+                MI_CHECK_EQUAL( 2, length);
+            }
+        }
 
         mi::neuraylib::Argument_editor ae(
             transaction, "mdl::" TEST_MDL "::fd_deferred(int[N])_wrapper", mdl_factory);
@@ -840,6 +840,26 @@ void check_wrappers(
         result = ae.get_value( "param0", zero_size, s);
         MI_CHECK_EQUAL( 0, result);
         MI_CHECK_EQUAL( 45, s);
+
+        // Error precedence of the legacy overloads should survive forwarding through paths.
+        MI_CHECK_EQUAL( -1, ae_fail.get_value( "missing", s));
+        MI_CHECK_EQUAL( -1, ae_fail.set_value( "missing", 1));
+        MI_CHECK_EQUAL( -2, ae.get_value( "missing", zero_size, s));
+        MI_CHECK_EQUAL( -2, ae.set_value( mi::Size( 42), "missing", 1));
+        MI_CHECK_EQUAL( -3, ae.get_value( zero_size, mi::Size( 42), s));
+        MI_CHECK_EQUAL( -3, ae.set_value( "param0", mi::Size( 42), 1));
+        MI_CHECK_EQUAL( -5, ae.get_value( "param0", "missing", s));
+        MI_CHECK_EQUAL( -5, ae.set_value( zero_size, "missing", 1));
+        MI_CHECK_EQUAL( -5, ae.set_value( "param0", zero_size, "wrong type"));
+        MI_CHECK_EQUAL( 0, ae.get_value( "param0", zero_size, s));
+        MI_CHECK_EQUAL( 45, s);
+
+        MI_CHECK_EQUAL( 0, ae.set_call( "param0", "mdl::" TEST_MDL "::fc_deferred_constant"));
+        MI_CHECK_EQUAL( -4, ae.get_value( "param0", "missing", s));
+        MI_CHECK_EQUAL( -4, ae.get_array_length( "param0", length));
+        MI_CHECK_EQUAL( -2, ae.get_value( "missing", s));
+        MI_CHECK_EQUAL( -3, ae.set_value( "param0", zero_size, 1));
+        MI_CHECK_EQUAL( mi::neuraylib::IExpression::EK_CALL, ae.get_argument_kind( "param0"));
     }
 
     // check template functions (not supported without explicit arguments)
@@ -901,32 +921,620 @@ void check_wrappers(
     }
 }
 
+void check_argument_editor(
+    mi::neuraylib::ITransaction* transaction, mi::neuraylib::INeuray* neuray)
+{
+    using mi::neuraylib::Argument_editor;
+    using mi::neuraylib::Argument_path;
+
+    // Check Argument_path and Component constructors
+    static_assert( std::is_convertible<const char*, Argument_path>::value,
+        "Implicit conversion from a bare name");
+    static_assert( std::is_convertible<mi::Size, Argument_path>::value,
+        "Implicit conversion from a bare index");
+    static_assert( std::is_convertible<std::string, Argument_path>::value,
+        "Implicit conversion from an owned name");
+    static_assert( !std::is_constructible<Argument_path, double>::value,
+        "Only integral root indices");
+    static_assert( !std::is_constructible<Argument_path, void*>::value,
+        "No pointer root indices");
+    static_assert( !std::is_constructible<Argument_path::Component, double>::value,
+        "Only integral indices");
+    static_assert( !std::is_constructible<Argument_path::Component, void*>::value,
+        "No pointer indices");
+
+    // Check that empty components are invalid.
+    for( Argument_path::Component empty : {
+            Argument_path::Component( ""), Argument_path::Component( std::string{})}) {
+
+        MI_CHECK( !empty.is_index());
+        MI_CHECK( !empty.is_valid());
+        MI_CHECK( !empty.get_name());
+
+        Argument_path path;
+        path.append( empty);
+        MI_CHECK_EQUAL( 1, path.size());
+        MI_CHECK( !path[0].is_valid());
+    }
+
+    // Load a module to test the argument editor.
+    mi::base::Handle<mi::neuraylib::IMdl_factory> factory(
+        neuray->get_api_component<mi::neuraylib::IMdl_factory>());
+    mi::base::Handle<mi::neuraylib::IMdl_impexp_api> impexp(
+        neuray->get_api_component<mi::neuraylib::IMdl_impexp_api>());
+
+    const char* source = R"mdl(
+        mdl 1.9;
+        export enum Mode { first = 0, second = 1 };
+        export struct Layer {
+            float weight = 0.25;
+            float[2] samples = float[2](1.0, 2.0);
+            float3 tint = float3(0.1, 0.2, 0.3);
+            color col = color(0.4, 0.5, 0.6);
+            Mode[2] modes = Mode[2](first, first);
+        };
+        export struct Settings { Layer layer = Layer(); };
+        export float inspect(
+            Layer[<N>] layers = Layer[](Layer(), Layer(), Layer()),
+            Layer layer = Layer(),
+            Settings settings = Settings(),
+            float3x2 matrix = float3x2(1.0),
+            string label = "before",
+            uniform float scalar = 1.0,
+            uniform int[3] numbers = int[3](1, 2, 3),
+            float[<M>] values = float[](1.0, 2.0, 3.0)
+        ) = layers[0].weight;
+        export Settings make_settings() = Settings(Layer(weight: 0.9));
+        export uniform int[3] make_numbers() = int[3](1, 2, 3);
+    )mdl";
+    MI_CHECK_EQUAL( 0, impexp->load_module_from_string( transaction, "::argument_paths", source));
+
+    const char* inspect_name = "mdl::argument_paths::inspect(::argument_paths::Layer[N],"
+        "::argument_paths::Layer,::argument_paths::Settings,float3x2,string,float,int[3],float[M])";
+
+    do_create_function_call(
+        transaction, "mdl::argument_paths::make_settings()", "argument_path_settings");
+    do_create_function_call(
+        transaction, "mdl::argument_paths::make_numbers()", "argument_path_numbers");
+
+    for( bool intent_to_edit : {false, true}) {
+
+        const char* call_name = intent_to_edit ? "argument_paths_edit" : "argument_paths_access";
+        do_create_function_call( transaction, inspect_name, call_name);
+        Argument_editor ae( transaction, call_name, factory.get(), intent_to_edit);
+
+        MI_CHECK( ae.is_valid());
+        mi::Float32 value = 0.0f;
+        mi::Size length = 0;
+        mi::Size layer_index = ae.get_parameter_index( "layer");
+        Argument_path first_weight{0, 0, 0};
+        MI_CHECK_EQUAL( 0, ae.get_value( first_weight, value));
+        MI_CHECK_EQUAL( 0.25f, value);
+
+        // Bulk replacement accepts an array alias on a call root.
+        MI_CHECK_EQUAL( 0, ae.set_call( "numbers", "argument_path_numbers"));
+        mi::base::Handle<const mi::neuraylib::IExpression_list> arguments( ae.get_arguments());
+        mi::base::Handle<const mi::neuraylib::IExpression> numbers(
+            arguments->get_expression( "numbers"));
+        mi::base::Handle<const mi::neuraylib::IType> numbers_type( numbers->get_type());
+        MI_CHECK_EQUAL( mi::neuraylib::IType::TK_ALIAS, numbers_type->get_kind());
+        mi::Sint32 number_data[] = {4, 5, 6};
+        mi::Sint32 number_output[3] = {};
+        MI_CHECK_EQUAL( -5, ae.set_value( "numbers", number_data, 2));
+        MI_CHECK_EQUAL( mi::neuraylib::IExpression::EK_CALL, ae.get_argument_kind( "numbers"));
+        MI_CHECK_EQUAL( 0, ae.set_value( "numbers", number_data, 3));
+        MI_CHECK_EQUAL( mi::neuraylib::IExpression::EK_CONSTANT, ae.get_argument_kind( "numbers"));
+        MI_CHECK_EQUAL( 0, ae.get_value( "numbers", number_output, 3));
+        for( mi::Size i = 0; i < 3; ++i)
+            MI_CHECK_EQUAL( number_data[i], number_output[i]);
+        MI_CHECK_EQUAL( -5, ae.set_value( "scalar", number_data, 3));
+        MI_CHECK_EQUAL( 0, ae.get_value( "scalar", value));
+        MI_CHECK_EQUAL( 1.0f, value);
+
+        // Bulk assignment grows, shrinks, and empties deferred arrays, including size zero.
+        mi::Float32 value_data[] = {4.0f, 5.0f, 6.0f, 7.0f};
+        mi::Float32 value_output[4] = {};
+        for( mi::Size n : {4, 4, 2, 0, 0, 3}) {
+            MI_CHECK_EQUAL( 0, ae.set_value( "values", value_data, n));
+            MI_CHECK_EQUAL( 0, ae.get_array_length( "values", length));
+            MI_CHECK_EQUAL( n, length);
+            MI_CHECK_EQUAL( 0, ae.get_value( "values", value_output, n));
+            for( mi::Size i = 0; i < n; ++i)
+                MI_CHECK_EQUAL( value_data[i], value_output[i]);
+        }
+        MI_CHECK_EQUAL( -5, ae.set_value( "numbers", number_data, 0));
+        MI_CHECK_EQUAL( 0, ae.get_value( "numbers", number_output, 3));
+        for( mi::Size i = 0; i < 3; ++i)
+            MI_CHECK_EQUAL( number_data[i], number_output[i]);
+
+        // Single selectors implicitly construct paths and own their names.
+        std::string root_name = "scalar";
+        Argument_path owned_root = root_name;
+        Argument_path copied_root = root_name.c_str();
+        root_name = "missing";
+        MI_CHECK_EQUAL( 0, ae.set_value( std::string( "scalar"), 1.5f));
+        MI_CHECK_EQUAL( 0, ae.get_value( owned_root, value));
+        MI_CHECK_EQUAL( 1.5f, value);
+        MI_CHECK_EQUAL( 0, ae.get_value( copied_root, value));
+        MI_CHECK_EQUAL( 1.5f, value);
+        MI_CHECK_EQUAL( 0, ae.set_value( "scalar", 1.0f));
+        MI_CHECK_EQUAL( 0, ae.get_array_length( 0, length));
+        MI_CHECK_EQUAL( 3, length);
+        MI_CHECK_EQUAL( 0, ae.set_array_size( 0, 3));
+        MI_CHECK_EQUAL( -2, ae.get_value( nullptr, value));
+        MI_CHECK_EQUAL( -2, ae.set_value( -1, 1.0f));
+        MI_CHECK_EQUAL( -2, ae.get_array_length( -1, length));
+
+        // Braced paths accept mixed selectors and all-index paths, including zero components.
+        MI_CHECK_EQUAL( 0, ae.set_value( {"layers", 2, "weight"}, 0.5f));
+        MI_CHECK_EQUAL( 0, ae.get_value( {0, 2, 0}, value));
+        MI_CHECK_EQUAL( 0.5f, value);
+
+        // Owned names, reusable prefixes, and runtime path construction.
+        Argument_path prefix;
+        std::string name = "layers";
+        prefix.append( name.c_str()).append( mi::Size( 2));
+        name = "changed";
+        Argument_path weight = prefix;
+        weight.append( std::string( "weight"));
+        Argument_path sample = prefix;
+        sample.append( "samples").append( 0);
+        MI_CHECK_EQUAL( 2, prefix.size());
+        MI_CHECK_EQUAL( 0, ae.set_value( weight, 0.75f));
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{"layers", 2, "weight"}, value));
+        MI_CHECK_EQUAL( 0.75f, value);
+        MI_CHECK_EQUAL( 0, ae.get_value( first_weight, value));
+        MI_CHECK_EQUAL( 0.25f, value);
+        MI_CHECK_EQUAL( 0, ae.get_value( sample, value));
+        MI_CHECK_EQUAL( 1.0f, value);
+        Argument_path runtime;
+        for( const char* field : {"settings", "layer", "weight"})
+            runtime.append( field);
+        MI_CHECK_EQUAL( 0, ae.set_value( runtime, 0.6f));
+        MI_CHECK_EQUAL( 0, ae.get_value( runtime, value));
+        MI_CHECK_EQUAL( 0.6f, value);
+
+        // Each legacy component selector shape forwards to the same target.
+        MI_CHECK_EQUAL( 0, ae.set_value( layer_index, mi::Size( 0), 0.1f));
+        MI_CHECK_EQUAL( 0, ae.get_value( "layer", "weight", value));
+        MI_CHECK_EQUAL( 0.1f, value);
+        MI_CHECK_EQUAL( 0, ae.set_value( "layer", mi::Size( 0), 0.2f));
+        MI_CHECK_EQUAL( 0, ae.get_value( layer_index, "weight", value));
+        MI_CHECK_EQUAL( 0.2f, value);
+        MI_CHECK_EQUAL( 0, ae.set_value( layer_index, "weight", 0.3f));
+        MI_CHECK_EQUAL( 0, ae.get_value( "layer", mi::Size( 0), value));
+        MI_CHECK_EQUAL( 0.3f, value);
+        MI_CHECK_EQUAL( 0, ae.set_value( "layer", "weight", 0.4f));
+        MI_CHECK_EQUAL( 0, ae.get_value( layer_index, mi::Size( 0), value));
+        MI_CHECK_EQUAL( 0.4f, value);
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{layer_index, "weight"}, value));
+        MI_CHECK_EQUAL( 0.4f, value);
+
+        // Vector, color, and matrix components; aliases introduced by uniform modifiers.
+        for( const char* field : {"tint", "col"}) {
+            MI_CHECK_EQUAL( 0, ae.set_value( Argument_path{"layer", field, 1}, 0.8f));
+            MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{layer_index, field, 1}, value));
+            MI_CHECK_EQUAL( 0.8f, value);
+        }
+        MI_CHECK_EQUAL( 0, ae.set_value( Argument_path{"matrix", 2, 1}, 4.0f));
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{"matrix", 2, 1}, value));
+        MI_CHECK_EQUAL( 4.0f, value);
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{"matrix", 0, 0}, value));
+        MI_CHECK_EQUAL( 1.0f, value);
+
+        // Single-component lists also work with the existing name/index overloads.
+        MI_CHECK_EQUAL( 0, ae.set_value( {"scalar"}, 2.0f));
+        MI_CHECK_EQUAL( 0, ae.get_value( {ae.get_parameter_index( "scalar")}, value));
+        MI_CHECK_EQUAL( 2.0f, value);
+        MI_CHECK_EQUAL( 0, ae.set_value( ae.get_parameter_index( "scalar"), 3.0f));
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{"scalar"}, value));
+        MI_CHECK_EQUAL( 3.0f, value);
+
+        // String payloads remain unambiguous for both APIs.
+        const char* label = nullptr;
+        MI_CHECK_EQUAL( 0, ae.set_value( "label", "legacy"));
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{"label"}, label));
+        MI_CHECK_EQUAL_CSTR( "legacy", label);
+        MI_CHECK_EQUAL( 0, ae.set_value( {"label"}, "path"));
+        MI_CHECK_EQUAL( 0, ae.get_value( ae.get_parameter_index( "label"), label));
+        MI_CHECK_EQUAL_CSTR( "path", label);
+
+        mi::Float32 data[] = {3.0f, 4.0f};
+        mi::Float32 output[2] = {};
+        Argument_path samples{"layers", 2, "samples"};
+        MI_CHECK_EQUAL( 0, ae.set_value( {"layers", 2, "samples"}, data, 2));
+        MI_CHECK_EQUAL( 0, ae.get_value( {"layers", 2, "samples"}, output, 2));
+        MI_CHECK_EQUAL( 3.0f, output[0]);
+        MI_CHECK_EQUAL( 4.0f, output[1]);
+        MI_CHECK_EQUAL( -5, ae.set_value( samples, data, 1));
+        MI_CHECK_EQUAL( -5, ae.get_value( samples, output, 1));
+        MI_CHECK_EQUAL( -5, ae.set_array_size( {"layers", 2, "samples"}, 2));
+        MI_CHECK_EQUAL( -5, ae.set_array_size( samples, 3));
+        MI_CHECK_EQUAL( 0, ae.get_array_length( {"layers", 2, "samples"}, length));
+        MI_CHECK_EQUAL( 2, length);
+        MI_CHECK_EQUAL( 0, ae.get_value( weight, value));
+        MI_CHECK_EQUAL( 0.75f, value);
+
+        // A later failed element conversion must not install an earlier successful conversion.
+        mi::Sint32 modes[] = {1, 999};
+        mi::Sint32 mode_output[2] = {-1, -1};
+        Argument_path modes_path{"layers", 2, "modes"};
+        MI_CHECK_EQUAL( -5, ae.set_value( modes_path, modes, 2));
+        MI_CHECK_EQUAL( 0, ae.get_value( modes_path, mode_output, 2));
+        MI_CHECK_EQUAL( 0, mode_output[0]);
+        MI_CHECK_EQUAL( 0, mode_output[1]);
+
+        // Resizing the deferred array preserves retained elements and never happens implicitly.
+        MI_CHECK_EQUAL( -3, ae.set_value( Argument_path{"layers", 3, "weight"}, 1.0f));
+        MI_CHECK_EQUAL( 0, ae.set_array_size( {"layers"}, 4));
+        MI_CHECK_EQUAL( 0, ae.get_array_length( {mi::Uint32( 0)}, length));
+        MI_CHECK_EQUAL( 4, length);
+        MI_CHECK_EQUAL( 0, ae.get_value( weight, value));
+        MI_CHECK_EQUAL( 0.75f, value);
+        MI_CHECK_EQUAL( 0, ae.set_array_size( mi::Uint32( 0), 3));
+        MI_CHECK_EQUAL( 0, ae.get_array_length( Argument_path{0}, length));
+        MI_CHECK_EQUAL( 3, length);
+        MI_CHECK_EQUAL( 0, ae.get_value( weight, value));
+        MI_CHECK_EQUAL( 0.75f, value);
+
+        // Invalid selectors are diagnosed at the point where they are resolved.
+        std::initializer_list<Argument_path> invalid_roots = {
+            Argument_path{},
+            Argument_path{nullptr},
+            Argument_path{-1},
+            Argument_path{""},
+            Argument_path{std::string{}},
+            Argument_path{(std::numeric_limits<mi::Size>::max)()},
+            Argument_path{"missing"}};
+        for( Argument_path invalid : invalid_roots) {
+            MI_CHECK_EQUAL( -2, ae.get_value( invalid, value));
+            MI_CHECK_EQUAL( -2, ae.set_value( invalid, 1.0f));
+            MI_CHECK_EQUAL( -2, ae.get_array_length( invalid, length));
+            MI_CHECK_EQUAL( -2, ae.set_array_size( invalid, 1));
+        }
+
+        std::initializer_list<Argument_path> invalid_components = {
+            Argument_path{"layers", -1},
+            Argument_path{"layers", 99},
+            Argument_path{"layer", nullptr},
+            Argument_path{"layer", "missing"},
+            Argument_path{"layer", ""},
+            Argument_path{"layer", std::string{}},
+            Argument_path{"layers", 2, "samples", 2},
+            Argument_path{"matrix", 3, 0},
+            Argument_path{"matrix", 0, 2}};
+        for( Argument_path invalid : invalid_components) {
+            MI_CHECK_EQUAL( -3, ae.get_value( invalid, value));
+            MI_CHECK_EQUAL( -3, ae.set_value( invalid, 1.0f));
+            MI_CHECK_EQUAL( -3, ae.get_array_length( invalid, length));
+            MI_CHECK_EQUAL( -3, ae.set_array_size( invalid, 1));
+        }
+
+        std::initializer_list<Argument_path> unsuitable_paths = {
+            Argument_path{"layers", "weight"},
+            Argument_path{"scalar", ""},
+            Argument_path{"scalar", std::string{}},
+            Argument_path{"scalar", 0},
+            Argument_path{"layer", "weight", nullptr},
+            Argument_path{"layer", "weight", -1}};
+        for( Argument_path invalid : unsuitable_paths) {
+            MI_CHECK_EQUAL( -5, ae.get_value( invalid, value));
+            MI_CHECK_EQUAL( -5, ae.set_value( invalid, 1.0f));
+        }
+
+        MI_CHECK_EQUAL( -5, ae.set_value( weight, "wrong type"));
+        MI_CHECK_EQUAL( 0, ae.get_value( weight, value));
+        MI_CHECK_EQUAL( 0.75f, value);
+        MI_CHECK_EQUAL( -5, ae.get_array_length( weight, length));
+        MI_CHECK_EQUAL( -5, ae.set_array_size( weight, 1));
+        MI_CHECK_EQUAL( -5, ae.set_value( weight, data, 2));
+
+        // Calls are not evaluated. Failed edits preserve the call; successful edits replace it.
+        MI_CHECK_EQUAL( 0, ae.set_call( "settings", "argument_path_settings"));
+        MI_CHECK_EQUAL( -4, ae.get_value( runtime, value));
+        MI_CHECK_EQUAL( -4, ae.get_value( Argument_path{"settings", "missing"}, value));
+        MI_CHECK_EQUAL( -4, ae.get_array_length( Argument_path{"settings", "missing"}, length));
+        MI_CHECK_EQUAL( -3, ae.set_value( Argument_path{"settings", "missing"}, 1.0f));
+        MI_CHECK_EQUAL( mi::neuraylib::IExpression::EK_CALL, ae.get_argument_kind( "settings"));
+        MI_CHECK_EQUAL( 0, ae.set_value( runtime, 0.7f));
+        MI_CHECK_EQUAL( mi::neuraylib::IExpression::EK_CONSTANT, ae.get_argument_kind( "settings"));
+        MI_CHECK_EQUAL( 0, ae.get_value( runtime, value));
+        MI_CHECK_EQUAL( 0.7f, value);
+        MI_CHECK_EQUAL( 0, ae.get_value( Argument_path{"settings", "layer", "samples", 0}, value));
+        MI_CHECK_EQUAL( 0.0f, value); // Factory value, not the definition default of 1.0.
+    }
+
+    // Whole-array path operations share behavior with the existing deferred-array overloads.
+    Argument_editor array_editor( transaction,
+        "mdl::" TEST_MDL "::fd_deferred(int[N])_wrapper", factory.get());
+    mi::Sint32 data[] = {5, 6, 7};
+    mi::Sint32 output[3] = {};
+    mi::Size length = 0;
+    MI_CHECK_EQUAL( 0, array_editor.set_value( 0, data, 3));
+    MI_CHECK_EQUAL( 0, array_editor.get_value( 0, output, 3));
+    MI_CHECK_EQUAL( 0, array_editor.get_value( std::string( "param0"), output, 3));
+    char narrow_output[3] = {};
+    MI_CHECK_EQUAL( 0,
+        array_editor.get_value( Argument_path{"param0"}, narrow_output, mi::Size( 3)));
+    MI_CHECK_EQUAL( 7, narrow_output[2]);
+
+    MI_CHECK_EQUAL( 0, array_editor.set_value<int>( Argument_path{"param0"}, nullptr, mi::Size( 0)));
+    MI_CHECK_EQUAL( 0, array_editor.get_array_length( 0, length));
+    MI_CHECK_EQUAL( 0, length);
+
+    MI_CHECK_EQUAL( 0, array_editor.set_value( "param0", data, 3));
+    MI_CHECK_EQUAL( 0, array_editor.get_value( "param0", output, 3));
+    MI_CHECK_EQUAL( 7, output[2]);
+
+    MI_CHECK_EQUAL( 0, array_editor.set_array_size( Argument_path{"param0"}, 2));
+    MI_CHECK_EQUAL( 0, array_editor.get_value( Argument_path{0}, output, 2));
+    MI_CHECK_EQUAL( 5, output[0]);
+    MI_CHECK_EQUAL( 6, output[1]);
+
+    MI_CHECK_EQUAL( 0, array_editor.set_value( mi::Size( 0), data, 1));
+    MI_CHECK_EQUAL( 0, array_editor.get_array_length( Argument_path{"param0"}, length));
+    MI_CHECK_EQUAL( 1, length);
+
+    MI_CHECK_EQUAL( 0, array_editor.set_call( "param0", "mdl::" TEST_MDL "::fc_deferred_constant"));
+    MI_CHECK_EQUAL( -3, array_editor.set_value( Argument_path{0, 0}, 1));
+    MI_CHECK_EQUAL( mi::neuraylib::IExpression::EK_CALL, array_editor.get_argument_kind( "param0"));
+    MI_CHECK_EQUAL( 0, array_editor.set_value( Argument_path{0}, data, 3));
+    MI_CHECK_EQUAL( 0, array_editor.get_value( Argument_path{0}, output, 3));
+    MI_CHECK_EQUAL( 7, output[2]);
+
+    // Invalid argument editors.
+    Argument_editor invalid_editor( transaction, "missing", nullptr);
+    mi::Float32 value = 0;
+    MI_CHECK_EQUAL( -1, invalid_editor.get_value( Argument_path{}, value));
+    MI_CHECK_EQUAL( -1, invalid_editor.set_value( Argument_path{}, 1.0f));
+    MI_CHECK_EQUAL( -1, invalid_editor.get_value( Argument_path{}, output, 3));
+    MI_CHECK_EQUAL( -1, invalid_editor.set_value( Argument_path{}, data, 3));
+    MI_CHECK_EQUAL( -1, invalid_editor.get_array_length( Argument_path{}, length));
+    MI_CHECK_EQUAL( -1, invalid_editor.set_array_size( Argument_path{}, 1));
+}
+
+void check_color_space(
+    const mi::neuraylib::IColor_space* actual, const mi::neuraylib::IColor_space* expected)
+{
+    MI_CHECK( actual);
+    MI_CHECK( expected);
+    MI_CHECK_EQUAL( actual->get_red_primary().x, expected->get_red_primary().x);
+    MI_CHECK_EQUAL( actual->get_red_primary().y, expected->get_red_primary().y);
+    MI_CHECK_EQUAL( actual->get_green_primary().x, expected->get_green_primary().x);
+    MI_CHECK_EQUAL( actual->get_green_primary().y, expected->get_green_primary().y);
+    MI_CHECK_EQUAL( actual->get_blue_primary().x, expected->get_blue_primary().x);
+    MI_CHECK_EQUAL( actual->get_blue_primary().y, expected->get_blue_primary().y);
+    MI_CHECK_EQUAL( actual->get_white_point().x, expected->get_white_point().x);
+    MI_CHECK_EQUAL( actual->get_white_point().y, expected->get_white_point().y);
+    MI_CHECK_EQUAL( actual->get_gamma(), expected->get_gamma());
+    MI_CHECK_EQUAL( actual->get_linear_bias(), expected->get_linear_bias());
+    MI_CHECK_EQUAL( actual->get_adaptation_white_point().x, expected->get_adaptation_white_point().x);
+    MI_CHECK_EQUAL( actual->get_adaptation_white_point().y, expected->get_adaptation_white_point().y);
+    MI_CHECK_EQUAL_CSTR( actual->get_origin_identifier(), expected->get_origin_identifier());
+}
+
+void check_color_space(
+    const mi::neuraylib::IValue_struct* actual, const mi::neuraylib::IColor_space* expected)
+{
+    MI_CHECK( actual);
+    MI_CHECK( expected);
+    mi::base::Handle<const mi::neuraylib::IType_struct> type( actual->get_type());
+    MI_CHECK_EQUAL(
+        type->get_predefined_id(), mi::neuraylib::IType_struct::SID_COLOR_SPACE);
+
+    MI_CHECK_EQUAL( actual->get_size(), 7);
+    const char* field_names[] = {
+        "red_primary", "green_primary", "blue_primary", "white_point", "adaptation_white_point"};
+    const mi::Float32_2_struct expected_values[] = {
+        expected->get_red_primary(),
+        expected->get_green_primary(),
+        expected->get_blue_primary(),
+        expected->get_white_point(),
+        expected->get_adaptation_white_point()};
+    for( mi::Size i = 0; i < 5; ++i) {
+        mi::base::Handle<const mi::neuraylib::IValue_vector> value(
+            actual->get_field<const mi::neuraylib::IValue_vector>( field_names[i]));
+        MI_CHECK( value);
+        mi::base::Handle<const mi::neuraylib::IValue_float> x(
+            value->get_value<const mi::neuraylib::IValue_float>( 0));
+        mi::base::Handle<const mi::neuraylib::IValue_float> y(
+            value->get_value<const mi::neuraylib::IValue_float>( 1));
+        MI_CHECK_EQUAL( x->get_value(), expected_values[i].x);
+        MI_CHECK_EQUAL( y->get_value(), expected_values[i].y);
+    }
+
+    mi::base::Handle<const mi::neuraylib::IValue_float> gamma(
+        actual->get_field<const mi::neuraylib::IValue_float>( "gamma"));
+    mi::base::Handle<const mi::neuraylib::IValue_float> linear_bias(
+        actual->get_field<const mi::neuraylib::IValue_float>( "linear_bias"));
+    MI_CHECK_EQUAL( gamma->get_value(), expected->get_gamma());
+    MI_CHECK_EQUAL( linear_bias->get_value(), expected->get_linear_bias());
+    MI_CHECK_EQUAL_CSTR( actual->get_origin_identifier(), expected->get_origin_identifier());
+}
+
 void check_resources(
-    mi::neuraylib::ITransaction* transaction, mi::neuraylib::IMdl_factory* mdl_factory)
+    mi::neuraylib::ITransaction* transaction,
+    mi::neuraylib::IMdl_factory* mdl_factory,
+    mi::neuraylib::IImage_api* image_api)
 {
     mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
         mdl_factory->create_execution_context());
 
     {
+        mi::base::Handle<mi::neuraylib::IType_factory> tf(
+            mdl_factory->create_type_factory( transaction));
+        mi::base::Handle<mi::neuraylib::IValue_factory> vf(
+            mdl_factory->create_value_factory( transaction));
+
         // textures
         mi::base::Handle<mi::neuraylib::IValue_texture> texture;
         mi::neuraylib::IType_texture::Shape shape = mi::neuraylib::IType_texture::TS_2D;
+
+        auto check_color_space_origin = []( const mi::neuraylib::IValue_texture* texture,
+                                           const char* expected_origin_identifier) {
+            mi::base::Handle<const mi::neuraylib::IValue_struct> color_space(
+                texture->get_color_space());
+            MI_CHECK( color_space);
+            mi::base::Handle<const mi::neuraylib::IType_struct> type( color_space->get_type());
+            MI_CHECK_EQUAL(
+                type->get_predefined_id(), mi::neuraylib::IType_struct::SID_COLOR_SPACE);
+            if( expected_origin_identifier)
+                MI_CHECK_EQUAL_CSTR(
+                    color_space->get_origin_identifier(), expected_origin_identifier);
+            else
+                MI_CHECK( !color_space->get_origin_identifier());
+        };
+
+        // full color space, resolved resource
+        mi::base::Handle<mi::neuraylib::IColor_space> expected_color_space(
+            image_api->create_color_space(
+                { 0.11f, 0.12f },
+                { 0.21f, 0.22f },
+                { 0.31f, 0.32f },
+                { 0.41f, 0.42f },
+                1.8f,
+                0.09f,
+                { 0.3457f, 0.3585f },
+                "::color_space::test_factory"));
+        mi::base::Handle<mi::neuraylib::IColor_space> input_color_space(
+            image_api->create_color_space(
+                { 0.11f, 0.12f },
+                { 0.21f, 0.22f },
+                { 0.31f, 0.32f },
+                { 0.41f, 0.42f },
+                1.8f,
+                0.09f,
+                { 0.3457f, 0.3585f },
+                "::color_space::test_factory"));
+        MI_CHECK( expected_color_space);
+        MI_CHECK( input_color_space);
 
         texture = mdl_factory->create_texture(
             transaction,
             "/mdl_elements/resources/test.png",
             shape,
-            1.0f,
-            "R",
+            input_color_space.get(),
+            /*selector*/ nullptr,
             /*shared*/ false,
             context.get());
         MI_CHECK_CTX( context);
         MI_CHECK( texture);
-        MI_CHECK_EQUAL_CSTR( texture->get_file_path(), "/mdl_elements/resources/test.png");
-        MI_CHECK_EQUAL( texture->get_gamma(), 1.0f);
-        MI_CHECK_EQUAL_CSTR( texture->get_selector(), "R");
+        mi::base::Handle<const mi::neuraylib::IValue_struct> value_color_space(
+            texture->get_color_space());
+        check_color_space( value_color_space.get(), expected_color_space.get());
+        mi::base::Handle<const mi::neuraylib::ITexture> db_texture(
+            transaction->access<mi::neuraylib::ITexture>( texture->get_value()));
+        MI_CHECK( db_texture);
+        mi::base::Handle<const mi::neuraylib::IColor_space> db_color_space(
+            db_texture->get_color_space());
+        check_color_space( db_color_space.get(), expected_color_space.get());
+
+        // The input is borrowed and copied.
+        input_color_space->set_red_primary( { 0.51f, 0.52f });
+        input_color_space->set_green_primary( { 0.61f, 0.62f });
+        input_color_space->set_blue_primary( { 0.71f, 0.72f });
+        input_color_space->set_white_point( { 0.81f, 0.82f });
+        input_color_space->set_gamma( 2.4f);
+        input_color_space->set_linear_bias( 0.055f);
+        input_color_space->set_adaptation_white_point( { 0.3127f, 0.3290f });
+        input_color_space->set_origin_identifier( "::color_space::modified");
+        value_color_space = texture->get_color_space();
+        check_color_space( value_color_space.get(), expected_color_space.get());
+        db_color_space = db_texture->get_color_space();
+        check_color_space( db_color_space.get(), expected_color_space.get());
+
+        // full color space, unresolved resource
+        context->set_option( "resolve_resources", false);
+        texture = mdl_factory->create_texture(
+            transaction,
+            "/mdl_elements/resources/test.png",
+            shape,
+            expected_color_space.get(),
+            /*selector*/ nullptr,
+            /*shared*/ false,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK( texture);
+        MI_CHECK( !texture->get_value());
+        value_color_space = texture->get_color_space();
+        check_color_space( value_color_space.get(), expected_color_space.get());
+        context->set_option( "resolve_resources", true);
+
+        // Sharing uses numeric color space identity. The first origin identifier is retained.
+        mi::base::Handle<mi::neuraylib::IColor_space> other_origin(
+            image_api->create_color_space(
+                { 0.11f, 0.12f },
+                { 0.21f, 0.22f },
+                { 0.31f, 0.32f },
+                { 0.41f, 0.42f },
+                1.8f,
+                0.09f,
+                { 0.3457f, 0.3585f },
+                "::color_space::other_origin"));
+        mi::base::Handle<mi::neuraylib::IColor_space> different_color_space(
+            image_api->create_color_space(
+                { 0.11f, 0.12f },
+                { 0.21f, 0.22f },
+                { 0.31f, 0.32f },
+                { 0.41f, 0.42f },
+                1.9f,
+                0.09f,
+                { 0.3457f, 0.3585f },
+                "::color_space::different"));
+        mi::base::Handle<mi::neuraylib::IValue_texture> shared_texture(
+            mdl_factory->create_texture(
+                transaction,
+                "/mdl_elements/resources/test.png",
+                shape,
+                expected_color_space.get(),
+                /*selector*/ nullptr,
+                /*shared*/ true,
+                context.get()));
+        MI_CHECK_CTX( context);
+        MI_CHECK( shared_texture);
+        mi::base::Handle<mi::neuraylib::IValue_texture> shared_other_origin(
+            mdl_factory->create_texture(
+                transaction,
+                "/mdl_elements/resources/test.png",
+                shape,
+                other_origin.get(),
+                /*selector*/ nullptr,
+                /*shared*/ true,
+                context.get()));
+        MI_CHECK_CTX( context);
+        MI_CHECK( shared_other_origin);
+        MI_CHECK_EQUAL_CSTR( shared_texture->get_value(), shared_other_origin->get_value());
+        value_color_space = shared_other_origin->get_color_space();
+        check_color_space( value_color_space.get(), expected_color_space.get());
+
+        mi::base::Handle<mi::neuraylib::IValue_texture> shared_different_color_space(
+            mdl_factory->create_texture(
+                transaction,
+                "/mdl_elements/resources/test.png",
+                shape,
+                different_color_space.get(),
+                /*selector*/ nullptr,
+                /*shared*/ true,
+                context.get()));
+        MI_CHECK_CTX( context);
+        MI_CHECK( shared_different_color_space);
+        MI_CHECK_NOT_EQUAL_CSTR(
+            shared_texture->get_value(), shared_different_color_space->get_value());
 
         texture = mdl_factory->create_texture(
+            transaction,
+            "/mdl_elements/resources/test.png",
+            shape,
+            static_cast<const mi::neuraylib::IColor_space*>( nullptr),
+            /*selector*/ nullptr,
+            /*shared*/ false,
+            context.get());
+        MI_CHECK_CTX_CODE( context, -1);
+        MI_CHECK( !texture);
+        context->clear_messages();
+
+        // Test of deprecated method. Representative legacy gamma overload, mapped to cs_g22_rec709.
+        texture = mdl_factory->deprecated_create_texture(
             transaction,
             "/test_archives/test_in_archive.png",
             shape,
@@ -937,14 +1545,19 @@ void check_resources(
         MI_CHECK_CTX( context);
         MI_CHECK( texture);
         MI_CHECK_EQUAL_CSTR( texture->get_file_path(), "/test_archives/test_in_archive.png");
-        MI_CHECK_EQUAL( texture->get_gamma(), 2.2f);
+        MI_CHECK_EQUAL( texture->deprecated_get_gamma(), 2.2f);
         MI_CHECK_EQUAL_CSTR( texture->get_selector(), "G");
+        check_color_space_origin( texture.get(), "::color_space::cs_g22_rec709");
+
+        mi::base::Handle<mi::neuraylib::IColor_space> some_color_space(
+            image_api->create_color_space( 0.0f));
+        MI_CHECK( some_color_space);
 
         texture = mdl_factory->create_texture(
             /*transaction*/ nullptr,
             "/mdl_elements/resources/test.png",
             shape,
-            0.0f,
+            some_color_space.get(),
             /*selector*/ nullptr,
             /*shared*/ false,
             context.get());
@@ -956,7 +1569,7 @@ void check_resources(
             transaction,
             /*file_path*/ nullptr,
             shape,
-            0.0f,
+            some_color_space.get(),
             /*selector*/ nullptr,
             /*shared*/ false,
             context.get());
@@ -968,7 +1581,7 @@ void check_resources(
             transaction,
             "mdl_elements/resources/test.png",
             shape,
-            0.0f,
+            some_color_space.get(),
             /*selector*/ nullptr,
             /*shared*/ false,
             context.get());
@@ -980,7 +1593,7 @@ void check_resources(
             transaction,
             "/mdl_elements/resources/test.ies",
             shape,
-            0.0f,
+            some_color_space.get(),
             /*selector*/ nullptr,
             /*shared*/ false,
             context.get());
@@ -992,7 +1605,7 @@ void check_resources(
             transaction,
             "/mdl_elements/resources/non-existing.png",
             shape,
-            0.0f,
+            some_color_space.get(),
             /*selector*/ nullptr,
             /*shared*/ false,
             context.get());
@@ -1006,7 +1619,7 @@ void check_resources(
             transaction,
             "/mdl_elements/resources/test.png",
             shape,
-            0.0f,
+            some_color_space.get(),
             "X",
             /*shared*/ false,
             context.get());
@@ -1018,7 +1631,7 @@ void check_resources(
             transaction,
             "/mdl_elements/resources/test.dds",
             shape,
-            0.0f,
+            some_color_space.get(),
             "X",
             /*shared*/ false,
             context.get());
@@ -1231,6 +1844,113 @@ void check_resources2(
         ok = image->set_from_canvas( canvas.get(), "whatever");
         MI_CHECK( ok);
         MI_CHECK_EQUAL_CSTR( image->get_selector(), "whatever");
+    }
+}
+
+void check_thumbnails( mi::neuraylib::ITransaction* transaction, mi::neuraylib::INeuray* neuray)
+{
+    mi::base::Handle<mi::neuraylib::IMdl_impexp_api> mdl_impexp_api(
+        neuray->get_api_component<mi::neuraylib::IMdl_impexp_api>());
+    mi::base::Handle<mi::neuraylib::IMdl_factory> mdl_factory(
+        neuray->get_api_component<mi::neuraylib::IMdl_factory>());
+    mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+        mdl_factory->create_execution_context());
+
+    fs::path root = fs::u8path( DIR_PREFIX);
+    fs::path package = root / "thumbnail_tests" / "pkg";
+    fs::create_directories( package);
+    fs::path image
+        = fs::u8path( MI::TEST::mi_src_path( "io/scene/mdl_elements/resources/test.png"));
+    for( const char* name : {
+        "thumbnail_local.png",
+        "thumbnail_tests/pkg/thumbnail_local.png",
+        "thumbnail_tests/pkg/.thumbnail.png",
+        "thumbnail_tests/parent.png",
+        "thumbnail_tests/absolute.png"})
+        MI_CHECK( fs::copy_file( image, root / name));
+
+    struct Data {
+        const char* name;
+        const char* annotation;
+        const char* expected;
+        bool legacy_only;
+    };
+    Data data[] = {
+        { "fd_bare", "thumbnail_local.png", "thumbnail_tests/pkg/thumbnail_local.png", false },
+        { "fd_dot", "./thumbnail_local.png", "thumbnail_tests/pkg/thumbnail_local.png", false },
+        { "fd_hidden", ".thumbnail.png", "thumbnail_tests/pkg/.thumbnail.png", false },
+        { "fd_parent", "../parent.png", "thumbnail_tests/parent.png", false },
+        { "fd_absolute", "/thumbnail_tests/absolute.png", "thumbnail_tests/absolute.png", false },
+        { "fd_retry", "thumbnail_tests/absolute.png", "thumbnail_tests/absolute.png", true },
+        { "fd_no_retry", "./thumbnail_tests/absolute.png", nullptr, false },
+        { "fd_missing", "missing.png", nullptr, false },
+        { "fd_no_annotation", nullptr, nullptr, false }
+    };
+
+    for( int minor_version : { 5, 6 }) {
+        std::string name = "v" + std::to_string( minor_version);
+        std::string module_name = "::thumbnail_tests::pkg::" + name;
+        std::string late_image = name + "_late.png";
+        {
+            std::ofstream module( package / (name + ".mdl"));
+            module << "mdl 1." << minor_version << ";\n";
+            module << "import ::anno::*;\n";
+
+            // Generate functions with thumbnails from \c data (independent of \c minor_version).
+            for( const auto& d : data) {
+                module << "export float " << d.name << "()";
+                if( d.annotation)
+                    module << " [[ anno::thumbnail(\"" << d.annotation << "\") ]]";
+                module << " { return 0.0; }\n";
+            }
+
+            // Generate functions with thumbnails that depend on \c minor_version.
+            module << "export float fd_legacy() { return 0.0; }\n"
+                      "export float fd_legacy_missing()"
+                      " [[ anno::thumbnail(\"missing.png\") ]] { return 0.0; }\n"
+                      "export float fd_late() [[ anno::thumbnail(\""
+                   << late_image << "\") ]] { return 0.0; }\n";
+            MI_CHECK( module.good());
+        }
+
+        // Prepare thumbnails that depend on \c minor_version.
+        for( const char* definition : { "fd_legacy", "fd_legacy_missing" })
+            MI_CHECK( fs::copy_file( image, package / (name + "." + definition + ".png")));
+
+        MI_CHECK_EQUAL( 0,
+            mdl_impexp_api->load_module( transaction, module_name.c_str(), context.get()));
+        MI_CHECK_CTX( context);
+
+        auto check = [&]( const char* definition, const fs::path& expected) {
+            std::string db_name = "mdl" + module_name + "::" + definition + "()";
+            mi::base::Handle<const mi::neuraylib::IFunction_definition> fd(
+                transaction->access<mi::neuraylib::IFunction_definition>( db_name.c_str()));
+            MI_CHECK( fd);
+            const char* thumbnail = fd->get_thumbnail();
+            if( expected.empty()) {
+                MI_CHECK( !thumbnail);
+            } else {
+                MI_CHECK( thumbnail);
+                MI_CHECK( fs::equivalent( fs::u8path( thumbnail), expected));
+            }
+        };
+
+        // Check thumbnails from \c data (independent of \c minor_version).
+        for( const auto& d : data) {
+            fs::path expected;
+            if( d.expected && (!d.legacy_only || minor_version == 5))
+                expected = root / d.expected;
+            check( d.name, expected);
+        }
+
+        // Check thumbnails that depent on \c minor_version.
+        for( const char* definition : { "fd_legacy", "fd_legacy_missing" })
+            check( definition, package / (name + "." + definition + ".png"));
+
+        // Check that resolving happens during access, not module loading.
+        check( "fd_late", {});
+        MI_CHECK( fs::copy_file( image, package / late_image));
+        check( "fd_late", package / late_image);
     }
 }
 
@@ -1680,6 +2400,19 @@ void check_immutable_defaults(
         defaults->get_expression<mi::neuraylib::IExpression_call>( "param0"));
     const char* param0_default_call = param0_default->get_call();
 
+    // Editor immutability takes precedence over invalid roots and components.
+    for( bool intent_to_edit : {false, true}) {
+        mi::neuraylib::Argument_editor ae(
+            transaction, param0_default_call, mdl_factory, intent_to_edit);
+        mi::Sint32 data[] = {1};
+        MI_CHECK_EQUAL( -4, ae.set_value( "missing", 1));
+        MI_CHECK_EQUAL( -4, ae.set_value( mi::Size( 99), "missing", 1));
+        MI_CHECK_EQUAL( -4, ae.set_array_size( "missing", 1));
+        MI_CHECK_EQUAL( -4, ae.set_value( mi::neuraylib::Argument_path{}, 1));
+        MI_CHECK_EQUAL( -4, ae.set_value( mi::neuraylib::Argument_path{"missing"}, data, 1));
+        MI_CHECK_EQUAL( -4, ae.set_array_size( mi::neuraylib::Argument_path{}, 1));
+    }
+
     // Setting the param0 argument of the referenced function call should fail.
     mi::base::Handle<mi::neuraylib::IFunction_call> fc(
         transaction->edit<mi::neuraylib::IFunction_call>( param0_default_call));
@@ -1798,6 +2531,27 @@ void check_annotations(
         MI_CHECK_EQUAL( ad->get_parameter_count(), 1);
         MI_CHECK_EQUAL( ad->get_parameter_index( "description"), 0);
         MI_CHECK_EQUAL_CSTR( ad->get_parameter_name( 0), "description");
+
+        annos = module->get_constant_annotations();
+        MI_CHECK( annos);
+        MI_CHECK_EQUAL( 1, annos->get_size());
+
+        const char* constant_name = "::" TEST_MDL "::some_constant";
+        MI_CHECK_EQUAL_CSTR( constant_name, annos->get_name( zero_size));
+        MI_CHECK_EQUAL( zero_size, annos->get_index( constant_name));
+        MI_CHECK_EQUAL( mi::Size( -1), annos->get_index( "::" TEST_MDL "::does_not_exist"));
+
+        block = annos->get_annotation_block( constant_name);
+        MI_CHECK( block);
+        MI_CHECK_EQUAL( 1, block->get_size());
+
+        anno = block->get_annotation( zero_size);
+        MI_CHECK_EQUAL_CSTR( "::anno::description(string)", anno->get_name());
+        args = anno->get_arguments();
+        MI_CHECK_EQUAL( 1, args->get_size());
+        arg = args->get_expression<mi::neuraylib::IExpression_constant>( "description");
+        value_string = arg->get_value<mi::neuraylib::IValue_string>();
+        MI_CHECK_EQUAL_CSTR( "constant annotation", value_string->get_value());
     }
     {
         // check block of a function definition
@@ -3177,7 +3931,7 @@ void run_tests( mi::neuraylib::INeuray* neuray)
     mi::base::Handle<mi::neuraylib::IMdl_configuration> mdl_configuration(
         neuray->get_api_component<mi::neuraylib::IMdl_configuration>());
     mi::base::Handle<mi::neuraylib::IMdl_entity_resolver> resolver(
-        mdl_configuration->get_entity_resolver());
+        mdl_configuration->get_builtin_entity_resolver());
     MI_CHECK( !resolver);
 
     MI_CHECK_EQUAL( 0, neuray->start());
@@ -3196,6 +3950,8 @@ void run_tests( mi::neuraylib::INeuray* neuray)
 
         mi::base::Handle<mi::neuraylib::IMdl_factory> mdl_factory(
             neuray->get_api_component<mi::neuraylib::IMdl_factory>());
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            neuray->get_api_component<mi::neuraylib::IImage_api>());
 
         // Required by check_mdl_export_reimport().
         mi::base::Handle<mi::neuraylib::IMdl_compiler> mdl_compiler(
@@ -3223,8 +3979,10 @@ void run_tests( mi::neuraylib::INeuray* neuray)
         check_deferred_arrays( transaction.get(), mdl_factory.get());
         check_set_get_value( transaction.get(), mdl_factory.get());
         check_wrappers( transaction.get(), mdl_factory.get()); // after check_deferred_arrays()
-        check_resources( transaction.get(), mdl_factory.get());
+        check_argument_editor( transaction.get(), neuray);
+        check_resources( transaction.get(), mdl_factory.get(), image_api.get());
         check_resources2( transaction.get(), neuray);
+        check_thumbnails( transaction.get(), neuray);
         check_cycles( transaction.get(), mdl_factory.get());
         check_uniform_auto_varying( transaction.get(), mdl_factory.get());
         check_analyze_uniform( transaction.get(), mdl_factory.get());

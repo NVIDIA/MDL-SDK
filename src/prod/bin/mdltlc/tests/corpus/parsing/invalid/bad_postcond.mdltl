@@ -1,0 +1,8 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Bad_postcond topdown {
+    bsdf() --> bsdf();
+    postcond nonode(); // expect-error: expected identifier
+}

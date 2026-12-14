@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -270,8 +246,7 @@ const Mdl_resolved_resource_element_impl* Mdl_resolved_resource_impl::get_elemen
 Core_entity_resolver_impl::Core_entity_resolver_impl(
     mi::mdl::IMDL* mdl, mi::neuraylib::IMdl_entity_resolver* resolver)
   : m_mdl( mdl, mi::base::DUP_INTERFACE),
-    m_resolver( resolver, mi::base::DUP_INTERFACE),
-    m_messages( m_mdl->get_mdl_allocator(), /*owner_fname*/ "")
+    m_resolver( resolver, mi::base::DUP_INTERFACE)
 {
 }
 
@@ -306,10 +281,9 @@ mi::mdl::IMDL_import_result* Core_entity_resolver_impl::resolve_module(
         pos_column,
         context.get()));
 
-    // TODO This is not thread-safe w.r.t access_messages() and the use of its return value.
-    // But the mi::mdl interface wants the messages separately from the actual call.
-    m_messages.clear_messages();
-    convert_messages( mdl_context, m_messages);
+    mi::mdl::Messages_impl& messages = get_messages();
+    messages.clear();
+    convert_messages( mdl_context, messages);
 
     if( !result)
         return nullptr;
@@ -383,10 +357,9 @@ mi::mdl::IMDL_resource_set* Core_entity_resolver_impl::resolve_resource_file_nam
         pos_column,
         context.get()));
 
-    // TODO This is not thread-safe w.r.t access_messages() and the use of its return value.
-    // But the mi::mdl interface wants the messages separately from the actual call.
-    m_messages.clear_messages();
-    convert_messages( mdl_context, m_messages);
+    mi::mdl::Messages_impl& messages = get_messages();
+    messages.clear();
+    convert_messages( mdl_context, messages);
 
     if( !result)
         return nullptr;
@@ -487,7 +460,14 @@ mi::mdl::IMDL_resource_set* Core_entity_resolver_impl::resolve_resource_file_nam
 
 const mi::mdl::Messages& Core_entity_resolver_impl::access_messages() const
 {
-    return m_messages;
+    return get_messages();
+}
+
+mi::mdl::Messages_impl& Core_entity_resolver_impl::get_messages() const
+{
+    std::lock_guard<std::mutex> lock( m_messages_mutex);
+    return m_messages.try_emplace(
+        std::this_thread::get_id(), m_mdl->get_mdl_allocator(), /*owner_fname*/ "").first->second;
 }
 
 Core_mdl_import_result_impl::Core_mdl_import_result_impl(

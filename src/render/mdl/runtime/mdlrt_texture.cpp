@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /** \file
  ** \brief
@@ -33,9 +9,11 @@
 
 #include "i_mdlrt_texture.h"
 
+#include <algorithm>
 #include <math.h>
 
 #include <mi/math/color.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/iimage.h>
 #include <io/image/image/i_image.h>
 #include <io/image/image/i_image_mipmap.h>
@@ -43,6 +21,7 @@
 #include <io/scene/texture/i_texture.h>
 #include <io/scene/dbimage/i_dbimage.h>
 #include <base/data/db/i_db_access.h>
+#include <base/lib/log/i_log_logger.h>
 
 namespace MI {
 namespace MDLRT {
@@ -50,43 +29,6 @@ namespace MDLRT {
 //-------------------------------------------------------------------------------------------------
 
 namespace {
-
-float gamma_func(const float f, const float gamma_val)
-{
-    return f <= 0.0f ? 0.0f : powf(f, gamma_val);
-}
-
-void apply_gamma1(mi::math::Color &c, const float gamma_val)
-{
-    if (gamma_val != 1.0f)
-        c.r = gamma_func(c.r, gamma_val);
-}
-
-void apply_gamma2(mi::math::Color &c, const float gamma_val)
-{
-    if (gamma_val != 1.0f) {
-        c.r = gamma_func(c.r, gamma_val);
-        c.g = gamma_func(c.g, gamma_val);
-    }
-}
-
-void apply_gamma3(mi::math::Color &c, const float gamma_val)
-{
-    if (gamma_val != 1.0f) {
-        c.r = gamma_func(c.r, gamma_val);
-        c.g = gamma_func(c.g, gamma_val);
-        c.b = gamma_func(c.b, gamma_val);
-    }
-}
-
-void apply_gamma4(mi::math::Color &c, const float gamma_val)
-{
-    if (gamma_val != 1.0f) {
-        c.r = gamma_func(c.r, gamma_val);
-        c.g = gamma_func(c.g, gamma_val);
-        c.b = gamma_func(c.b, gamma_val);
-    }
-}
 
 float saturate(const float f)
 {
@@ -227,7 +169,6 @@ mi::Float32_4 interpolate_biquintic(
     const mi::Float32_2 &crop_w,
     const mi::Float32_3 &texo,
     const bool smootherstep,
-    const float gamma_val,
     const unsigned int layer_offset = 0)
 {
     if (texture_res.x == 0 || texture_res.y == 0)
@@ -323,14 +264,6 @@ mi::Float32_4 interpolate_biquintic(
         canvas.lookup(c[2], texi.x, texi.w, z_layer);
         canvas.lookup(c[3], texi.z, texi.w, z_layer);
 
-        if(gamma_val != 1.0f) {
-            for (unsigned int j = 0; j < 4; ++j) {
-                c[j].r = gamma_func(c[j].r, gamma_val);
-                c[j].g = gamma_func(c[j].g, gamma_val);
-                c[j].b = gamma_func(c[j].b, gamma_val);
-            }
-        }
-
         col = c[0] * st.x + c[1] * st.y + c[2] * st.z + c[3] * st.w;
         rgba = mi::Float32_4(col.r, col.g, col.b, col.a);
 
@@ -348,12 +281,33 @@ mi::Float32_4 interpolate_biquintic(
     return rgba;
 }
 
-// Converts \p input to a floating-point pixel type with gamma 1.0.
-//
-// \param gamma   The gamma value of \p input (might be different from input->get_gamma() if
-//                overridden on the texture).
-mi::neuraylib::ICanvas* convert_to_fp_type_with_linear_gamma(
-    IMAGE::Image_module* image_module, const mi::neuraylib::ICanvas* input, mi::Float32 gamma)
+mi::base::Handle<mi::neuraylib::IColor_space> create_color_space(
+    IMAGE::Image_module* image_module, const TEXTURE::Color_space& color_space)
+{
+    return mi::base::make_handle(image_module->create_color_space(
+        color_space.red_primary,
+        color_space.green_primary,
+        color_space.blue_primary,
+        color_space.white_point,
+        color_space.gamma,
+        color_space.linear_bias,
+        color_space.adaptation_white_point,
+        color_space.origin_identifier.empty() ? nullptr : color_space.origin_identifier.c_str()));
+}
+
+const TEXTURE::Color_space& get_operating_color_space()
+{
+    static const TEXTURE::Color_space color_space =
+        TEXTURE::Color_space::create_lin_rec709();
+    return color_space;
+}
+
+// Converts \p input to a floating-point pixel type and, unless it is data, converts it into the
+// operating color space before any filtering or mipmap generation.
+mi::neuraylib::ICanvas* convert_to_operating_color_space(
+    IMAGE::Image_module* image_module,
+    const mi::neuraylib::ICanvas* input,
+    const TEXTURE::Color_space& source_color_space)
 {
     // Choose floating-point pixel type.
     IMAGE::Pixel_type pixel_type = IMAGE::convert_pixel_type_string_to_enum(input->get_type());
@@ -361,14 +315,11 @@ mi::neuraylib::ICanvas* convert_to_fp_type_with_linear_gamma(
         case IMAGE::PT_RGB:
         case IMAGE::PT_RGBE:
         case IMAGE::PT_RGB_16:
-        case IMAGE::PT_FLOAT32_2:
-        case IMAGE::PT_FLOAT32_3:
             pixel_type = IMAGE::PT_RGB_FP;
             break;
         case IMAGE::PT_RGBA:
         case IMAGE::PT_RGBEA:
         case IMAGE::PT_RGBA_16:
-        case IMAGE::PT_FLOAT32_4:
             pixel_type = IMAGE::PT_COLOR;
             break;
         case IMAGE::PT_SINT8:
@@ -378,19 +329,33 @@ mi::neuraylib::ICanvas* convert_to_fp_type_with_linear_gamma(
         case IMAGE::PT_RGB_FP:
         case IMAGE::PT_COLOR:
         case IMAGE::PT_FLOAT32:
+        case IMAGE::PT_FLOAT32_2:
+        case IMAGE::PT_FLOAT32_3:
+        case IMAGE::PT_FLOAT32_4:
             // no change necessary
             break;
         case IMAGE::PT_UNDEF:
             ASSERT(M_BACKENDS, false);
-            break;
+            return nullptr;
     }
 
     mi::base::Handle<mi::neuraylib::ICanvas> result(
         image_module->convert_canvas(input, pixel_type));
-    result->set_gamma(gamma);
-    image_module->adjust_gamma(result.get(), 1.0f);
-    result->retain();
-    return result.get();
+    if (!result)
+        return nullptr;
+
+    mi::base::Handle<mi::neuraylib::IColor_space> source(
+        create_color_space(image_module, source_color_space));
+    result->set_color_space(source.get());
+
+    if (!source_color_space.is_data()) {
+        mi::base::Handle<mi::neuraylib::IColor_space> target(
+            create_color_space(image_module, get_operating_color_space()));
+        if (image_module->convert_color_space(result.get(), target.get()) != 0)
+            return nullptr;
+    }
+
+    return result.extract();
 }
 
 } // namespace
@@ -407,8 +372,7 @@ mi::Size Texture::get_frame_id(mi::Float32 frame) const
         return static_cast<mi::Size>(-1);
 
     mi::Size f = static_cast<mi::Size>(floorf(frame));
-    auto it = m_frame_number_to_id.find(f);
-    return it != m_frame_number_to_id.end() ? it->second : static_cast<mi::Size>(-1);
+    return find_frame_id(f);
 }
 
 std::pair<mi::Size, mi::Size> Texture::get_frame_ids(mi::Float32 frame) const
@@ -417,18 +381,30 @@ std::pair<mi::Size, mi::Size> Texture::get_frame_ids(mi::Float32 frame) const
         return std::make_pair<mi::Size, mi::Size>( 0, 0);
 
     // important to return invalid IDs for both values
-    if (frame < m_frame_number_to_id.begin()->first || frame > m_frame_number_to_id.rbegin()->first)
+    if (m_frame_number_to_id.empty()
+        || frame < m_frame_number_to_id.data()[0].first
+        || frame > m_frame_number_to_id.data()[m_frame_number_to_id.size()-1].first)
         return std::make_pair<mi::Size, mi::Size>( -1,  -1);
 
-    mi::Size f = static_cast<mi::Size>(floorf(frame));
-    auto f_it = m_frame_number_to_id.find(f);
-    mi::Size f_id = f_it != m_frame_number_to_id.end() ? f_it->second : static_cast<mi::Size>(-1);
-
-    mi::Size c = static_cast<mi::Size>(ceilf(frame));
-    auto c_it = m_frame_number_to_id.find(c);
-    mi::Size c_id = c_it != m_frame_number_to_id.end() ? c_it->second : static_cast<mi::Size>(-1);
+    mi::Size f_id = find_frame_id(static_cast<mi::Size>(floorf(frame)));
+    mi::Size c_id = find_frame_id(static_cast<mi::Size>(ceilf(frame)));
 
     return std::make_pair( f_id, c_id);
+}
+
+mi::Size Texture::find_frame_id(mi::Size frame_number) const
+{
+    const std::pair<mi::Size, mi::Size>* begin = m_frame_number_to_id.data();
+    const std::pair<mi::Size, mi::Size>* end   = begin + m_frame_number_to_id.size();
+    const std::pair<mi::Size, mi::Size>* it    = std::lower_bound(
+        begin, end, frame_number,
+        [](const std::pair<mi::Size, mi::Size>& p, mi::Size n) { return p.first < n; });
+    return it != end && it->first == frame_number ? it->second : static_cast<mi::Size>(-1);
+}
+
+void Texture::sort_frame_numbers()
+{
+    std::sort(m_frame_number_to_id.begin(), m_frame_number_to_id.end());
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -436,6 +412,7 @@ std::pair<mi::Size, mi::Size> Texture::get_frame_ids(mi::Float32 frame) const
 Texture_2d::Texture_2d(
     const DB::Typed_tag<TEXTURE::Texture>& tag,
     bool use_derivatives,
+    const TEXTURE::Color_space& source_color_space,
     DB::Transaction* transaction)
   : m_use_derivatives(use_derivatives)
 {
@@ -453,6 +430,16 @@ Texture_2d::Texture_2d(
     m_is_valid = image->is_valid();
     if (!m_is_valid)
         return;
+
+    if (!image->is_loaded()) {
+        const std::string& name = image->get_mdl_file_path();
+        MI_ASSERT( !name.empty());
+        LOG::mod_log->error(M_BACKENDS, LOG::Mod_log::C_IO,
+            "The texture \"%s\" has not been loaded. The builtin resource handler will not "
+            "produce correct results in this mode. Either use \"load_resources=true\" or "
+            "\"use_builtin_resource_handler=false\".",
+            name.c_str());
+    }
 
     // Just to accelerate the get_mipmap() calls below
     DB::Access<DBIMAGE::Image_impl> image_impl(image->get_impl_tag(), transaction);
@@ -481,29 +468,28 @@ Texture_2d::Texture_2d(
 
             Uvtile& uvtile = frame.m_uvtiles[j];
 
-            uvtile.m_gamma = texture->get_effective_gamma(transaction, i, j);
-            if (uvtile.m_gamma <= 0.0f)
-                uvtile.m_gamma = 0.0f;
-
             uvtile.m_canvas.resize(1);
             uvtile.m_resolution.resize(1);
 
             mi::base::Handle<const IMAGE::IMipmap> mipmap(image_impl->get_mipmap(i, j));
             mi::base::Handle<const mi::neuraylib::ICanvas> canvas(mipmap->get_level(/*level*/ 0));
 
-            // Convert to linear gamma first if derivatives are enabled. TODO For non-derivative
-            // mode, the gamma is still (incorrectly) applied after filtering.
-            if (use_derivatives && uvtile.m_gamma != 1.0f) {
-                canvas = convert_to_fp_type_with_linear_gamma(
-                    image_module.get(), canvas.get(), uvtile.m_gamma);
-                uvtile.m_gamma = 1.0f;
+            TEXTURE::Color_space effective_source = source_color_space;
+            if (effective_source.is_metadata() || effective_source.is_legacy())
+                effective_source = texture->get_effective_color_space(transaction, i, j);
+
+            canvas = convert_to_operating_color_space(
+                image_module.get(), canvas.get(), effective_source);
+            if (!canvas) {
+                m_is_valid = false;
+                return;
             }
 
             uvtile.m_canvas[0] = IMAGE::Access_canvas(canvas.get(), true);
             uvtile.m_resolution[0] = mi::Uint32_3(
                 canvas->get_resolution_x(), canvas->get_resolution_y(), 0);
 
-            if (!use_derivatives)
+            if (!m_use_derivatives)
                 continue;
 
             std::vector<mi::base::Handle<mi::neuraylib::ICanvas>> mipmaps;
@@ -524,8 +510,9 @@ Texture_2d::Texture_2d(
         }
 
         mi::Size frame_number = image->get_frame_number(i);
-        m_frame_number_to_id[frame_number] = i;
+        m_frame_number_to_id.emplace_back(frame_number, i);
     }
+    sort_frame_numbers();
 }
 
 mi::Uint32_2 Texture_2d::get_resolution(const mi::Sint32_2& uv_tile, mi::Float32 frame_param) const
@@ -667,7 +654,7 @@ mi::Float32_4 Texture_2d::lookup_float4_frame(
         uvtile.m_resolution[0],
         wrap_u, wrap_v, mi::mdl::stdlib::wrap_repeat,
         crop_uv, crop_w,
-        coords, /*smootherstep*/ true, uvtile.m_gamma);
+        coords, /*smootherstep*/ true);
 }
 
 mi::Float32_4 Texture_2d::lookup_deriv_float4(
@@ -775,7 +762,7 @@ mi::Float32_4 Texture_2d::lookup_deriv_float4_frame(
             uvtile.m_resolution[0],
             wrap_u, wrap_v, mi::mdl::stdlib::wrap_repeat,
             crop_uv, crop_w,
-            coords, /*smootherstep*/ true, 1.0f);
+            coords, /*smootherstep*/ true);
     }
 
     if (level >= n_levels - 1) {
@@ -794,14 +781,14 @@ mi::Float32_4 Texture_2d::lookup_deriv_float4_frame(
         uvtile.m_resolution[level_uint],
         wrap_u, wrap_v, mi::mdl::stdlib::wrap_repeat,
         crop_uv, crop_w,
-        coords, /*smootherstep*/ true, 1.0f);
+        coords, /*smootherstep*/ true);
 
     mi::Float32_4 rgba_1 = interpolate_biquintic(
         uvtile.m_canvas[level_uint + 1],
         uvtile.m_resolution[level_uint + 1],
         wrap_u, wrap_v, mi::mdl::stdlib::wrap_repeat,
         crop_uv, crop_w,
-        coords, /*smootherstep*/ true, 1.0f);
+        coords, /*smootherstep*/ true);
 
     return (1 - lerp) * rgba_0 + lerp * rgba_1;
 }
@@ -836,7 +823,6 @@ float Texture_2d::texel_float(
     const Uvtile& uvtile = frame.m_uvtiles[uvtile_id];
     mi::math::Color res(0.0f);
     uvtile.m_canvas[0].lookup(res, coord.x, coord.y, 0);
-    apply_gamma1(res, uvtile.m_gamma);
     return res.r;
 }
 
@@ -860,7 +846,6 @@ mi::Float32_2 Texture_2d::texel_float2(
     const Uvtile& uvtile = frame.m_uvtiles[uvtile_id];
     mi::math::Color res(0.0f);
     uvtile.m_canvas[0].lookup(res, coord.x, coord.y, 0);
-    apply_gamma2(res, uvtile.m_gamma);
     return {res.r, res.g};
 }
 
@@ -884,7 +869,6 @@ mi::Float32_3 Texture_2d::texel_float3(
     const Uvtile& uvtile = frame.m_uvtiles[uvtile_id];
     mi::math::Color res(0.0f);
     uvtile.m_canvas[0].lookup(res, coord.x, coord.y, 0);
-    apply_gamma3(res, uvtile.m_gamma);
     return {res.r, res.g, res.b};
 }
 
@@ -908,7 +892,6 @@ mi::Float32_4 Texture_2d::texel_float4(
     const Uvtile& uvtile = frame.m_uvtiles[uvtile_id];
     mi::math::Color res(0.0f);
     uvtile.m_canvas[0].lookup(res, coord.x, coord.y, 0);
-    apply_gamma4(res, uvtile.m_gamma);
     return {res.r, res.g, res.b, res.a};
 }
 
@@ -932,7 +915,6 @@ mi::Spectrum Texture_2d::texel_color(
     const Uvtile& uvtile = frame.m_uvtiles[uvtile_id];
     mi::math::Color res(0.0f);
     uvtile.m_canvas[0].lookup(res, coord.x, coord.y, 0);
-    apply_gamma3(res, uvtile.m_gamma);
     return {res.r, res.g, res.b};
 }
 
@@ -940,8 +922,11 @@ mi::Spectrum Texture_2d::texel_color(
 
 Texture_3d::Texture_3d(
     const DB::Typed_tag<TEXTURE::Texture>& tag,
+    const TEXTURE::Color_space& source_color_space,
     DB::Transaction* transaction)
 {
+    SYSTEM::Access_module<IMAGE::Image_module> image_module(false);
+
     if (!tag)
         return;
 
@@ -954,6 +939,16 @@ Texture_3d::Texture_3d(
     m_is_valid = image->is_valid() && !image->is_uvtile();
     if (!m_is_valid)
         return;
+
+    if (!image->is_loaded()) {
+        const std::string& name = image->get_mdl_file_path();
+        MI_ASSERT( !name.empty());
+        LOG::mod_log->error(M_BACKENDS, LOG::Mod_log::C_IO,
+            "The texture \"%s\" has not been loaded. The builtin "
+            "resource handler will not produce correct results in this mode. Either use "
+            "\"load_resources=true\" or \"use_builtin_resource_handler=false\".",
+            name.c_str());
+    }
 
     // Just to accelerate the get_mipmap() calls below
     DB::Access<DBIMAGE::Image_impl> image_impl(image->get_impl_tag(), transaction);
@@ -970,21 +965,29 @@ Texture_3d::Texture_3d(
 
         Frame& frame = m_frames[i];
 
-        frame.m_gamma = texture->get_effective_gamma(transaction, i, /*uvtile_id*/ 0);
-        if (frame.m_gamma <= 0.0f)
-            frame.m_gamma = 0.0f;
-
         mi::base::Handle<const IMAGE::IMipmap> mipmap(
             image_impl->get_mipmap(i, /*uvtile_id*/ 0));
         mi::base::Handle<const mi::neuraylib::ICanvas> canvas(mipmap->get_level(0));
+
+        TEXTURE::Color_space effective_source = source_color_space;
+        if (effective_source.is_metadata() || effective_source.is_legacy())
+            effective_source = texture->get_effective_color_space(transaction, i, 0);
+
+        canvas = convert_to_operating_color_space(
+            image_module.get(), canvas.get(), effective_source);
+        if (!canvas) {
+            m_is_valid = false;
+            return;
+        }
         frame.m_canvas = IMAGE::Access_canvas(canvas.get(), true);
 
         frame.m_resolution = mi::Uint32_3(
             canvas->get_resolution_x(), canvas->get_resolution_y(), canvas->get_layers_size());
 
         mi::Size frame_number = image->get_frame_number(i);
-        m_frame_number_to_id[frame_number] = i;
+        m_frame_number_to_id.emplace_back(frame_number, i);
     }
+    sort_frame_numbers();
 }
 
 mi::Uint32_3 Texture_3d::get_resolution(mi::Float32 frame) const
@@ -1075,8 +1078,7 @@ mi::Float32_4 Texture_3d::lookup_float4(
             wrap_u, wrap_v, wrap_w,
             crop_uv, crop_w2,
             coord,
-            true,
-            floor_frame.m_gamma);
+            true);
     }
 
     // Use just the floor value if not animated or frame param is not fractional.
@@ -1092,8 +1094,7 @@ mi::Float32_4 Texture_3d::lookup_float4(
             wrap_u, wrap_v, wrap_w,
             crop_uv, crop_w2,
             coord,
-            /*smootherstep*/ false,
-            ceil_frame.m_gamma);
+            /*smootherstep*/ false);
     }
 
     mi::Float32 ceil_weight = frame - floorf(frame);
@@ -1126,7 +1127,6 @@ float Texture_3d::texel_float(const mi::Sint32_3& coord, mi::Float32 frame) cons
 
     mi::math::Color c(0.0f);
     m_frames[frame_id].m_canvas.lookup(c, coord.x, coord.y, coord.z);
-    apply_gamma1(c, m_frames[frame_id].m_gamma);
 
     return c.r;
 }
@@ -1142,7 +1142,6 @@ mi::Float32_2 Texture_3d::texel_float2(const mi::Sint32_3& coord, mi::Float32 fr
 
     mi::math::Color c(0.0f);
     m_frames[frame_id].m_canvas.lookup(c, coord.x, coord.y, coord.z);
-    apply_gamma2(c, m_frames[frame_id].m_gamma);
     return {c.r, c.g};
 }
 
@@ -1157,7 +1156,6 @@ mi::Float32_3 Texture_3d::texel_float3(const mi::Sint32_3& coord, mi::Float32 fr
 
     mi::math::Color c(0.0f);
     m_frames[frame_id].m_canvas.lookup(c, coord.x, coord.y, coord.z);
-    apply_gamma3(c, m_frames[frame_id].m_gamma);
     return {c.r, c.g, c.b};
 }
 
@@ -1172,7 +1170,6 @@ mi::Float32_4 Texture_3d::texel_float4(const mi::Sint32_3& coord, mi::Float32 fr
 
     mi::math::Color c(0.0f);
     m_frames[frame_id].m_canvas.lookup(c, coord.x, coord.y, coord.z);
-    apply_gamma4(c, m_frames[frame_id].m_gamma);
     return {c.r, c.g, c.b, c.a};
 }
 
@@ -1187,7 +1184,6 @@ mi::Spectrum Texture_3d::texel_color(const mi::Sint32_3& coord, mi::Float32 fram
 
     mi::math::Color c(0.0f);
     m_frames[frame_id].m_canvas.lookup(c, coord.x, coord.y, coord.z);
-    apply_gamma3(c, m_frames[frame_id].m_gamma);
     return {c.r, c.g, c.b};
 }
 
@@ -1195,8 +1191,11 @@ mi::Spectrum Texture_3d::texel_color(const mi::Sint32_3& coord, mi::Float32 fram
 
 Texture_cube::Texture_cube(
     const DB::Typed_tag<TEXTURE::Texture>& tag,
+    const TEXTURE::Color_space& source_color_space,
     DB::Transaction* transaction)
 {
+    SYSTEM::Access_module<IMAGE::Image_module> image_module(false);
+
     if (!tag)
         return;
 
@@ -1210,13 +1209,30 @@ Texture_cube::Texture_cube(
     if (!m_is_valid)
         return;
 
-    m_gamma = texture->get_effective_gamma(transaction, /*frame_id*/0, /*uvtile_id*/0);
-    if (m_gamma <= 0.f)
-        m_gamma = 1.f;
+    if (!image->is_loaded()) {
+        const std::string& name = image->get_mdl_file_path();
+        MI_ASSERT( !name.empty());
+        LOG::mod_log->error(M_BACKENDS, LOG::Mod_log::C_IO,
+            "The texture \"%s\" has not been loaded. The builtin resource handler will not "
+            "produce correct results in this mode. Either use \"load_resources=true\" or "
+            "\"use_builtin_resource_handler=false\".",
+            name.c_str());
+    }
 
     mi::base::Handle<const IMAGE::IMipmap> mipmap(image->get_mipmap(
         transaction, /*frame_id*/0, /*uvtile_id*/0));
     mi::base::Handle<const mi::neuraylib::ICanvas> canvas(mipmap->get_level(/*level*/0));
+
+    TEXTURE::Color_space effective_source = source_color_space;
+    if (effective_source.is_metadata() || effective_source.is_legacy())
+        effective_source = texture->get_effective_color_space(transaction, 0, 0);
+
+    canvas = convert_to_operating_color_space(
+        image_module.get(), canvas.get(), effective_source);
+    if (!canvas) {
+        m_is_valid = false;
+        return;
+    }
     m_canvas = IMAGE::Access_canvas(canvas.get(), true);
 
     m_resolution = mi::Uint32_3(canvas->get_resolution_x(), canvas->get_resolution_y(), 0);
@@ -1272,7 +1288,7 @@ mi::Float32_4 Texture_cube::lookup_float4(const mi::Float32_3& direction) const
         m_canvas, m_resolution,
         mi::mdl::stdlib::wrap_clamp, mi::mdl::stdlib::wrap_clamp, mi::mdl::stdlib::wrap_repeat,
         crop_uv, crop_w,
-        coords, /*smootherstep*/ true, m_gamma, cube_face);
+        coords, /*smootherstep*/ true, cube_face);
 }
 
 mi::Spectrum Texture_cube::lookup_color(const mi::Float32_3& direction) const

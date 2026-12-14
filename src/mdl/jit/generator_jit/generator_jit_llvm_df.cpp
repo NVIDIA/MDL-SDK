@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 
@@ -5928,7 +5904,7 @@ bool LLVM_code_generator::translate_libbsdf_runtime_call(
         }
     }
 
-    unsigned promote = PR_NONE;
+    Param_transform_vec promoted_param_xforms(get_allocator());
 
     if (internal_func != NULL) {
         func = get_internal_function(internal_func);
@@ -6010,8 +5986,9 @@ bool LLVM_code_generator::translate_libbsdf_runtime_call(
         }
 
         if (target_is_structured_language()) {
-            IDefinition const *latest_def = promote_to_highest_version(def, promote);
-            if (promote != PR_NONE) {
+            IDefinition const *latest_def =
+                promote_to_highest_version(def, promoted_param_xforms);
+            if (latest_def != def) {
                 def = latest_def;
             }
 
@@ -6175,7 +6152,7 @@ bool LLVM_code_generator::translate_libbsdf_runtime_call(
         llvm_args.push_back(arg);
     }
 
-    add_promoted_arguments(promote, llvm_args);
+    add_promoted_arguments(promoted_param_xforms, llvm_args);
 
     llvm::Value *res = ctx->CreateCall(func, llvm_args);
 
@@ -7102,6 +7079,41 @@ int LLVM_code_generator::get_metadata_df_param_id(
     return int(param_idx_val->getValue().getZExtValue());
 }
 
+/// Reset the alignment of all memory accesses through the given pointer into a weight array
+/// to the ABI alignment of the accessed type.
+///
+/// The accesses were originally generated for a color_xDF_component array, whose elements
+/// contain pointers and are thus 8-byte aligned, so loads/stores/memcpys of the weight carry
+/// alignments of 8 (or 16). The weight array is densely packed though, e.g. with a stride of
+/// 20 bytes for spectral samples, so the elements are only guaranteed to be 4-byte aligned.
+/// Keeping the stale alignment lets the backend merge adjacent accesses into misaligned vector
+/// accesses (like ld.local.v2.f32 on PTX).
+static void reset_weight_access_alignment(
+    llvm::Value           *ptr,
+    llvm::DataLayout const &dl)
+{
+    for (llvm::User *user : ptr->users()) {
+        if (llvm::LoadInst *load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+            load->setAlignment(dl.getABITypeAlign(load->getType()));
+        } else if (llvm::StoreInst *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+            if (store->getPointerOperand() == ptr) {
+                store->setAlignment(dl.getABITypeAlign(store->getValueOperand()->getType()));
+            }
+        } else if (llvm::MemTransferInst *mt = llvm::dyn_cast<llvm::MemTransferInst>(user)) {
+            // the pointer is an i8* cast of a pointer to a float based type
+            llvm::Align a(4);
+            if (mt->getRawSource() == ptr) {
+                mt->setSourceAlignment(a);
+            }
+            if (mt->getRawDest() == ptr) {
+                mt->setDestAlignment(a);
+            }
+        } else if (llvm::isa<llvm::GetElementPtrInst>(user) || llvm::isa<llvm::BitCastInst>(user)) {
+            reset_weight_access_alignment(user, dl);
+        }
+    }
+}
+
 // Rewrite the address of a memcpy from a color_bsdf_component to the given weight array.
 bool LLVM_code_generator::rewrite_weight_memcpy_addr(
     llvm::Value                                *weight_array,
@@ -7150,6 +7162,7 @@ bool LLVM_code_generator::rewrite_weight_memcpy_addr(
     new_cast->setDebugLoc(addr_bitcast->getDebugLoc());
 
     addr_bitcast->replaceAllUsesWith(new_cast);
+    reset_weight_access_alignment(new_cast, m_module->getDataLayout());
     delete_list.push_back(addr_bitcast);
 
     return true;
@@ -7252,6 +7265,10 @@ void LLVM_code_generator::rewrite_df_component_usages(
             }
             new_gep->setDebugLoc(gep->getDebugLoc());
             gep->replaceAllUsesWith(new_gep);
+
+            // the weight array is densely packed, so the alignment of the original accesses
+            // (derived from the component struct containing pointers) is not valid anymore
+            reset_weight_access_alignment(new_gep, m_module->getDataLayout());
             continue;
         }
 
@@ -8622,6 +8639,24 @@ llvm::Function *LLVM_code_generator::instantiate_df(
         inner          = cast<DAG_call>(arg);
 
         CHECK_PARAM_NAME(thin_film_node, 2, "base");
+    }
+
+    if (thin_film_node != NULL) {
+        // check, if this thin_film has thickness as constant 0.0f
+        if (is<DAG_call>(thin_film_node)) {
+            DAG_node const *thickness = cast<DAG_call>(thin_film_node)->get_argument(0);
+            MDL_ASSERT(
+                strcmp(cast<DAG_call>(thin_film_node)->get_parameter_name(0), "thickness") == 0 &&
+                "thickness parameter missing for thin_film");
+            if (is<DAG_constant>(thickness)) {
+                IValue const *v = cast<DAG_constant>(thickness)->get_value();
+                if (v->is_zero()) {
+                    // df::thin_film(thickness: 0.0f, ior: ..., base: x) ==> x
+                    thin_film_node = NULL;
+                    node           = arg;
+                }
+            }
+        }
     }
 
     if (thin_film_node != NULL) {

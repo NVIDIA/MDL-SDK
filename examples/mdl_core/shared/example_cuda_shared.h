@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // Code shared by CUDA MDL Core examples
@@ -606,8 +582,8 @@ bool Material_gpu_context::prepare_texture(
     }
 
 
-    // For simplicity, the texture access functions are only implemented for float4 and gamma
-    // is pre-applied here (all images are converted to linear space).
+    // For simplicity, the texture access functions are only implemented for float4. Convert
+    // all images from their declared color space to the rendering space, linear Rec. 709.
 
     std::vector<float> data(4 * width * height);
     std::shared_ptr<OIIO::ImageInput> image(tex->get_image());
@@ -629,15 +605,9 @@ bool Material_gpu_context::prepare_texture(
         for (size_t i = 0, n = data.size(); i < n; i += 4)
             data[i+3] = 1.0f;
 
-    // Convert to linear color space if necessary
-    if (tex->get_gamma_mode() != mi::mdl::IValue_texture::gamma_linear) {
-        for (size_t i = 0, n = data.size(); i < n; i += 4) {
-            // Only adjust r, g and b, not alpha
-            data[i  ] = std::pow(data[i  ], 2.2f);
-            data[i+1] = std::pow(data[i+1], 2.2f);
-            data[i+2] = std::pow(data[i+2], 2.2f);
-        }
-    }
+    if (!convert_pixels_to_linear_rec709(
+            tex->get_color_space(), data.data(), data.size() / 4, 4))
+        return false;
 
     cudaChannelFormatDesc channel_desc = cudaCreateChannelDesc<float4>();
     cudaResourceDesc res_desc;

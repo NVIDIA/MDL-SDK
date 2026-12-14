@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -75,41 +51,104 @@ char const *DAG_unit::get_fname(DAG_DbgInfo dbg_info) const
 // Copy the file name table from another DAG_unit.
 bool DAG_unit::copy_fname_table(DAG_unit const &other)
 {
-    if (has_dbg_info()) {
-        size_t n_fnames = get_file_name_count();
-        if (n_fnames == 0) {
-            // fast copy
-            for (size_t id = 0, n = other.get_file_name_count(); id < n; ++id) {
-                char const *fname = other.get_fname(id);
-
-                register_file_name(fname);
-            }
-            return true;
-        } else {
-            // with checking
-            typedef hash_set<char const *, cstring_hash, cstring_equal_to>::Type Fname_set;
-
-            Fname_set fname_set(0, Fname_set::hasher(), Fname_set::key_equal(), get_allocator());
-
-            for (size_t i = 0; i < n_fnames; ++i) {
-                fname_set.insert(get_fname(i));
-            }
-
-            bool res = true;
-            for (size_t id = 0, n = other.get_file_name_count(); id < n; ++id) {
-                char const *fname = other.get_fname(id);
-
-                if (fname_set.find(fname) != fname_set.end()) {
-                    register_file_name(fname);
-                } else {
-                    res = false;
-                }
-            }
-            return res;
-        }
+    if (!has_dbg_info()) {
+        // as no file name was imported if debug info was disabled, assume false
+        return false;
     }
-    // as no file name was imported if debug info was disabled, assume false
-    return false;
+
+    DAG_dbg_info_importer importer(*this, other);
+    return importer.is_identity();
+}
+
+// Constructor.
+DAG_dbg_info_importer::DAG_dbg_info_importer(
+    DAG_unit       &destination,
+    DAG_unit const &source)
+: m_translate(false)
+, m_is_identity(true)
+, m_file_id_translation(destination.get_allocator())
+{
+    if (!destination.has_dbg_info() || !source.has_dbg_info()) {
+        // we do not need translations if either the destination does not accept them OR
+        // the source does not have them
+        return;
+    }
+
+    size_t destination_count = destination.get_file_name_count();
+    size_t source_count      = source.get_file_name_count();
+
+    if (destination_count + source_count == 0) {
+        // debug info is enabled, but does not exist
+        return;
+    }
+
+    m_translate = true;
+    m_file_id_translation.reserve(source_count);
+
+    if (destination_count == 0) {
+        // fast copy: the destination is empty, hence all file IDs stay identical by construction
+        for (size_t i = 0; i < source_count; ++i) {
+            size_t destination_id = destination.register_file_name(source.get_fname(i));
+
+            m_file_id_translation.push_back(unsigned(destination_id));
+        }
+        return;
+    }
+
+    // with checking: register the file names that do not exist yet, and check whether every file
+    // name has the same file ID in the destination as in the source
+    typedef hash_map<char const *, size_t, cstring_hash, cstring_equal_to>::Type Fname_map;
+
+    Fname_map fname_map(
+        0, Fname_map::hasher(), Fname_map::key_equal(), destination.get_allocator());
+
+    for (size_t i = 0; i < destination_count; ++i) {
+        // file IDs start at 1, the first of equal file names wins
+        fname_map.insert(Fname_map::value_type(destination.get_fname(i), i + 1));
+    }
+
+    for (size_t i = 0; i < source_count; ++i) {
+        char const *fname = source.get_fname(i);
+
+        size_t destination_id = 0;
+        Fname_map::const_iterator it = fname_map.find(fname);
+        if (it != fname_map.end()) {
+            destination_id = it->second;
+        } else {
+            destination_id = destination.register_file_name(fname);
+            fname_map.insert(Fname_map::value_type(fname, destination_id));
+        }
+
+        if (destination_id != i + 1) {
+            m_is_identity = false;
+        }
+        m_file_id_translation.push_back(unsigned(destination_id));
+    }
+}
+
+// Translates a debug info of the source unit into a debug info of the destination unit.
+DAG_DbgInfo DAG_dbg_info_importer::import(DAG_DbgInfo source_dbg_info) const
+{
+    if (!m_translate) {
+        return DAG_DbgInfo();
+    }
+
+    unsigned source_file_id = source_dbg_info.get_file_id();
+    if (source_file_id == 0) {
+        // either not available or special, does not need translation
+        return source_dbg_info;
+    }
+
+    // translate: Note that the 0 is not stored in the translation table
+    MDL_ASSERT(source_file_id <= m_file_id_translation.size() && "invalid debug info found");
+
+    if (source_file_id <= m_file_id_translation.size()) {
+        return DAG_DbgInfo(
+            m_file_id_translation[source_file_id - 1],
+            source_dbg_info.get_line(),
+            source_dbg_info.get_column());
+    }
+    return DAG_DbgInfo();
 }
 
 // Get the name for a DAG node if there is any.

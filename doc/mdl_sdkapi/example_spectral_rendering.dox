@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2024 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /*! \page mi_neuray_example_spectral_rendering Example for spectral rendering
@@ -44,8 +20,9 @@ high-level material descriptions and BSDF/EDF concepts.
 
 A few MDL SDK examples have been extended to demonstrate spectral rendering, such as the 
 CPU-based renderer [\link mi_neuray_example_df_native df_native\endlink], and the GPU-based
-renderers like the Microsoft DXR-based renderer [\link mi_neuray_example_dxr dxr\endlink] or
-the Vulkan-based renderer [\link mi_neuray_example_df_vulkan df_vulkan\endlink]. In this guide,
+renderers like the Microsoft DXR-based renderer [\link mi_neuray_example_dxr dxr\endlink],
+the Vulkan-based renderer [\link mi_neuray_example_df_vulkan df_vulkan\endlink], and
+the CUDA-based renderer [\link mi_neuray_example_df_cuda df_cuda\endlink]. In this guide,
 we describe step by step how to integrate spectral rendering into your rendering application,
 using the extended df_native example as a reference, while pointing the few differences to
 dxr and df_vulkan examples.
@@ -161,8 +138,8 @@ language.
 
 \subsection mi_neuray_example_spectral_rendering_shader_defines Propagating Spectral Configuration to Shader Compilers
 
-When the MDL backend produces shader source (HLSL for DXR, GLSL for Vulkan), the generated code
-references the preprocessor macros \c MDL_SPECTRAL_RENDERING and \c MDL_DF_SPECTRAL_SAMPLES. Unlike
+When the MDL backend produces shader source (HLSL for DXR, GLSL for Vulkan, PTX for CUDA), the generated code
+might references the preprocessor macros \c MDL_SPECTRAL_RENDERING and \c MDL_DF_SPECTRAL_SAMPLES. Unlike
 the native backend, where \c MDL_DF_SPECTRAL_SAMPLES is baked in via
 <tt>\<mi/neuraylib/target_code_types.h\></tt> at C++ compile time, shaders are compiled separately
 by your renderer's shader toolchain and therefore receive these values from the host application.
@@ -201,6 +178,9 @@ There are two ways to do this in the examples:
           std::to_string(MDL_DF_SPECTRAL_SAMPLES) + "\n";
   }
   \endcode
+
+- the PTX code uses the defines too but creates precompiled PTX files, so the example code itself
+  does not set them
 
 In all cases, the value passed to the shader compiler must match the C++ value of
 \c MDL_DF_SPECTRAL_SAMPLES (configurable via the CMake option \c MDL_DF_SPECTRAL_SAMPLES_OVERRIDE).
@@ -561,6 +541,34 @@ Spectral_sample mdl_rgb_to_spectral_reflectance(inout State state, vec3 rgb);
 Spectral_sample mdl_rgb_to_spectral_luminance(inout State state, vec3 rgb);
 Spectral_sample mdl_rgb_to_spectral_volume_coefficient(inout State state, vec3 rgb);
 Spectral_sample mdl_get_wavelengths(inout State state);
+\endcode
+
+\code
+// CUDA (df_cuda/example_df_cuda.cu)
+extern "C" __device__ void rgb_to_spectral_ior(
+    mi::mdl::tct_spectral_sample             *result,
+    mi::mdl::Texture_handler_base const      *self_base,
+    mi::mdl::Shading_state_material          *state,
+    float const                               rgb[3]);
+extern "C" __device__ void rgb_to_spectral_reflectance(
+    mi::mdl::tct_spectral_sample             *result,
+    mi::mdl::Texture_handler_base const      *self_base,
+    mi::mdl::Shading_state_material          *state,
+    float const                               rgb[3]);
+extern "C" __device__ void rgb_to_spectral_luminance(
+    mi::mdl::tct_spectral_sample             *result,
+    mi::mdl::Texture_handler_base const      *self_base,
+    mi::mdl::Shading_state_material          *state,
+    float const                               rgb[3]);
+extern "C" __device__ void rgb_to_spectral_volume_coefficient(
+    mi::mdl::tct_spectral_sample             *result,
+    mi::mdl::Texture_handler_base const      *self_base,
+    mi::mdl::Shading_state_material          *state,
+    float const                               rgb[3]);
+extern "C" __device__ void get_wavelengths(
+    mi::mdl::tct_spectral_sample             *result,
+    mi::mdl::Texture_handler_base const      *self_base,
+    mi::mdl::Shading_state_material          *state);
 \endcode
 
 When writing to an RGB frame buffer, the renderer needs to transform the spectral samples back

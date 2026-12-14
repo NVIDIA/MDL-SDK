@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2014-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      API component that gives access to some MDL functionality
@@ -33,6 +9,7 @@
 
 #include <mi/base/interface_declare.h>
 #include <mi/neuraylib/iexpression.h>
+#include <mi/neuraylib/version.h>
 
 namespace mi {
 
@@ -41,6 +18,7 @@ class IString;
 
 namespace neuraylib {
 
+class IColor_space;
 class IExpression_factory;
 class IMdl_execution_context;
 class IMdl_module_builder;
@@ -108,11 +86,12 @@ public:
     /// \param shape         The value that is returned by
     ///                      #mi::neuraylib::IType_texture::get_shape() on the type corresponding
     ///                      to the return value.
-    /// \param gamma         The value that is returned by #mi::neuraylib::ITexture::get_gamma()
-    ///                      on the DB element referenced by the return value.
+    /// \param color_space   The color space that is returned by
+    ///                      #mi::neuraylib::ITexture::get_color_space() on the DB element
+    ///                      referenced by the return value. Must not be \c nullptr.
     /// \param selector      The selector, or \c nullptr. See section 2.3.1 in [\ref MDLLS] for
     ///                      details.
-    /// \param shared        Indicates whether you want to re-use the DB elements for that texture
+    /// \param shared        Indicates whether you want to reuse the DB elements for that texture
     ///                      if it has already been loaded, or if you want to create new DB elements
     ///                      in all cases. Note that sharing is based on the location where the
     ///                      texture is finally located and includes sharing with instances that
@@ -139,7 +118,7 @@ public:
         ITransaction* transaction,
         const char* file_path,
         IType_texture::Shape shape,
-        Float32 gamma,
+        const IColor_space* color_space,
         const char* selector,
         bool shared,
         IMdl_execution_context* context) = 0;
@@ -150,7 +129,7 @@ public:
     /// \param file_path     The absolute MDL file path that identifies the light profile. The MDL
     ///                      search paths are used to resolve the file path. See section 2.2 in
     ///                      [\ref MDLLS] for details.
-    /// \param shared        Indicates whether you want to re-use the DB element for that light
+    /// \param shared        Indicates whether you want to reuse the DB element for that light
     ///                      profile if it has already been loaded, or if you want to create a new
     ///                      DB element in all cases. Note that sharing is based on the location
     ///                      where the light profile is finally located and includes sharing with
@@ -184,7 +163,7 @@ public:
     /// \param file_path     The absolute MDL file path that identifies the BSDF measurement. The
     ///                      MDL search paths are used to resolve the file path. See section 2.2 in
     ///                      [\ref MDLLS] for details.
-    /// \param shared        Indicates whether you want to re-use the DB element for that BSDF
+    /// \param shared        Indicates whether you want to reuse the DB element for that BSDF
     ///                      measurement if it has already been loaded, or if you want to create a
     ///                      new DB element in all cases. Note that sharing is based on the location
     ///                      where the BSDF measurement is finally located and includes sharing with
@@ -407,6 +386,33 @@ public:
         IMdl_execution_context* context) const = 0;
 
     //@}
+
+    // This method constructs a color space as described by
+    // #mi::neuraylib::IImage_api::create_color_space(mi::Float32)const and passes it to
+    // the color space-based overload of this method here.
+    virtual IValue_texture* deprecated_create_texture(
+        ITransaction* transaction,
+        const char* file_path,
+        IType_texture::Shape shape,
+        Float32 gamma,
+        const char* selector,
+        bool shared,
+        IMdl_execution_context* context) = 0;
+
+#ifdef MI_NEURAYLIB_DEPRECATED_17_1
+    inline IValue_texture* create_texture(
+        ITransaction* transaction,
+        const char* file_path,
+        IType_texture::Shape shape,
+        Float32 gamma,
+        const char* selector,
+        bool shared,
+        IMdl_execution_context* context)
+    {
+        return deprecated_create_texture(
+            transaction, file_path, shape, gamma, selector, shared, context);
+    }
+#endif // MI_NEURAYLIB_DEPRECATED_17_1
 };
 
 /**@}*/ // end group mi_neuray_mdl_misc

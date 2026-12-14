@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief Major and minor version number and an optional qualifier.
@@ -53,7 +29,7 @@
 /// of the interfaces offered through the shared library have changed.
 ///
 /// Despite the name, this number tracks \em ABI changes, not \em API changes.
-#define MI_NEURAYLIB_API_VERSION  58
+#define MI_NEURAYLIB_API_VERSION  60
 
 // The following three to four macros define the API version.
 // The macros thereafter are defined in terms of the first four.
@@ -97,11 +73,11 @@
 #endif // MI_NEURAYLIB_VERSION_QUALIFIER_EMPTY
 
 /// \NeurayProductName product version number in a string representation, such as \c "2.0".
-#define MI_NEURAYLIB_PRODUCT_VERSION_STRING  "2026.0.2"
+#define MI_NEURAYLIB_PRODUCT_VERSION_STRING  "2026.1.0"
 
 /// Type of plugins for the \NeurayApiName.
 /// \see #mi::base::Plugin::get_type().
-#define MI_NEURAYLIB_PLUGIN_TYPE "neuray API v49"
+#define MI_NEURAYLIB_PLUGIN_TYPE "neuray API v51"
 
 // Enables features that were deprecated with version 15.1.
 // #define MI_NEURAYLIB_DEPRECATED_15_1
@@ -131,6 +107,16 @@
 #define MI_NEURAYLIB_DEPRECATED_METHOD_17_0(X) X
 #else
 #define MI_NEURAYLIB_DEPRECATED_METHOD_17_0(X) deprecated_##X
+#endif
+
+// Enables features that were deprecated with version 17.1.
+// #define MI_NEURAYLIB_DEPRECATED_17_1
+
+// Prefixes names of deprecated methods unless deprecated features are enabled.
+#ifdef MI_NEURAYLIB_DEPRECATED_17_1
+#define MI_NEURAYLIB_DEPRECATED_METHOD_17_1(X) X
+#else
+#define MI_NEURAYLIB_DEPRECATED_METHOD_17_1(X) deprecated_##X
 #endif
 
 // Enables the deprecated default privacy level of zero in

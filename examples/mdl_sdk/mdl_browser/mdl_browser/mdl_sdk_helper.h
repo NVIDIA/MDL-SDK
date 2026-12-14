@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /// \file
@@ -65,15 +41,25 @@ mi::neuraylib::INeuray* load_mdl_sdk(const Mdl_browser_command_line_options& opt
     // use default paths if none are specified explicitly
     if (options.search_paths.empty())
     {
-        // add admin space search paths before user space paths
-        mdl_configuration->add_mdl_system_paths();
-        mdl_configuration->add_mdl_user_paths();
+        // add the example content
+        std::vector<std::string> default_paths{
+            mi::examples::mdl::get_examples_root() + "/mdl"};
 
-        for (mi::Size i = 0, n = mdl_configuration->get_mdl_system_paths_length(); i < n; ++i)
-            mdl_configuration->add_resource_path(mdl_configuration->get_mdl_system_path( i));
+        for (const auto& path : default_paths)
+        {
+            mdl_configuration->add_mdl_path(path.c_str());
+            mdl_configuration->add_resource_path(path.c_str());
+        }
+
+        // add user and system search paths with lowest priority
+        mdl_configuration->add_mdl_user_paths();
+        mdl_configuration->add_mdl_system_paths();
 
         for (mi::Size i = 0, n = mdl_configuration->get_mdl_user_paths_length(); i < n; ++i)
             mdl_configuration->add_resource_path(mdl_configuration->get_mdl_user_path( i));
+
+        for (mi::Size i = 0, n = mdl_configuration->get_mdl_system_paths_length(); i < n; ++i)
+            mdl_configuration->add_resource_path(mdl_configuration->get_mdl_system_path( i));
     }
     else
     {
@@ -119,8 +105,7 @@ mi::neuraylib::INeuray* load_mdl_sdk(const Mdl_browser_command_line_options& opt
         // NOTE: this kills the app in case of failure
         exit_failure("Failed to initialize the SDK. Result code: %d", ret);
 
-    neuray->retain();
-    return neuray.get();
+    return neuray.extract();
 }
 
 mi::neuraylib::ITransaction* create_transaction(mi::neuraylib::INeuray* neuray)
@@ -131,8 +116,7 @@ mi::neuraylib::ITransaction* create_transaction(mi::neuraylib::INeuray* neuray)
     auto scope = mi::base::Handle<mi::neuraylib::IScope>(database->get_global_scope());
 
     mi::base::Handle<mi::neuraylib::ITransaction> transaction(scope->create_transaction());
-    transaction->retain();
-    return transaction.get();
+    return transaction.extract();
 }
 
 

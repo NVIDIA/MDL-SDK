@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 function(FIND_QT_EXT)
@@ -88,16 +64,9 @@ function(QT_GEN_MOC)
         return()
     endif()
 
-    # find the qt moc tool
-    find_program(qtmoc_PATH 
-    NAMES
-        moc
-        moc-qt5
-    HINTS
-        ${Qt5_BASE_DIR}/bin
-    )
-    if(NOT EXISTS ${qtmoc_PATH})
-        message(FATAL_ERROR "The Qt moc-tool required for at lease one target could not be resolved.")
+    # use the moc tool from the configured Qt package
+    if(NOT TARGET Qt5::moc)
+        message(FATAL_ERROR "The Qt moc-tool required for at least one target could not be resolved.")
     endif()
 
     # prepare files
@@ -105,7 +74,7 @@ function(QT_GEN_MOC)
     foreach(_SOURCE_FILE ${QT_GEN_MOC_INPUT})
         get_filename_component(_FILE_NAME ${_SOURCE_FILE} NAME_WE)
         set(_MOC_FILE ${QT_GEN_MOC_DESTINATION}/moc_${_FILE_NAME}.cpp)
-        list(APPEND _MOC_COMMANDS COMMAND ${qtmoc_PATH} -o ${_MOC_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/${_SOURCE_FILE})
+        list(APPEND _MOC_COMMANDS COMMAND Qt5::moc -o ${_MOC_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/${_SOURCE_FILE})
         if(MDL_LOG_DEPENDENCIES)
             message(STATUS "- generate moc:   moc_${_FILE_NAME}.cpp")
         endif()
@@ -154,16 +123,9 @@ function(QT_GEN_EMBEDDED_RESOURCES)
         return()
     endif()
 
-    # find the qt rcc tool
-    find_program(qtrcc_PATH 
-        NAMES
-            rcc
-            rcc-qt5
-        HINTS
-            ${Qt5_BASE_DIR}/bin
-        )
-    if(NOT EXISTS ${qtrcc_PATH})
-        message(FATAL_ERROR "The Qt rcc-tool required for at lease one target could not be resolved.")
+    # use the rcc tool from the configured Qt package
+    if(NOT TARGET Qt5::rcc)
+        message(FATAL_ERROR "The Qt rcc-tool required for at least one target could not be resolved.")
     endif()
 
     # create target dir if not existing
@@ -186,7 +148,7 @@ function(QT_GEN_EMBEDDED_RESOURCES)
 
     add_custom_command(
         OUTPUT ${_OUTPUT_FILE}
-        COMMAND ${qtrcc_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/${QT_GEN_EMBEDDED_RESOURCES_INPUT} -o ${_OUTPUT_FILE}
+        COMMAND Qt5::rcc ${CMAKE_CURRENT_SOURCE_DIR}/${QT_GEN_EMBEDDED_RESOURCES_INPUT} -o ${_OUTPUT_FILE}
         DEPENDS ${_DEPS}
         VERBATIM
         )

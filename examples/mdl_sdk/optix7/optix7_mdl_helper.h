@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/optix7/optix7_mdl_helper.h
@@ -41,6 +17,7 @@
 #include "material_info_helper.h"
 #include "texture_support_cuda.h"
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 
 #define CUDA_CHECK(expr) \
     do { \
@@ -818,28 +795,17 @@ bool Mdl_helper::prepare_texture(
     mi::Uint32 tex_width = canvas->get_resolution_x();
     mi::Uint32 tex_height = canvas->get_resolution_y();
     mi::Uint32 tex_layers = canvas->get_layers_size();
-    char const *image_type = image->get_type(0, 0);
 
     if (image->is_uvtile() || image->is_animated()) {
         std::cerr << "The example does not support uvtile and/or animated textures!" << std::endl;
         return false;
     }
 
-    // For simplicity, the texture access functions are only implemented for float4 and gamma
-    // is pre-applied here (all images are converted to linear space).
-
-    // Convert to linear color space if necessary
-    if (texture->get_effective_gamma(0, 0) != 1.0f) {
-        // Copy/convert to float4 canvas and adjust gamma from "effective gamma" to 1.
-        mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-            m_image_api->convert(canvas.get(), "Color"));
-        gamma_canvas->set_gamma(texture->get_effective_gamma(0, 0));
-        m_image_api->adjust_gamma(gamma_canvas.get(), 1.0f);
-        canvas = gamma_canvas;
-    } else if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0) {
-        // Convert to expected format
-        canvas = m_image_api->convert(canvas.get(), "Color");
-    }
+    // For simplicity, the texture access functions are only implemented for float4, so the
+    // texture data is converted into the operating color space and to "Color" here.
+    if (mi::examples::color_space::convert_to_operating_color_space(
+            m_image_api.get(), texture.get(), /*frame_id*/ 0, /*uvtile_id*/ 0, "Color", canvas, texture_db_name) != 0)
+        return false;
 
     cudaChannelFormatDesc channel_desc = cudaCreateChannelDesc<float4>();
     cudaResourceDesc res_desc;

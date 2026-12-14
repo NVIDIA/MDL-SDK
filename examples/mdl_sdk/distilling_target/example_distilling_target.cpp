@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2022-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/distilling/example_distilling_target.cpp
@@ -139,23 +115,22 @@ const mi::neuraylib::ICompiled_material* create_distilled_material(
     std::cerr << "result: " << result << "\n";
     check_success(result == 0);
 
-    distilled_material->retain();
-    return distilled_material.get();
+    return distilled_material.extract();
 }
 
 // Prints program usage
-static void usage(const char *name)
+static void usage(const char *name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << name << " [options] [<material_name1> ...]\n"
-        << "-h                        print this text\n"
+        << "-h|--help                 print this text and exit\n"
         << "--material_file <file>    file containing fully qualified names of materials to distill\n"
         << "--module <module_name>    distill all materials from the module, can occur multiple times\n"
-        << "--mdl_path <path>         mdl search path, can occur multiple times.\n"
+        << "-p|--mdl_path <path>      mdl search path, can occur multiple times.\n"
         << "--dump-original-material  dump structure of distilled material\n"
         << "--dump-distilled-material dump structure of distilled material\n";
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 void load_materials_from_file(const std::string & material_file, std::vector<std::string> & material_names)
@@ -225,7 +200,9 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const char *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "--mdl_path") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) {
                 if (i < argc - 1)
                     configure_options.additional_mdl_paths.push_back(argv[++i]);
                 else

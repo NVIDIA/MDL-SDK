@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -32,11 +8,10 @@
 #include <mi/math/color.h>
 #include <mi/neuraylib/iimage_plugin.h>
 
-#include <filesystem>
-
 #include "i_image.h"
 #include "i_image_utilities.h"
 #include "image_canvas_impl.h"
+#include "image_color_space_impl.h"
 #include "image_tile_impl.h"
 
 #include <base/system/main/access_module.h>
@@ -46,7 +21,7 @@
 #include <base/hal/disk/disk_memory_reader_writer_impl.h>
 #include <base/hal/disk/disk_utils.h>
 
-namespace fs = std::filesystem;
+#define MI_IMAGE_LOG_LEGACY_GAMMA
 
 namespace MI {
 
@@ -70,21 +45,22 @@ Canvas_impl::Canvas_impl(
     mi::Uint32 height,
     mi::Uint32 layers,
     bool is_cubemap,
-    mi::Float32 gamma)
+    const mi::neuraylib::IColor_space* color_space)
 {
     // check incorrect arguments
     ASSERT( M_IMAGE, pixel_type != PT_UNDEF);
     ASSERT( M_IMAGE, width > 0 && height > 0 && layers > 0);
     ASSERT( M_IMAGE, !is_cubemap || layers == 6);
-    ASSERT( M_IMAGE, gamma >= 0);
 
-    m_pixel_type    = pixel_type;
-    m_width         = width;
-    m_height        = height;
-    m_nr_of_layers  = layers;
-    m_miplevel      = 0;
-    m_is_cubemap    = is_cubemap;
-    m_gamma         = gamma == 0.0f ? get_default_gamma( m_pixel_type) : gamma;
+    m_pixel_type   = pixel_type;
+    m_width        = width;
+    m_height       = height;
+    m_nr_of_layers = layers;
+    m_miplevel     = 0;
+    m_is_cubemap   = is_cubemap;
+    m_color_space = color_space
+        ? IMAGE::clone_color_space( color_space)
+        : IMAGE::create_color_space( get_default_color_space( pixel_type));
 
     m_tiles.resize( m_nr_of_layers);
     for( mi::Uint32 i = 0; i < m_nr_of_layers; ++i)
@@ -93,28 +69,29 @@ Canvas_impl::Canvas_impl(
 
 Canvas_impl::Canvas_impl( const mi::neuraylib::ICanvas* other)
 {
-    const Pixel_type pixel_type = convert_pixel_type_string_to_enum( other->get_type());
-    const mi::Uint32 width = other->get_resolution_x();
-    const mi::Uint32 height = other->get_resolution_y();
-    const mi::Uint32 layers = other->get_layers_size();
-    const mi::Float32 gamma = other->get_gamma();
+    Pixel_type pixel_type = convert_pixel_type_string_to_enum( other->get_type());
+    mi::Uint32 width  = other->get_resolution_x();
+    mi::Uint32 height = other->get_resolution_y();
+    mi::Uint32 layers = other->get_layers_size();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        other->get_color_space());
 
     mi::base::Handle<const ICanvas> canvas_internal( other->get_interface<ICanvas>());
-    const bool is_cubemap = canvas_internal && canvas_internal->get_is_cubemap();
+    bool is_cubemap = canvas_internal && canvas_internal->get_is_cubemap();
 
     // check incorrect arguments
     ASSERT( M_IMAGE, pixel_type != PT_UNDEF);
     ASSERT( M_IMAGE, width > 0 && height > 0 && layers > 0);
     ASSERT( M_IMAGE, !is_cubemap || layers == 6);
-    ASSERT( M_IMAGE, gamma >= 0);
+    ASSERT( M_IMAGE, color_space);
 
-    m_pixel_type    = pixel_type;
-    m_width         = width;
-    m_height        = height;
-    m_nr_of_layers  = layers;
-    m_miplevel      = 0;
-    m_is_cubemap    = is_cubemap;
-    m_gamma         = gamma == 0.0f ? get_default_gamma( m_pixel_type) : gamma;
+    m_pixel_type   = pixel_type;
+    m_width        = width;
+    m_height       = height;
+    m_nr_of_layers = layers;
+    m_miplevel     = 0;
+    m_is_cubemap   = is_cubemap;
+    m_color_space = IMAGE::clone_color_space( color_space.get());
 
     m_tiles.resize( m_nr_of_layers);
     for( mi::Uint32 i = 0; i < m_nr_of_layers; ++i) {
@@ -217,19 +194,19 @@ void Canvas_impl::do_init(
     if( selector)
         m_selector = selector;
 
-    m_pixel_type    = convert_pixel_type_string_to_enum( image_file->get_type());
-    m_width         = std::max( image_file->get_resolution_x( 0) >> miplevel, 1u);
-    m_height        = std::max( image_file->get_resolution_y( 0) >> miplevel, 1u);
-    m_nr_of_layers  = image_file->get_layers_size( 0);
-    m_miplevel      = miplevel;
-    m_is_cubemap    = image_file->get_is_cubemap();
-    m_gamma         = image_file->get_gamma();
+    m_pixel_type   = convert_pixel_type_string_to_enum( image_file->get_type());
+    m_width        = std::max( image_file->get_resolution_x( 0) >> miplevel, 1u);
+    m_height       = std::max( image_file->get_resolution_y( 0) >> miplevel, 1u);
+    m_nr_of_layers = image_file->get_layers_size( 0);
+    m_miplevel     = miplevel;
+    m_is_cubemap   = image_file->get_is_cubemap();
+    m_color_space  = image_file->get_color_space();
 
     if(    m_pixel_type == PT_UNDEF
         || m_width == 0
         || m_height == 0
         || m_nr_of_layers == 0
-        || m_gamma <= 0) {
+        || !m_color_space) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
             "The image plugin failed to import \"%s\".", m_filename.c_str());
         *errors = -7;
@@ -238,7 +215,7 @@ void Canvas_impl::do_init(
     }
 
     if( selector && !plugin_supports_selectors) {
-        const Pixel_type new_pixel_type = get_pixel_type_for_channel( m_pixel_type, selector);
+        Pixel_type new_pixel_type = get_pixel_type_for_channel( m_pixel_type, selector);
         if( new_pixel_type == PT_UNDEF) {
             LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
                 R"(Failed to apply selector "%s" to "%s" with pixel type "%s".)",
@@ -252,18 +229,22 @@ void Canvas_impl::do_init(
     }
 
     if( m_miplevel == 0) {
-        const mi::Uint32 miplevels = image_file->get_miplevels();
-        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, //-V576 PVS
-            "Loading image \"%s\", %s, pixel type \"%s\", "
-#ifdef MI_IMAGE_LOG_ASSUMED_GAMMA
-            "gamma %0.1f, "
+        mi::Uint32 miplevels = image_file->get_miplevels();
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+        mi::Float32 legacy_gamma = image_file->get_legacy_gamma();
 #endif
-            "%ux%ux%u pixels, %u miplevel%s.",
+        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, //-V576 PVS
+            R"(Loading image "%s", %s, pixel type "%s", color space "%s", )"
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+            R"(legacy gamma %0.1f, )"
+#endif
+            R"(%ux%ux%u pixels, %u miplevel%s.)",
             m_filename.c_str(),
             get_selector_string( selector).c_str(),
             convert_pixel_type_enum_to_string( m_pixel_type),
-#ifdef MI_IMAGE_LOG_ASSUMED_GAMMA
-            m_gamma,
+            log_color_space( m_color_space.get()).c_str(),
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+            legacy_gamma,
 #endif
             m_width,
             m_height,
@@ -385,19 +366,19 @@ void Canvas_impl::do_init(
     if( selector)
         m_selector = selector;
 
-    m_pixel_type    = convert_pixel_type_string_to_enum( image_file->get_type());
-    m_width         = std::max( image_file->get_resolution_x( 0) >> miplevel, 1u);
-    m_height        = std::max( image_file->get_resolution_y( 0) >> miplevel, 1u);
-    m_nr_of_layers  = image_file->get_layers_size( 0);
-    m_miplevel      = miplevel;
-    m_is_cubemap    = image_file->get_is_cubemap();
-    m_gamma         = image_file->get_gamma();
+    m_pixel_type   = convert_pixel_type_string_to_enum( image_file->get_type());
+    m_width        = std::max( image_file->get_resolution_x( 0) >> miplevel, 1u);
+    m_height       = std::max( image_file->get_resolution_y( 0) >> miplevel, 1u);
+    m_nr_of_layers = image_file->get_layers_size( 0);
+    m_miplevel     = miplevel;
+    m_is_cubemap   = image_file->get_is_cubemap();
+    m_color_space  = image_file->get_color_space();
 
     if(    m_pixel_type == PT_UNDEF
         || m_width == 0
         || m_height == 0
         || m_nr_of_layers == 0
-        || m_gamma <= 0) {
+        || !m_color_space) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
             R"(The image plugin failed to import "%s" in "%s".)",
             member_filename.c_str(), container_filename.c_str());
@@ -407,7 +388,7 @@ void Canvas_impl::do_init(
     }
 
     if( selector && !plugin_supports_selectors) {
-        const Pixel_type new_pixel_type = get_pixel_type_for_channel( m_pixel_type, selector);
+        Pixel_type new_pixel_type = get_pixel_type_for_channel( m_pixel_type, selector);
         if( new_pixel_type == PT_UNDEF) {
             LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
                 R"(Failed to apply selector "%s" to "%s" in "%s" with pixel type "%s".)",
@@ -422,19 +403,23 @@ void Canvas_impl::do_init(
     }
 
     if( m_miplevel == 0) {
-        const mi::Uint32 miplevels = image_file->get_miplevels();
-        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, //-V576 PVS
-            "Loading image \"%s\" in \"%s\", %s, pixel type \"%s\", "
-#ifdef MI_IMAGE_LOG_ASSUMED_GAMMA
-            "gamma %0.1f, "
+        mi::Uint32 miplevels = image_file->get_miplevels();
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+        mi::Float32 legacy_gamma = image_file->get_legacy_gamma();
 #endif
-            "%ux%ux%u pixels, %u miplevel%s.",
+        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, //-V576 PVS
+            R"(Loading image "%s" in "%s", %s, pixel type "%s", color space "%s", )"
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+            R"(legacy gamma %0.1f, )"
+#endif
+            R"(%ux%ux%u pixels, %u miplevel%s.)",
             member_filename.c_str(),
             container_filename.c_str(),
             get_selector_string( selector).c_str(),
             convert_pixel_type_enum_to_string( m_pixel_type),
-#ifdef MI_IMAGE_LOG_ASSUMED_GAMMA
-            m_gamma,
+            log_color_space( m_color_space.get()).c_str(),
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+            legacy_gamma,
 #endif
             m_width,
             m_height,
@@ -493,7 +478,7 @@ Canvas_impl::Canvas_impl(
     if( selector)
         m_selector = selector;
 
-    const std::string log_identifier = mdl_file_path
+    std::string log_identifier = mdl_file_path
         ? std::string( "an image from MDL file path \"") + mdl_file_path + '\"'
         : std::string( "a memory-based image with image format \"") + image_format + '\"';
 
@@ -575,23 +560,23 @@ void Canvas_impl::do_init(
     if( selector)
         m_selector = selector;
 
-    const std::string log_identifier = mdl_file_path
+    std::string log_identifier = mdl_file_path
         ? std::string( "an image from MDL file path \"") + mdl_file_path + '\"'
         : std::string( "a memory-based image with image format \"") + image_format + '\"';
 
-    m_pixel_type    = convert_pixel_type_string_to_enum( image_file->get_type());
-    m_width         = std::max( image_file->get_resolution_x( 0) >> miplevel, 1u);
-    m_height        = std::max( image_file->get_resolution_y( 0) >> miplevel, 1u);
-    m_nr_of_layers  = image_file->get_layers_size( 0);
-    m_miplevel      = miplevel;
-    m_is_cubemap    = image_file->get_is_cubemap();
-    m_gamma         = image_file->get_gamma();
+    m_pixel_type   = convert_pixel_type_string_to_enum( image_file->get_type());
+    m_width        = std::max( image_file->get_resolution_x( 0) >> miplevel, 1u);
+    m_height       = std::max( image_file->get_resolution_y( 0) >> miplevel, 1u);
+    m_nr_of_layers = image_file->get_layers_size( 0);
+    m_miplevel     = miplevel;
+    m_is_cubemap   = image_file->get_is_cubemap();
+    m_color_space  = image_file->get_color_space();
 
     if(    m_pixel_type == PT_UNDEF
         || m_width == 0
         || m_height == 0
         || m_nr_of_layers == 0
-        || m_gamma <= 0) {
+        || !m_color_space) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
             "The image plugin failed to import %s.", log_identifier.c_str());
         *errors = -7;
@@ -600,7 +585,7 @@ void Canvas_impl::do_init(
     }
 
     if( selector && !plugin_supports_selectors) {
-        const Pixel_type new_pixel_type = get_pixel_type_for_channel( m_pixel_type, selector);
+        Pixel_type new_pixel_type = get_pixel_type_for_channel( m_pixel_type, selector);
         if( new_pixel_type == PT_UNDEF) {
             LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
                 R"(Failed to apply selector "%s" to "%s" with pixel type "%s".)",
@@ -614,18 +599,22 @@ void Canvas_impl::do_init(
     }
 
     if( m_miplevel == 0) {
-        const mi::Uint32 miplevels = image_file->get_miplevels();
-        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, //-V576 PVS
-            "Loading %s, %s, pixel type \"%s\", "
-#ifdef MI_IMAGE_LOG_ASSUMED_GAMMA
-            "gamma %0.1f, "
+        mi::Uint32 miplevels = image_file->get_miplevels();
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+        mi::Float32 legacy_gamma = image_file->get_legacy_gamma();
 #endif
-            "%ux%ux%u pixels, %u miplevel%s.",
+        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, //-V576 PVS
+            R"(Loading %s, %s, pixel type "%s", color space "%s", )"
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+            R"(legacy gamma %0.1f, )"
+#endif
+            R"(%ux%ux%u pixels, %u miplevel%s.)",
             log_identifier.c_str(),
             get_selector_string( selector).c_str(),
             convert_pixel_type_enum_to_string( m_pixel_type),
-#ifdef MI_IMAGE_LOG_ASSUMED_GAMMA
-            m_gamma,
+            log_color_space( m_color_space.get()).c_str(),
+#ifdef MI_IMAGE_LOG_LEGACY_GAMMA
+            legacy_gamma,
 #endif
             m_width,
             m_height,
@@ -652,21 +641,22 @@ void Canvas_impl::do_init(
 
 Canvas_impl::Canvas_impl(
     const std::vector<mi::base::Handle<mi::neuraylib::ITile>>& tiles,
-    Float32 gamma)
+    const mi::neuraylib::IColor_space* color_space)
   : m_tiles( tiles)
 {
     // check incorrect arguments
     ASSERT( M_IMAGE, !tiles.empty());
     ASSERT( M_IMAGE, tiles[0]);
-    ASSERT( M_IMAGE, gamma >= 0);
 
-    m_pixel_type     = convert_pixel_type_string_to_enum( tiles[0]->get_type());
-    m_width          = tiles[0]->get_resolution_x();
-    m_height         = tiles[0]->get_resolution_y();
-    m_nr_of_layers   = tiles.size();
-    m_miplevel       = 0;
-    m_is_cubemap     = false;
-    m_gamma          = gamma == 0.0f ? get_default_gamma( m_pixel_type) : gamma;
+    m_pixel_type   = convert_pixel_type_string_to_enum( tiles[0]->get_type());
+    m_width        = tiles[0]->get_resolution_x();
+    m_height       = tiles[0]->get_resolution_y();
+    m_nr_of_layers = tiles.size();
+    m_miplevel     = 0;
+    m_is_cubemap   = false;
+    m_color_space = color_space
+        ? IMAGE::clone_color_space( color_space)
+        : IMAGE::create_color_space( get_default_color_space( m_pixel_type));
 
     // check incorrect arguments
 #ifdef ENABLE_ASSERT
@@ -698,10 +688,18 @@ const char* Canvas_impl::get_type() const
     return convert_pixel_type_enum_to_string( m_pixel_type);
 }
 
-void Canvas_impl::set_gamma( mi::Float32 gamma)
+mi::Sint32 Canvas_impl::set_color_space( const mi::neuraylib::IColor_space* color_space)
 {
-    ASSERT( M_IMAGE, gamma > 0);
-    m_gamma = gamma;
+    if( !color_space)
+        return -1;
+    m_color_space = mi::base::make_handle_dup( color_space);
+    return 0;
+}
+
+const mi::neuraylib::IColor_space* Canvas_impl::get_color_space() const
+{
+    m_color_space->retain();
+    return m_color_space.get();
 }
 
 const mi::neuraylib::ITile* Canvas_impl::get_tile( mi::Uint32 layer) const
@@ -850,7 +848,7 @@ mi::neuraylib::ITile* Canvas_impl::do_load_tile( mi::Uint32 z) const
     }
 
     const char* pixel_type = tile->get_type();
-    const std::string pixel_type_str = pixel_type ? pixel_type : "(invalid)";
+    std::string pixel_type_str = pixel_type ? pixel_type : "(invalid)";
     if( !plugin_supports_selectors && !m_selector.empty()) {
         tile = image_module->extract_channel( tile.get(), m_selector.c_str());
         if( !tile) {
@@ -875,7 +873,7 @@ mi::neuraylib::ITile* Canvas_impl::do_load_tile( mi::Uint32 z) const
     }
 
     // Check width of the tile
-    const mi::Uint32 width = tile->get_resolution_x();
+    mi::Uint32 width = tile->get_resolution_x();
     if( width != m_width) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
             "The image plugin \"%s\" failed to import \"%s\" (incorrect width %u "
@@ -886,7 +884,7 @@ mi::neuraylib::ITile* Canvas_impl::do_load_tile( mi::Uint32 z) const
     }
 
     // Check height of the tile
-    const mi::Uint32 height = tile->get_resolution_y();
+    mi::Uint32 height = tile->get_resolution_y();
     if( height != m_height) {
         LOG::mod_log->error( M_IMAGE, LOG::Mod_log::C_IO,
             "The image plugin \"%s\" failed to import \"%s\" (incorrect height %u "
@@ -951,19 +949,19 @@ void Canvas_impl::set_default_pink_dummy_canvas()
     m_container_filename.clear();
     m_member_filename.clear();
 
-    m_pixel_type    = PT_RGBA;
-    m_width         = 1;
-    m_height        = 1;
-    m_nr_of_layers  = 1;
-    m_miplevel      = 0;
-    m_is_cubemap    = false;
-    m_gamma         = 2.2f;
+    m_pixel_type   = PT_RGBA;
+    m_width        = 1;
+    m_height       = 1;
+    m_nr_of_layers = 1;
+    m_miplevel     = 0;
+    m_is_cubemap   = false;
+    m_color_space  = IMAGE::create_color_space( 2.2f);
 
     m_tiles.resize( 1);
     m_tiles[0] = create_tile( m_pixel_type, m_width, m_height);
 
     mi::base::Handle<mi::neuraylib::ITile> tile( get_tile());
-    const mi::math::Color pink( 1.0f, 0.0f, 1.0f, 1.0f);
+    mi::math::Color pink( 1.0f, 0.0f, 1.0f, 1.0f);
     tile->set_pixel( 0, 0, &pink.r);
 }
 

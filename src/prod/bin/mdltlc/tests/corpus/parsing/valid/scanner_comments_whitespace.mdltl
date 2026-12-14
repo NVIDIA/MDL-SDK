@@ -1,0 +1,22 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Scanner_comments_whitespace topdown
+/* comment between strategy and body */ {
+    import /* comment inside statement */ ::scanner::comments;
+
+    /*
+       Outer block comment.
+       /* Nested block comment that looks like code:
+          skipped() --> ignored();
+       */
+    */
+    _ /* comment after lhs */ --> /* comment before rhs */ _
+        where
+            value = call(
+                1, // line comment after comma
+                2
+            )
+        debug_print(value);
+} // line comment after closing brace

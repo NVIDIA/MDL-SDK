@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2024 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /*! \page mi_neuray_example_start_shutdown_python Example for Starting and Shutting Down the MDL SDK
@@ -69,8 +45,8 @@ then starts and shuts down the \neurayApiName.
         Main API access point
     </b></dt>
     <dd><br>
-        Analogue to the C++ examples, the Python bindings come with a helper function to loads the
-        neuray library and calls their only public access point, the #mi_factory() function.
+        Analogue to the C++ examples, the Python bindings come with a helper function that loads the
+        neuray library and calls its only public access point, the #mi_factory() function.
         This helper function \c load_and_get_ineuray() accepts a parameter of type string to specify
         the filepath of the native \c libmdl_sdk.dll (or \c libmdl_sdk.so). 
         The file extension itself can be omitted to not require platform dependent Python code.
@@ -81,6 +57,8 @@ then starts and shuts down the \neurayApiName.
         data structures and functions can be accessed.
         The #mi::neuraylib::INeuray interface can only be accessed once per process.
         \code
+import pymdlsdk
+
 neuray = pymdlsdk.load_and_get_ineuray('')
 if not neuray.is_valid_interface():
     raise Exception('Failed to load the MDL SDK.')
@@ -103,7 +81,7 @@ if not neuray.is_valid_interface():
         The context managers also work in places where the native API would return a nullptr.
         In the Python bindings these null-pointers are not represented by \c None.
         Instead, an object is always returned.
-        To check if an MDL object is valid, all interface provide an \c is_valid_interface() function.
+        To check if an MDL object is valid, all interfaces provide an \c is_valid_interface() function.
         <!-- Workaround to prevent a layout problem after dd tags. -->
     </dd>
     <dt><b>
@@ -124,8 +102,16 @@ if not neuray.is_valid_interface():
     </dd>
 </dl>
 
+\section example_start_shutdown_python_source Example Source
+
+The complete example below imports the bindings, loads and starts the SDK, then shuts it down,
+releases the main interface, and unloads the library. Run it using the wrappers described in
+\ref mi_neuray_bindings_python_getting_started.
+
 <b>Source Code Location:</b><br>
   <tt>examples/mdl_python/start_shutdown/example_start_shutdown.py</tt>
+
+\include start_shutdown/example_start_shutdown.py
 
 
 <div align="right">

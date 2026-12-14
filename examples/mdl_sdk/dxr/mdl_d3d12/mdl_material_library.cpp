@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "mdl_material_library.h"
@@ -38,6 +14,7 @@
 #include "bsdf_measurement.h"
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 
 namespace mi { namespace examples { namespace mdl_d3d12 {
 
@@ -689,6 +666,15 @@ Mdl_texture_set* Mdl_material_library::access_texture_resource(
                 mi::base::Handle<const mi::neuraylib::ICanvas> canvas(
                     image->get_canvas(f, tile_id, 0));
 
+                // For simplicity, the texture access functions are only implemented for
+                // float4. All texture data is therefore converted into the operating color
+                // space and to "Color" before it is uploaded (see below), independent of the
+                // texture shape. This matches the other MDL SDK examples.
+                const std::string resource_name = has_tiles_or_frames
+                    ? (db_name + "_frame_" + std::to_string(f) +
+                        "_tile_" + std::to_string(tile_id))
+                    : db_name;
+
                 // create the d3d texture
                 switch (dimension)
                 {
@@ -697,47 +683,28 @@ Mdl_texture_set* Mdl_material_library::access_texture_resource(
                         m_app, GPU_access::shader_resource,
                         canvas->get_resolution_x(),
                         canvas->get_resolution_y(),
-                        DXGI_FORMAT_R32G32B32A32_FLOAT, // TODO
-                        has_tiles_or_frames
-                        ? (db_name + "_frame_" + std::to_string(f) +
-                            "_tile_" + std::to_string(tile_id)) : db_name);
+                        DXGI_FORMAT_R32G32B32A32_FLOAT,
+                        resource_name);
                     break;
-                // currently all 3D textures we have are multi-scatter lookup tables
-                // which are float32 textures and microflake sheen which are float32<3>.
-                // So this is hard-coded for now
+
                 case Texture_dimension::Texture_3D:
-                {
-                    const char* pixel_type = canvas->get_type();
-                    DXGI_FORMAT format = DXGI_FORMAT_R32_FLOAT;
-                    if (strcmp(pixel_type, "Float32") == 0)
-                    {
-                        format = DXGI_FORMAT_R32_FLOAT;
-                    }
-                    else if (strcmp(pixel_type, "Float32<3>") == 0)
-                    {
-                        format = DXGI_FORMAT_R32G32B32_FLOAT;
-                    }
-                    else
-                    {
-                        log_error("Texture3D format '" + std::string(pixel_type) +
-                            "' support not implemented: " + db_name, SRC);
-                        continue;
-                    }
                     set->entries[global_tile_id].resource = Texture::create_texture_3d(
                         m_app, GPU_access::shader_resource,
                         canvas->get_resolution_x(),
                         canvas->get_resolution_y(),
                         canvas->get_layers_size(),
-                        format,
-                        has_tiles_or_frames
-                        ? (db_name + "_frame_" + std::to_string(f) +
-                            "_tile_" + std::to_string(tile_id)) : db_name);
+                        DXGI_FORMAT_R32G32B32A32_FLOAT,
+                        resource_name);
                     break;
-                }
 
                 default:
+                    // Do not `continue` here: that would leave a null resource in the set
+                    // and desynchronize `global_tile_id` from the upload loop below.
                     log_error("Unhandled texture dimension: " + db_name, SRC);
-                    continue;
+                    for (auto& entry : set->entries)
+                        delete entry.resource;
+                    m_textures.erase(db_name);
+                    return nullptr;
                 }
 
 
@@ -779,26 +746,15 @@ Mdl_texture_set* Mdl_material_library::access_texture_resource(
             mi::base::Handle<const mi::neuraylib::ICanvas> canvas(
                 image->get_canvas(f, tile_id, 0));
 
-            // For simplicity, the texture access functions are only implemented for float4 and
-            // gamma is pre-applied here (all images are converted to linear space).
-            // Convert to linear color space if necessary
-            float gamma = texture->get_effective_gamma(f, tile_id);
-            char const* image_type = image->get_type(f, tile_id);
-            if (dimension == Texture_dimension::Texture_2D && gamma != 1.0f)
+            // For simplicity, the texture access functions are only implemented for float4,
+            // so the texture data is converted into the operating color space and to "Color".
+            if (mi::examples::color_space::convert_to_operating_color_space(
+                    &m_sdk->get_image_api(), texture.get(), f, tile_id, "Color", canvas,
+                    db_name.c_str()) != 0)
             {
-                // Copy/convert to float4 canvas and adjust gamma from "effective gamma" to 1.
-                mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-                    m_sdk->get_image_api().convert(canvas.get(), "Color"));
-                gamma_canvas->set_gamma(gamma);
-                m_sdk->get_image_api().adjust_gamma(gamma_canvas.get(), 1.0f);
-                canvas = gamma_canvas;
-            }
-            else if (dimension == Texture_dimension::Texture_2D &&
-                strcmp(image_type, "Color") != 0 &&
-                strcmp(image_type, "Float32<4>") != 0)
-            {
-                // Convert to expected format
-                canvas = m_sdk->get_image_api().convert(canvas.get(), "Color");
+                log_error("Failed to convert texture into the operating color space: "
+                    + db_name, SRC);
+                return nullptr;
             }
 
             if (set->entries.size() <= global_tile_id)
@@ -815,45 +771,59 @@ Mdl_texture_set* Mdl_material_library::access_texture_resource(
             size_t data_row_pitch = texture_resource->get_pixel_stride() * tex_width;
             size_t gpu_row_pitch = texture_resource->get_gpu_row_pitch();
 
-            // use a temporary buffer for adding padding
-            size_t new_size = gpu_row_pitch * tex_height * tex_layers;
-            if (buffer_size < new_size)
+            mi::base::Handle<const mi::neuraylib::ITile> single_layer_tile;
+            const uint8_t* upload_data;
+            size_t upload_row_pitch = data_row_pitch;
+            if (tex_layers == 1)
             {
-                if (buffer != nullptr)
-                    delete[] buffer;
-
-                buffer_size = new_size;
-                buffer = new uint8_t[buffer_size];
-
-                if (gpu_row_pitch != data_row_pitch) // alignment required
-                    memset(buffer, 0, buffer_size);  // pad with zeros
+                // Keep the tile alive while copying directly into the upload resource.
+                single_layer_tile = canvas->get_tile(0);
+                upload_data = static_cast<const uint8_t*>(single_layer_tile->get_data());
             }
-
-            // get and copy data to GPU
-            for (size_t l = 0; l < tex_layers; ++l)
+            else
             {
-                mi::base::Handle<const mi::neuraylib::ITile> tile(canvas->get_tile(l));
-                const uint8_t* tex_data = static_cast<const uint8_t*>(tile->get_data());
-                // Note, the data is alligned bottom up. So the first pixel row we get is from the bottom.
-                // Direct3D expects the data the other way around.
+                // use a temporary buffer for adding padding
+                size_t new_size = gpu_row_pitch * tex_height * tex_layers;
+                if (buffer_size < new_size)
+                {
+                    if (buffer != nullptr)
+                        delete[] buffer;
 
-                // copy line by line if required
-                uint8_t* buffer_layer = buffer + gpu_row_pitch * tex_height * l;
-                if (gpu_row_pitch != data_row_pitch)
-                {
-                    for (size_t r = 0; r < tex_height; ++r)
-                        memcpy((void*)(buffer_layer + r * gpu_row_pitch),
-                            (void*)(tex_data + r * data_row_pitch),
-                            data_row_pitch);
+                    buffer_size = new_size;
+                    buffer = new uint8_t[buffer_size];
+
+                    if (gpu_row_pitch != data_row_pitch) // alignment required
+                        memset(buffer, 0, buffer_size);  // pad with zeros
                 }
-                else // copy directly
+
+                // get and copy data to GPU
+                for (size_t l = 0; l < tex_layers; ++l)
                 {
-                    memcpy((void*)buffer_layer, (void*)tex_data, data_row_pitch * tex_height);
+                    mi::base::Handle<const mi::neuraylib::ITile> tile(canvas->get_tile(l));
+                    const uint8_t* tex_data = static_cast<const uint8_t*>(tile->get_data());
+                    // Note, the data is alligned bottom up. So the first pixel row we get is from the bottom.
+                    // Direct3D expects the data the other way around.
+
+                    // copy line by line if required
+                    uint8_t* buffer_layer = buffer + gpu_row_pitch * tex_height * l;
+                    if (gpu_row_pitch != data_row_pitch)
+                    {
+                        for (size_t r = 0; r < tex_height; ++r)
+                            memcpy((void*)(buffer_layer + r * gpu_row_pitch),
+                                (void*)(tex_data + r * data_row_pitch),
+                                data_row_pitch);
+                    }
+                    else // copy directly
+                    {
+                        memcpy((void*)buffer_layer, (void*)tex_data, data_row_pitch * tex_height);
+                    }
                 }
+                upload_data = buffer;
+                upload_row_pitch = gpu_row_pitch;
             }
 
             // copy data to the GPU
-            if (texture_resource->upload(command_list, (const uint8_t*)buffer, gpu_row_pitch))
+            if (texture_resource->upload(command_list, upload_data, upload_row_pitch))
             {
                 // .. since the compute pipeline is used for ray tracing
                 texture_resource->transition_to(

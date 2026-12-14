@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -38,18 +14,45 @@
 #include <base/system/test/i_test_auto_driver.h>
 #include <base/system/test/i_test_auto_case.h>
 
+#include <string>
+
 #include <mi/base/handle.h>
 
 #include <mi/neuraylib/factory.h>
+#include <mi/neuraylib/iarray.h>
+#include <mi/neuraylib/iattribute_container.h>
 #include <mi/neuraylib/idatabase.h>
 #include <mi/neuraylib/iimage.h>
 #include <mi/neuraylib/ineuray.h>
+#include <mi/neuraylib/iref.h>
 #include <mi/neuraylib/iscope.h>
+#include <mi/neuraylib/istring.h>
 #include <mi/neuraylib/itexture.h>
 #include <mi/neuraylib/itransaction.h>
 
-
 #include "test_shared.h"
+
+void store_attribute_container(
+    mi::neuraylib::ITransaction* transaction,
+    const char* name,
+    const char* reference_1,
+    const char* reference_2 = nullptr)
+{
+    mi::base::Handle<mi::neuraylib::IAttribute_container> container(
+        transaction->create<mi::neuraylib::IAttribute_container>( "Attribute_container"));
+
+    mi::base::Handle<mi::IRef> ref_1(
+        container->create_attribute<mi::IRef>( "reference_1", "Ref"));
+    MI_CHECK_EQUAL( 0, ref_1->set_reference( reference_1));
+
+    if( reference_2) {
+        mi::base::Handle<mi::IRef> ref_2(
+            container->create_attribute<mi::IRef>( "reference_2", "Ref"));
+        MI_CHECK_EQUAL( 0, ref_2->set_reference( reference_2));
+    }
+
+    MI_CHECK_EQUAL( 0, transaction->store( container.get(), name));
+}
 
 void run_tests( mi::neuraylib::INeuray* neuray)
 {
@@ -77,6 +80,10 @@ void run_tests( mi::neuraylib::INeuray* neuray)
         MI_CHECK_EQUAL( 0, transaction->commit());
         MI_CHECK( !transaction->is_open());
 
+        constexpr auto compression_1 = mi::neuraylib::TEXTURE_NO_COMPRESSION;
+        constexpr auto compression_2 = mi::neuraylib::TEXTURE_MEDIUM_COMPRESSION;
+        constexpr auto compression_3 = mi::neuraylib::TEXTURE_HIGH_COMPRESSION;
+
         // handles to texture
         mi::base::Handle<mi::neuraylib::ITexture> texture;
         mi::base::Handle<const mi::neuraylib::ITexture> c_texture1;
@@ -90,135 +97,131 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             transaction = scope->create_transaction();
 
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
 
             c_texture1 = transaction->access<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, c_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, c_texture1->get_compression());
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
 
-            m_texture1->set_gamma( 2.0);
+            m_texture1->set_compression( compression_2);
 
-            MI_CHECK_EQUAL( 1.0, c_texture1->get_gamma());
-            MI_CHECK_EQUAL( 2.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, c_texture1->get_compression());
+            MI_CHECK_EQUAL( compression_2, m_texture1->get_compression());
 
             c_texture1.reset();
             m_texture1.reset();
             c_texture2.reset();
             transaction->commit();
         }
-
         {
             // check that access() during an active edit() does see the changes
             transaction = scope->create_transaction();
 
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
 
             c_texture1 = transaction->access<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, c_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, c_texture1->get_compression());
 
-            m_texture1->set_gamma( 2.0);
+            m_texture1->set_compression( compression_2);
 
             c_texture2 = transaction->access<mi::neuraylib::ITexture>( "dummy");
 
-            MI_CHECK_EQUAL( 2.0, m_texture1->get_gamma());
-            MI_CHECK_EQUAL( 2.0, c_texture1->get_gamma());
-            MI_CHECK_EQUAL( 2.0, c_texture2->get_gamma());
+            MI_CHECK_EQUAL( compression_2, m_texture1->get_compression());
+            MI_CHECK_EQUAL( compression_2, c_texture1->get_compression());
+            MI_CHECK_EQUAL( compression_2, c_texture2->get_compression());
 
             m_texture1.reset();
             c_texture1.reset();
             c_texture2.reset();
             transaction->commit();
         }
-
         {
             // check that edit() during an active edit() does NOT see the changes
             transaction = scope->create_transaction();
 
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
 
             m_texture2 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture2->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture2->get_compression());
 
-            m_texture1->set_gamma( 2.0);
+            m_texture1->set_compression( compression_2);
 
             m_texture3 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
 
-            MI_CHECK_EQUAL( 2.0, m_texture1->get_gamma());
-            MI_CHECK_EQUAL( 1.0, m_texture2->get_gamma());
-            MI_CHECK_EQUAL( 1.0, m_texture3->get_gamma());
+            MI_CHECK_EQUAL( compression_2, m_texture1->get_compression());
+            MI_CHECK_EQUAL( compression_1, m_texture2->get_compression());
+            MI_CHECK_EQUAL( compression_1, m_texture3->get_compression());
 
             m_texture1.reset();
             m_texture2.reset();
             m_texture3.reset();
             transaction->commit();
         }
-
         {
             // check that the last created, not released edit() wins: release in creation order
             transaction = scope->create_transaction();
 
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
 
             m_texture2 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture2->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture2->get_compression());
 
-            m_texture1->set_gamma( 2.0);
-            m_texture2->set_gamma( 3.0);
+            m_texture1->set_compression( compression_2);
+            m_texture2->set_compression( compression_3);
             m_texture1.reset();
             m_texture2.reset();
 
             c_texture1 = transaction->access<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 3.0, c_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_3, c_texture1->get_compression());
 
             c_texture1.reset();
             transaction->commit();
         }
-
         {
             // check that the last created, not released edit() wins: release in reverse creation
             // order
             transaction = scope->create_transaction();
 
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
 
             m_texture2 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture2->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture2->get_compression());
 
-            m_texture1->set_gamma( 2.0);
-            m_texture2->set_gamma( 3.0);
+            m_texture1->set_compression( compression_2);
+            m_texture2->set_compression( compression_3);
             m_texture2.reset();
             m_texture1.reset();
 
             c_texture1 = transaction->access<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 3.0, c_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_3, c_texture1->get_compression());
 
             c_texture1.reset();
             transaction->commit();
@@ -231,7 +234,7 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             // check that the last started, not committed transaction wins: commit in start order
             transaction = scope->create_transaction();
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
             transaction->commit();
@@ -240,12 +243,12 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             transaction2 = scope->create_transaction();
 
             m_texture1 = transaction1->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
             m_texture2 = transaction2->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture2->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture2->get_compression());
 
-            m_texture1->set_gamma( 2.0);
-            m_texture2->set_gamma( 3.0);
+            m_texture1->set_compression( compression_2);
+            m_texture2->set_compression( compression_3);
             m_texture1.reset();
             m_texture2.reset();
 
@@ -255,19 +258,18 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             transaction = scope->create_transaction();
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 3.0, m_texture1->get_gamma());
-            m_texture1->set_gamma( 1.0);
+            MI_CHECK_EQUAL( compression_3, m_texture1->get_compression());
+            m_texture1->set_compression( compression_1);
             m_texture1.reset();
 
             transaction->commit();
         }
-
         {
             // check that the last started, not committed transaction wins: commit in reverse start
             // order
             transaction = scope->create_transaction();
             texture = transaction->create<mi::neuraylib::ITexture>( "Texture");
-            texture->set_gamma( 1.0);
+            texture->set_compression( compression_1);
             MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "dummy"));
             texture.reset();
             transaction->commit();
@@ -276,12 +278,12 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             transaction2 = scope->create_transaction();
 
             m_texture1 = transaction1->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture1->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture1->get_compression());
             m_texture2 = transaction2->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 1.0, m_texture2->get_gamma());
+            MI_CHECK_EQUAL( compression_1, m_texture2->get_compression());
 
-            m_texture1->set_gamma( 2.0);
-            m_texture2->set_gamma( 3.0);
+            m_texture1->set_compression( compression_2);
+            m_texture2->set_compression( compression_3);
             m_texture1.reset();
             m_texture2.reset();
 
@@ -291,13 +293,12 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             transaction = scope->create_transaction();
 
             m_texture1 = transaction->edit<mi::neuraylib::ITexture>( "dummy");
-            MI_CHECK_EQUAL( 3.0, m_texture1->get_gamma());
-            m_texture1->set_gamma( 1.0);
+            MI_CHECK_EQUAL( compression_3, m_texture1->get_compression());
+            m_texture1->set_compression( compression_1);
             m_texture1.reset();
 
             transaction->commit();
         }
-
         {
             // check storing elements under names eligible for GC
 
@@ -308,7 +309,8 @@ void run_tests( mi::neuraylib::INeuray* neuray)
                 MI_CHECK_EQUAL( 0, transaction->store( image.get(), "image"));
                 MI_CHECK_EQUAL( 0, transaction->remove( "image"));
 
-                mi::base::Handle texture2( transaction->create<mi::neuraylib::ITexture>( "Texture"));
+                mi::base::Handle texture2(
+                    transaction->create<mi::neuraylib::ITexture>( "Texture"));
                 MI_CHECK_EQUAL( 0, texture2->set_image( "image"));
                 MI_CHECK_EQUAL( 0, transaction->store( texture2.get(), "texture"));
             }
@@ -342,7 +344,94 @@ void run_tests( mi::neuraylib::INeuray* neuray)
             }
             transaction->commit();
         }
+        {
+            // test list_elements()
+            transaction = scope->create_transaction();
+            MI_CHECK( transaction);
 
+            mi::base::Handle<mi::neuraylib::IImage> image(
+                transaction->create<mi::neuraylib::IImage>( "Image"));
+            MI_CHECK_EQUAL( 0, transaction->store( image.get(), "diamond_image"));
+            image.reset();
+            store_attribute_container( transaction.get(), "diamond_branch_left", "diamond_image");
+            store_attribute_container( transaction.get(), "diamond_branch_right", "diamond_image");
+            store_attribute_container(
+                transaction.get(), "diamond_root", "diamond_branch_left", "diamond_branch_right");
+
+            mi::base::Handle<mi::IArray> result;
+            result = transaction->list_elements( "non-existent");
+            MI_CHECK( !result);
+
+            result = transaction->list_elements( "diamond_root");
+            MI_CHECK( result);
+            MI_CHECK_EQUAL( 4, result->get_length());
+
+            mi::Size image_count = 0;
+            mi::Size left_count = 0;
+            mi::Size right_count = 0;
+            mi::Size root_count = 0;
+            mi::Size image_index = 0;
+            mi::Size left_index = 0;
+            mi::Size right_index = 0;
+            mi::Size root_index = 0;
+
+            for( mi::Size i = 0; i < result->get_length(); ++i) {
+                mi::base::Handle<const mi::IString> element(
+                    result->get_element<mi::IString>( i));
+                MI_CHECK( element);
+                std::string name = element->get_c_str();
+                if( name == "diamond_image") {
+                    ++image_count;
+                    image_index = i;
+                } else if( name == "diamond_branch_left") {
+                    ++left_count;
+                    left_index = i;
+                } else if( name == "diamond_branch_right") {
+                    ++right_count;
+                    right_index = i;
+                } else if( name == "diamond_root") {
+                    ++root_count;
+                    root_index = i;
+                }
+            }
+
+            MI_CHECK_EQUAL( 1, image_count);
+            MI_CHECK_EQUAL( 1, left_count);
+            MI_CHECK_EQUAL( 1, right_count);
+            MI_CHECK_EQUAL( 1, root_count);
+            MI_CHECK( image_index < left_index);
+            MI_CHECK( image_index < right_index);
+            MI_CHECK( left_index < root_index);
+            MI_CHECK( right_index < root_index);
+
+            result = transaction->list_elements( "diamond_root", "branch");
+            MI_CHECK( result);
+            MI_CHECK_EQUAL( 2, result->get_length());
+
+            result = transaction->list_elements( "diamond_root", "pattern_does_not_occur");
+            MI_CHECK( result);
+            MI_CHECK_EQUAL( 0, result->get_length());
+
+            {
+                mi::base::Handle<mi::IString> image_type(
+                    transaction->create<mi::IString>( "String"));
+                image_type->set_c_str( "Image");
+                mi::base::Handle<mi::IArray> type_names(
+                    transaction->create<mi::IArray>( "String[1]"));
+                MI_CHECK_EQUAL( 0, type_names->set_element( 0, image_type.get()));
+
+                result = transaction->list_elements(
+                    "diamond_root", nullptr, type_names.get());
+                MI_CHECK( result);
+                MI_CHECK_EQUAL( 1, result->get_length());
+                mi::base::Handle<const mi::IString> element(
+                    result->get_element<mi::IString>( 0));
+                MI_CHECK( element);
+                MI_CHECK_EQUAL_CSTR( element->get_c_str(), "diamond_image");
+            }
+
+            MI_CHECK_EQUAL( 0, transaction->commit());
+        }
     }
 
     MI_CHECK_EQUAL( 0, neuray->shutdown());
@@ -354,8 +443,6 @@ MI_TEST_AUTO_FUNCTION( test_itransaction )
     MI_CHECK( neuray);
 
     {
-
-
         run_tests( neuray.get());
         run_tests( neuray.get());
     }

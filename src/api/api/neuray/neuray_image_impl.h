@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2010-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -106,14 +82,16 @@ public:
         mi::Sint32& max_u,
         mi::Sint32& max_v) const;
 
+    const char* get_filename( mi::Size frame_id, mi::Size uvtile_id) const;
+
     const char* get_original_filename() const;
 
     const char* get_selector() const;
 
-    const char* get_filename( mi::Size frame_id, mi::Size uvtile_id) const;
-
     const mi::neuraylib::ICanvas* get_canvas(
         mi::Size frame_id, mi::Size uvtile_id, mi::Uint32 level) const;
+
+    mi::Float32 get_legacy_gamma( mi::Size frame_id, mi::Size uvtile_id) const;
 
     const char* get_type( mi::Size frame_id, mi::Size uvtile_id) const;
 
@@ -124,6 +102,8 @@ public:
     mi::Uint32 resolution_y( mi::Size frame_id, mi::Size uvtile_id, mi::Uint32 level) const;
 
     mi::Uint32 resolution_z( mi::Size frame_id, mi::Size uvtile_id, mi::Uint32 level) const;
+
+    bool is_loaded() const;
 
 private:
 

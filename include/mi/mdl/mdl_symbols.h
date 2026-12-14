@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_symbols.h
 /// \brief interfaces for the MDL symbol table and symbols
@@ -115,6 +91,7 @@ public:
         SYM_TYPE_MATERIAL_VOLUME,
         SYM_TYPE_MATERIAL_GEOMETRY,
         SYM_TYPE_MATERIAL,
+        SYM_TYPE_COLOR_SPACE,
         SYM_TYPE_TEX_GAMMA_MODE,
         SYM_TYPE_INTENSITY_MODE,
         SYM_TYPE_HAIR_BSDF,
@@ -155,7 +132,14 @@ public:
         SYM_FIELD_VOLUME,
         SYM_FIELD_MODE,
         SYM_FIELD_HAIR,
-        SYM_FIELD_LAST = SYM_FIELD_HAIR,
+        SYM_FIELD_RED_PRIMARY,
+        SYM_FIELD_GREEN_PRIMARY,
+        SYM_FIELD_BLUE_PRIMARY,
+        SYM_FIELD_WHITE_POINT,
+        SYM_FIELD_GAMMA,
+        SYM_FIELD_LINEAR_BIAS,
+        SYM_FIELD_ADAPTATION_WHITE_POINT,
+        SYM_FIELD_LAST = SYM_FIELD_ADAPTATION_WHITE_POINT,
 
         // constants
         SYM_CNST_FIRST,
@@ -200,6 +184,7 @@ public:
         SYM_PARAM_COL2,
         SYM_PARAM_COL3,
         SYM_PARAM_GAMMA,
+        SYM_PARAM_COLOR_SPACE,
         SYM_PARAM_BIG_N,
         SYM_PARAM_SELECTOR,
         SYM_PARAM_LAST = SYM_PARAM_SELECTOR,

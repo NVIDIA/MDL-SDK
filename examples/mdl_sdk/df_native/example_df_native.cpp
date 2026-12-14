@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/df_native/example_df_native.cpp
@@ -34,6 +10,7 @@
 #include <iostream>
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <cmath>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -41,6 +18,7 @@
 #include <list>
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "texture_support_native.h"
 
 #if MI_PLATFORM_MACOSX
@@ -55,6 +33,7 @@
 #include "utils/gl_display.h"
 #include "utils/profiling.h"
 
+using mi::examples::io::parse_number;
 using namespace mi::examples::profiling;
 
 #define terminate()          \
@@ -876,6 +855,14 @@ struct Options
     float spectral_min_wavelength; // min spectral wavelength in [nm]
     float spectral_max_wavelength; // max spectral wavelength in [nm]
 
+    // Whether the native back-end should arm floating-point exception traps
+    // around every call into JIT-compiled material code.
+    bool trap_fp_exceptions;
+
+    // Whether to dump the disassembly of the JIT-compiled native target
+    // code to stdout after the link unit has been translated.
+    bool dump_disasm;
+
     // Material to use.
     std::string material_name;
 
@@ -903,6 +890,8 @@ struct Options
         , enable_spectral(false)
         , spectral_min_wavelength(400.0f)
         , spectral_max_wavelength(700.0f)
+        , trap_fp_exceptions(false)
+        , dump_disasm(false)
     {}
 };
 
@@ -1764,7 +1753,8 @@ void generate_native(
     bool use_adapt_normal,
     bool enable_derivatives,
     bool enable_bsdf_flags,
-    bool enable_spectral)
+    bool enable_spectral,
+    bool trap_fp_exceptions)
 {
     Timing timing("generate target code");
 
@@ -1888,6 +1878,10 @@ void generate_native(
     // enable spectral rendering
     if (enable_spectral)
         check_success(be_native->set_option("libbsdf_enable_spectral", "on") == 0);
+
+    // Arm FP-exception traps around every call into JIT code.
+    if (trap_fp_exceptions)
+        check_success(be_native->set_option("trap_fp_exceptions", "on") == 0);
 
 #ifdef ADD_EXTRA_TIMERS
     std::chrono::steady_clock::time_point t5 = std::chrono::steady_clock::now();
@@ -2314,7 +2308,6 @@ bool prepare_textures(
         mi::base::Handle<const mi::neuraylib::IImage> image(
             transaction->access<mi::neuraylib::IImage>(texture->get_image()));
         mi::base::Handle<const mi::neuraylib::ICanvas> canvas(image->get_canvas(0, 0, 0));
-        char const* image_type = image->get_type(0, 0);
 
         if (image->is_uvtile() || image->is_animated())
         {
@@ -2322,24 +2315,14 @@ bool prepare_textures(
             return false;
         }
 
-        // For simplicity, the texture access functions are only implemented for float4 and gamma
-        // is pre-applied here (all images are converted to linear space).
+        // For simplicity, the texture access functions are only implemented for float4, so the
+        // texture data is converted into the operating color space and to "Color" here.
+        const char* texture_name = target_code->get_texture(i);
+        if (mi::examples::color_space::convert_to_operating_color_space(
+                image_api, texture.get(), /*frame_id*/ 0, /*uvtile_id*/ 0, "Color",
+                canvas, texture_name) != 0)
+            return false;
 
-        // Convert to linear color space if necessary
-        if (texture->get_effective_gamma(0, 0) != 1.0f)
-        {
-            // Copy/convert to float4 canvas and adjust gamma from "effective gamma" to 1.
-            mi::base::Handle<mi::neuraylib::ICanvas> gamma_canvas(
-                image_api->convert(canvas.get(), "Color"));
-            gamma_canvas->set_gamma(texture->get_effective_gamma(0, 0));
-            image_api->adjust_gamma(gamma_canvas.get(), 1.0f);
-            canvas = gamma_canvas;
-        }
-        else if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0)
-        {
-            // Convert to expected format
-            canvas = image_api->convert(canvas.get(), "Color");
-        }
         textures.push_back(Texture(canvas));
     }
     return true;
@@ -2369,14 +2352,13 @@ bool trace_shadow(Render_context& rc, Render_context::Ray& shadow_ray, unsigned 
         float cutout_opacity = rc.cutout.constant_opacity;
         if (!rc.cutout.is_constant)
         {
-            mi::Sint32 ret_code = rc.target_code->execute(
+            [[maybe_unused]] mi::Sint32 ret_code = rc.target_code->execute(
                 rc.cutout_opacity_standalone_function_index,
                 shading_state,
                 rc.tex_handler,
                 rc.argument_block.get(),
                 &cutout_opacity);
             assert(ret_code == 0 && "execute opacity function failed");
-            (void) ret_code;
         }
 
         // is the surface cut out?.
@@ -3004,6 +2986,12 @@ void render_scene(
             //trace camera ray
             bool ray_hit = trace_ray(vp_sample, rc, ray, seed);
 
+            // discard non-finite path contributions
+            if (!std::isfinite(vp_sample[VPCH_ILLUM].x) ||
+                !std::isfinite(vp_sample[VPCH_ILLUM].y) ||
+                !std::isfinite(vp_sample[VPCH_ILLUM].z))
+                vp_sample[VPCH_ILLUM] = mi::Float32_3(0.f);
+
             // update progressive rendering viewport buffer
             if (frame_nb == 1)
             {
@@ -3081,11 +3069,14 @@ static void save_screenshot(
     mi::base::Handle<mi::neuraylib::ITile> tile(canvas->get_tile());
     memcpy(tile->get_data(), image_buffer, width*height * sizeof(mi::Float32_3));
 
-    mi::base::Handle<mi::IBoolean> option_force_default_gamma(factory->create<mi::IBoolean>());
-    option_force_default_gamma->set_value(true);
+    // Let the exporter pick the color space matching the exported pixel type
+    mi::base::Handle<mi::IBoolean> option_force_default_color_space(
+        factory->create<mi::IBoolean>());
+    option_force_default_color_space->set_value(true);
 
     mi::base::Handle<mi::IMap> export_options(factory->create<mi::IMap>("Map<Interface>"));
-    export_options->insert("force_default_gamma", option_force_default_gamma.get());
+    export_options->insert(
+        "force_default_color_space", option_force_default_color_space.get());
 
     mdl_impexp_api->export_canvas(filename.c_str(), canvas.get(), export_options.get());
 }
@@ -3095,7 +3086,7 @@ static void save_screenshot(
 ///////////////////////////////////////////////////////////////////////////////
 
 // Print command line usage to console and terminate the application.
-void usage(char const *prog_name)
+void usage(char const *prog_name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << prog_name << " [options] [<material_name>]\n"
@@ -3111,24 +3102,27 @@ void usage(char const *prog_name)
         << "                             (default: nvidia/sdk_examples/resources/environment.hdr)\n"
         << "  --hdr_scale <scale>        environment intensity scale (default: 1.0)\n"
         << "  -d                         enable use of derivatives\n"
-        << "  --spp                      samples per pixel (default: 100) for output image when\n"
+        << "  --spp <count>              samples per pixel (default: 100) for output image when\n"
         << "                             --no_window is used\n"
         << "  -o <outputfile>            image file to write result to\n"
-        << "                             (default: example_native.png)\n"
+        << "                             (default: example_df_native.png)\n"
         << "  -oaux                      output albedo and normal auxiliary buffers\n"
-        << "  -f <fov>                   the camera field of view in degree (default: 96.0)\n"
+        << "  -f <fov>                   camera field of view in degrees (default: 86.0)\n"
         << "  --pos <x> <y> <z>          set the camera position (default 0 0 3).\n"
         << "                             The camera will always look towards (0, 0, 0).\n"
         << "  -l <x> <y> <z> <r> <g> <b> add an isotropic point light with given coordinates and "
         "intensity (flux)\n"
         << "  -p|--mdl_path <path>       mdl search path, can occur multiple times\n"
-        << "  --max_path_length <num>    maximum path length (default: 6, clamped to 2..100)\n"
+        << "  --max_path_length <num>    maximum path length (default: 6, range: 2..100)\n"
         << "  --allowed_scatter_mode <m> limits the allowed scatter mode to \"none\", \"reflect\", "
         << "\"transmit\" or \"reflect_and_transmit\" (default: restriction disabled)\n"
         << "  --single_threaded          render on one thread only\n"
         << "  --spectral                 enable spectral rendering\n"
-        << "  --spectral_min_wavelength  min spectral wavelength, default: 400[nm]\n"
-        << "  --spectral_max_wavelength  max spectral wavelength, default: 700[nm]\n"
+        << "  --spectral_min_wavelength <nm> min spectral wavelength (default: 400 nm)\n"
+        << "  --spectral_max_wavelength <nm> max spectral wavelength (default: 700 nm)\n"
+        << "  --trap_fp_exceptions       arm FP-exception traps around JIT calls\n"
+        << "  --disasm                   dump the disassembly of the JIT-compiled native\n"
+        << "                             target code to stdout after code generation\n"
         << "\n"
         << "Viewport controls:\n"
         << "  Mouse               Camera rotation, zoom\n"
@@ -3137,6 +3131,8 @@ void usage(char const *prog_name)
         << "  ENTER               Screenshot\n"
         << std::endl;
 
+    if (exit_code == EXIT_SUCCESS)
+        exit(EXIT_SUCCESS);
     exit_failure();
 }
 
@@ -3153,13 +3149,15 @@ int MAIN_UTF8(int argc, char *argv[])
         char const *opt = argv[i];
         if (opt[0] == '-')
         {
-            if (strcmp(opt, "--no_window") == 0)
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0)
+                usage(argv[0], EXIT_SUCCESS);
+            else if (strcmp(opt, "--no_window") == 0)
             {
                 options.no_gui = true;
             }
             else if (strcmp(opt, "--spp") == 0 && i < argc - 1)
             {
-                options.iterations = std::max(atoi(argv[++i]), 1);
+                options.iterations = parse_number<int>(argv[++i], "--spp", 1);
             }
             else if (strcmp(opt, "-o") == 0 && i < argc - 1)
             {
@@ -3171,12 +3169,12 @@ int MAIN_UTF8(int argc, char *argv[])
             }
             else if (strcmp(opt, "--res") == 0 && i < argc - 2)
             {
-                options.res_x = std::max(atoi(argv[++i]), 1);
-                options.res_y = std::max(atoi(argv[++i]), 1);
+                options.res_x = parse_number<int>(argv[++i], "--res", 1);
+                options.res_y = parse_number<int>(argv[++i], "--res", 1);
             }
             else if (strcmp(opt, "--max_path_length") == 0 && i < argc - 1)
             {
-                options.max_ray_length = std::min(std::max(atoi(argv[++i]), 2), 100);
+                options.max_ray_length = parse_number<int>(argv[++i], "--max_path_length", 2, 100);
             }
             else if (strcmp(opt, "--hdr") == 0 && i < argc - 1)
             {
@@ -3184,26 +3182,27 @@ int MAIN_UTF8(int argc, char *argv[])
             }
             else if (strcmp(opt, "--hdr_scale") == 0 && i < argc - 1)
             {
-                options.env_scale = static_cast<float>(atof(argv[++i]));
+                options.env_scale = parse_number<float>(argv[++i], "--hdr_scale", 0.0f);
             }
             else if (strcmp(opt, "-f") == 0 && i < argc - 1)
             {
-                options.cam_fov = static_cast<float>(atof(argv[++i]));
+                options.cam_fov = parse_number<float>(
+                    argv[++i], "-f", (std::numeric_limits<float>::min)(), std::nextafter(180.0f, 0.0f));
             }
             else if (strcmp(opt, "--pos") == 0 && i < argc - 3)
             {
-                options.cam_pos.x = static_cast<float>(atof(argv[++i]));
-                options.cam_pos.y = static_cast<float>(atof(argv[++i]));
-                options.cam_pos.z = static_cast<float>(atof(argv[++i]));
+                options.cam_pos.x = parse_number<float>(argv[++i], "--pos");
+                options.cam_pos.y = parse_number<float>(argv[++i], "--pos");
+                options.cam_pos.z = parse_number<float>(argv[++i], "--pos");
             }
             else if (strcmp(opt, "-l") == 0 && i < argc - 6)
             {
-                options.light_pos.x = static_cast<float>(atof(argv[++i]));
-                options.light_pos.y = static_cast<float>(atof(argv[++i]));
-                options.light_pos.z = static_cast<float>(atof(argv[++i]));
-                options.light_intensity.x = static_cast<float>(atof(argv[++i]));
-                options.light_intensity.y = static_cast<float>(atof(argv[++i]));
-                options.light_intensity.z = static_cast<float>(atof(argv[++i]));
+                options.light_pos.x = parse_number<float>(argv[++i], "-l");
+                options.light_pos.y = parse_number<float>(argv[++i], "-l");
+                options.light_pos.z = parse_number<float>(argv[++i], "-l");
+                options.light_intensity.x = parse_number<float>(argv[++i], "-l", 0.0f);
+                options.light_intensity.y = parse_number<float>(argv[++i], "-l", 0.0f);
+                options.light_intensity.z = parse_number<float>(argv[++i], "-l", 0.0f);
             }
             else if (strcmp(opt, "--nocc") == 0)
             {
@@ -3254,11 +3253,19 @@ int MAIN_UTF8(int argc, char *argv[])
             }
             else if (strcmp(opt, "--spectral_min_wavelength") == 0 && i < argc - 1)
             {
-                options.spectral_min_wavelength = static_cast<float>(atof(argv[++i]));;
+                options.spectral_min_wavelength = parse_number<float>(argv[++i], "--spectral_min_wavelength", 380.0f, 780.0f);;
             }
             else if (strcmp(opt, "--spectral_max_wavelength") == 0 && i < argc - 1)
             {
-                options.spectral_max_wavelength = static_cast<float>(atof(argv[++i]));;
+                options.spectral_max_wavelength = parse_number<float>(argv[++i], "--spectral_max_wavelength", 380.0f, 780.0f);;
+            }
+            else if (strcmp(opt, "--trap_fp_exceptions") == 0)
+            {
+                options.trap_fp_exceptions = true;
+            }
+            else if (strcmp(opt, "--disasm") == 0)
+            {
+                options.dump_disasm = true;
             }
             else if (strcmp(opt, "-v") == 0 || strcmp(opt, "--version") == 0)
             {
@@ -3266,8 +3273,7 @@ int MAIN_UTF8(int argc, char *argv[])
             }
             else
             {
-                if (strcmp(opt, "-h") != 0 && strcmp(opt, "--help") != 0)
-                    std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
+                std::cout << "Unknown option: \"" << opt << "\"" << std::endl;
                 usage(argv[0]);
             }
         }
@@ -3322,7 +3328,7 @@ int MAIN_UTF8(int argc, char *argv[])
 
     if (rc.enable_spectral)
     {
-        std::cout << "Spectral rendering enabled. Rendering with " 
+        std::cout << "Spectral rendering enabled. Rendering with "
             << MDL_DF_SPECTRAL_SAMPLES << " spectral samples.\n";
 
         rc.spectral.min_wavelength = options.spectral_min_wavelength;
@@ -3399,7 +3405,24 @@ int MAIN_UTF8(int argc, char *argv[])
                 options.use_adapt_normal,
                 options.enable_derivatives,
                 options.enable_bsdf_flags,
-                options.enable_spectral);
+                options.enable_spectral,
+                options.trap_fp_exceptions);
+
+            // Dump the JIT-compiled native target-code disassembly. The
+            // string is generated lazily on first call to get_code() by
+            // the native backend, so this is the only place we pay the
+            // disassembly cost.
+            if (options.dump_disasm && rc.target_code)
+            {
+                char const *disasm = rc.target_code->get_code();
+                std::cout
+                    << "\n========== JIT disassembly =========="
+                    << "==================================\n"
+                    << (disasm != nullptr ? disasm : "")
+                    << "====================================="
+                    << "==================================\n"
+                    << std::endl;
+            }
 
             // Collect arguments information for the compiled material
             mat_info.set_name(mdl_name.c_str());
@@ -3526,10 +3549,10 @@ int MAIN_UTF8(int argc, char *argv[])
         rc.env.map_size.x = rc.env.map->get_resolution_x();
         rc.env.map_size.y = rc.env.map->get_resolution_y();
 
-        // Check, whether we need to convert the image
-        char const *image_type = image->get_type(0, 0);
-        if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0)
-            rc.env.map = image_api->convert(rc.env.map.get(), "Color");
+        // The environment map is a DB image rather than a DB texture, so the
+        // source color space is the one the image file reader tagged the canvas with.
+        check_success(mi::examples::color_space::convert_to_operating_color_space(
+            image_api.get(), "Color", rc.env.map, options.env_map.c_str()) == 0);
 
         rc.env.map_pixels = reinterpret_cast<const float*>(
                 mi::base::make_handle(rc.env.map->get_tile())->get_data());

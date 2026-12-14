@@ -179,6 +179,7 @@ ICanvas
 ICanvas_base
 ICanvas_cuda
 IColor
+IColor_space
 ICompiled_material
 IConst_pointer
 IData

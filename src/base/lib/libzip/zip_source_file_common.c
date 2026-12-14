@@ -1,9 +1,9 @@
 /*
   zip_source_file_common.c -- create data source from file
-  Copyright (C) 1999-2021 Dieter Baron and Thomas Klausner
+  Copyright (C) 1999-2025 Dieter Baron and Thomas Klausner
 
   This file is part of libzip, a library to manipulate ZIP archives.
-  The authors can be contacted at <libzip@nih.at>
+  The authors can be contacted at <info@libzip.org>
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -31,29 +31,28 @@
   IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include "zipint.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "zipint.h"
 
 #include "zip_source_file.h"
 
 static zip_int64_t read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd);
 
-static void
-zip_source_file_stat_init(zip_source_file_stat_t *st) {
+static void zip_source_file_stat_init(zip_source_file_stat_t *st) {
     st->size = 0;
     st->mtime = time(NULL);
     st->exists = false;
     st->regular_file = false;
 }
 
-zip_source_t *
-zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zip_int64_t len, const zip_stat_t *st, zip_source_file_operations_t *ops, void *ops_userdata, zip_error_t *error) {
+zip_source_t *zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zip_int64_t len, const zip_stat_t *st, zip_source_file_operations_t *ops, void *ops_userdata, zip_error_t *error) {
     zip_source_file_context_t *ctx;
     zip_source_t *zs;
     zip_source_file_stat_t sb;
+    zip_uint64_t length;
 
     if (ops == NULL) {
         zip_error_set(error, ZIP_ER_INVAL, 0);
@@ -82,39 +81,40 @@ zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zi
     }
 
     if (len < 0) {
-        len = 0;
+        if (len == -1) {
+            len = ZIP_LENGTH_TO_END;
+        }
+        // TODO: return ZIP_ER_INVAL if len != ZIP_LENGTH_UNCHECKED?
+        length = 0;
+    }
+    else {
+        length = (zip_uint64_t)len;
     }
 
-    if (start > ZIP_INT64_MAX || start + (zip_uint64_t)len < start) {
+    if (start > ZIP_INT64_MAX || start + length < start) {
         zip_error_set(error, ZIP_ER_INVAL, 0);
         return NULL;
     }
 
-    if ((ctx = (zip_source_file_context_t *)malloc(sizeof(zip_source_file_context_t))) == NULL) {
+    if ((ctx = zip_source_file_context_new(ops, ops_userdata)) == NULL) {
         zip_error_set(error, ZIP_ER_MEMORY, 0);
         return NULL;
     }
-
-    ctx->ops = ops;
-    ctx->ops_userdata = ops_userdata;
-    ctx->fname = NULL;
     if (fname) {
         if ((ctx->fname = ops->string_duplicate(ctx, fname)) == NULL) {
             zip_error_set(error, ZIP_ER_MEMORY, 0);
-            free(ctx);
+            zip_source_file_context_free(ctx);
             return NULL;
         }
     }
     ctx->f = file;
+    ctx->close_file = false; /* Avoid closing the file on error returns. */
     ctx->start = start;
-    ctx->len = (zip_uint64_t)len;
+    ctx->len = length;
     if (st) {
-        memcpy(&ctx->st, st, sizeof(ctx->st));
+        (void)memcpy_s(&ctx->st, sizeof(ctx->st), st, sizeof(*st));
         ctx->st.name = NULL;
         ctx->st.valid &= ~ZIP_STAT_NAME;
-    }
-    else {
-        zip_stat_init(&ctx->st);
     }
 
     if (ctx->len > 0) {
@@ -122,21 +122,12 @@ zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zi
         ctx->st.valid |= ZIP_STAT_SIZE;
     }
 
-    zip_error_init(&ctx->stat_error);
-
-    ctx->tmpname = NULL;
-    ctx->fout = NULL;
-
-    zip_error_init(&ctx->error);
-    zip_file_attributes_init(&ctx->attributes);
-
-    ctx->supports = ZIP_SOURCE_SUPPORTS_READABLE | zip_source_make_command_bitmap(ZIP_SOURCE_SUPPORTS, ZIP_SOURCE_TELL, -1);
+    ctx->supports = ZIP_SOURCE_SUPPORTS_READABLE | zip_source_make_command_bitmap(ZIP_SOURCE_SUPPORTS, ZIP_SOURCE_TELL, ZIP_SOURCE_SUPPORTS_REOPEN, -1);
 
     zip_source_file_stat_init(&sb);
     if (!ops->stat(ctx, &sb)) {
         _zip_error_copy(error, &ctx->error);
-        free(ctx->fname);
-        free(ctx);
+        zip_source_file_context_free(ctx);
         return NULL;
     }
 
@@ -147,9 +138,8 @@ zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zi
             zip_error_set(&ctx->stat_error, ZIP_ER_READ, ENOENT);
         }
         else {
-            zip_error_set(&ctx->stat_error, ZIP_ER_READ, ENOENT);
-            free(ctx->fname);
-            free(ctx);
+            zip_error_set(error, ZIP_ER_READ, ENOENT);
+            zip_source_file_context_free(ctx);
             return NULL;
         }
     }
@@ -163,21 +153,26 @@ zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zi
 
             if (ctx->start + ctx->len > sb.size) {
                 zip_error_set(error, ZIP_ER_INVAL, 0);
-                free(ctx->fname);
-                free(ctx);
+                zip_source_file_context_free(ctx);
                 return NULL;
             }
 
             if (ctx->len == 0) {
-                ctx->len = sb.size - ctx->start;
-                ctx->st.size = ctx->len;
-                ctx->st.valid |= ZIP_STAT_SIZE;
+                if (len != ZIP_LENGTH_UNCHECKED) {
+                    ctx->len = sb.size - ctx->start;
+                    ctx->st.size = ctx->len;
+                    ctx->st.valid |= ZIP_STAT_SIZE;
+                }
 
                 /* when using a partial file, don't allow writing */
                 if (ctx->fname && start == 0 && ops->write != NULL) {
                     ctx->supports = ZIP_SOURCE_SUPPORTS_WRITABLE;
                 }
             }
+        }
+
+        if (ctx->st.valid & ZIP_STAT_SIZE) {
+            ctx->supports |= ZIP_SOURCE_MAKE_COMMAND_BITMASK(ZIP_SOURCE_AT_EOF);
         }
 
         ctx->supports |= ZIP_SOURCE_MAKE_COMMAND_BITMASK(ZIP_SOURCE_GET_FILE_ATTRIBUTES);
@@ -191,17 +186,16 @@ zip_source_file_common_new(const char *fname, void *file, zip_uint64_t start, zi
     }
 
     if ((zs = zip_source_function_create(read_file, ctx, error)) == NULL) {
-        free(ctx->fname);
-        free(ctx);
+        zip_source_file_context_free(ctx);
         return NULL;
     }
 
+    ctx->close_file = true; /* On success, the file is owned by ctx. */
     return zs;
 }
 
 
-static zip_int64_t
-read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
+static zip_int64_t read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
     zip_source_file_context_t *ctx;
     char *buf;
 
@@ -212,13 +206,24 @@ read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
     case ZIP_SOURCE_ACCEPT_EMPTY:
         return 0;
 
-    case ZIP_SOURCE_BEGIN_WRITE:
+    case ZIP_SOURCE_AT_EOF:
+        /* We only advertise support for ZIP_SOURCE_AT_EOF if ctx->len is valid. */
+        return ctx->offset == ctx->len;
+
+    case ZIP_SOURCE_BEGIN_WRITE: {
+        zip_int64_t ret;
         /* write support should not be set if fname is NULL */
         if (ctx->fname == NULL) {
             zip_error_set(&ctx->error, ZIP_ER_INTERNAL, 0);
             return -1;
         }
-        return ctx->ops->create_temp_output(ctx);
+        ret = ctx->ops->create_temp_output(ctx);
+        if (ret == 0) {
+            /* Clear past error. Otherwise the error from zip_source_begin_write_cloning() will persist and be reported on zip_source_close(). */
+            zip_error_set(&ctx->error, ZIP_ER_OK, 0);
+        }
+        return ret;
+    }
 
     case ZIP_SOURCE_BEGIN_WRITE_CLONING:
         /* write support should not be set if fname is NULL */
@@ -249,12 +254,7 @@ read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
         return zip_error_to_data(&ctx->error, data, len);
 
     case ZIP_SOURCE_FREE:
-        free(ctx->fname);
-        free(ctx->tmpname);
-        if (ctx->f) {
-            ctx->ops->close(ctx);
-        }
-        free(ctx);
+        zip_source_file_context_free(ctx);
         return 0;
 
     case ZIP_SOURCE_GET_FILE_ATTRIBUTES:
@@ -262,7 +262,7 @@ read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
             zip_error_set(&ctx->error, ZIP_ER_INVAL, 0);
             return -1;
         }
-        memcpy(data, &ctx->attributes, sizeof(ctx->attributes));
+        (void)memcpy_s(data, sizeof(ctx->attributes), &ctx->attributes, sizeof(ctx->attributes));
         return sizeof(ctx->attributes);
 
     case ZIP_SOURCE_OPEN:
@@ -272,7 +272,7 @@ read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
             }
         }
 
-        if (ctx->start > 0) { // TODO: rewind on re-open
+        if (ctx->start > 0) { /* TODO: rewind on re-open */
             if (ctx->ops->seek(ctx, ctx->f, (zip_int64_t)ctx->start, SEEK_SET) == false) {
                 /* TODO: skip by reading */
                 return -1;
@@ -347,15 +347,16 @@ read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
     }
 
     case ZIP_SOURCE_STAT: {
-        if (len < sizeof(ctx->st))
+        if (len < sizeof(ctx->st)) {
             return -1;
+        }
 
         if (zip_error_code_zip(&ctx->stat_error) != 0) {
             zip_error_set(&ctx->error, zip_error_code_zip(&ctx->stat_error), zip_error_code_system(&ctx->stat_error));
             return -1;
         }
 
-        memcpy(data, &ctx->st, sizeof(ctx->st));
+        (void)memcpy_s(data, sizeof(ctx->st), &ctx->st, sizeof(ctx->st));
         return sizeof(ctx->st);
     }
 
@@ -375,4 +376,46 @@ read_file(void *state, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
         zip_error_set(&ctx->error, ZIP_ER_OPNOTSUPP, 0);
         return -1;
     }
+}
+
+zip_source_file_context_t *zip_source_file_context_new(zip_source_file_operations_t *ops, void *ops_userdata) {
+    zip_source_file_context_t *ctx;
+
+    if ((ctx = (zip_source_file_context_t *)malloc(sizeof(zip_source_file_context_t))) == NULL) {
+        return NULL;
+    }
+
+    zip_error_init(&ctx->error);
+    ctx->supports = 0;
+    ctx->fname = NULL;
+    ctx->f = NULL;
+    ctx->close_file = true;
+    zip_stat_init(&ctx->st);
+    zip_file_attributes_init(&ctx->attributes);
+    zip_error_init(&ctx->stat_error);
+    ctx->start = 0;
+    ctx->len = 0;
+    ctx->offset = 0;
+    ctx->tmpname = NULL;
+    ctx->fout = NULL;
+    ctx->temp_output_created = false;
+
+    ctx->ops = ops;
+    ctx->ops_userdata = ops_userdata;
+
+    return ctx;
+}
+void zip_source_file_context_free(zip_source_file_context_t *ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+
+    if (ctx->f && ctx->close_file) {
+        ctx->ops->close(ctx);
+    }
+    free(ctx->fname);
+    zip_error_fini(&ctx->error);
+    zip_error_fini(&ctx->stat_error);
+    free(ctx->tmpname);
+    free(ctx);
 }

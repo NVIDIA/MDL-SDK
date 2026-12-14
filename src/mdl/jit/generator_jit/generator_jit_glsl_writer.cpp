@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -1998,6 +1974,133 @@ static void store(unsigned char *data, glsl::Value *value, size_t size)
     memcpy(data, &d, size);
 }
 
+// Get the alignment of a GLSL type in bytes inside a std430 buffer.
+size_t GLSLWriterBasePass::get_std430_alignment(
+    glsl::Type *type)
+{
+    type = type->skip_type_alias();
+
+    switch (type->get_kind()) {
+    case glsl::Type::TK_BOOL:
+        // bool is a 32bit type inside a buffer
+        return 4;
+
+    case glsl::Type::TK_VECTOR:
+        {
+            glsl::Type_vector *v_tp   = cast<glsl::Type_vector>(type);
+            size_t            e_align = get_std430_alignment(v_tp->get_element_type());
+
+            // a two component vector is aligned like two components, a three or four
+            // component vector like four components
+            return v_tp->get_size() == 2 ? 2 * e_align : 4 * e_align;
+        }
+
+    case glsl::Type::TK_MATRIX:
+        {
+            // a matrix is an array of column vectors
+            glsl::Type_matrix *m_tp = cast<glsl::Type_matrix>(type);
+
+            return get_std430_alignment(m_tp->get_element_type());
+        }
+
+    case glsl::Type::TK_ARRAY:
+        {
+            glsl::Type_array *a_tp = cast<glsl::Type_array>(type);
+
+            return get_std430_alignment(a_tp->get_element_type());
+        }
+
+    case glsl::Type::TK_STRUCT:
+        {
+            glsl::Type_struct *s_tp = cast<glsl::Type_struct>(type);
+
+            size_t max_align = 1;
+            for (size_t i = 0, n = s_tp->get_compound_size(); i < n; ++i) {
+                size_t align = get_std430_alignment(s_tp->get_compound_type(i));
+
+                if (align > max_align) {
+                    max_align = align;
+                }
+            }
+            return max_align;
+        }
+
+    default:
+        // std430 aligns a scalar to its size, which is what the natural layout does
+        return m_tc.get_type_alignment(type);
+    }
+}
+
+// Get the size of a GLSL type in bytes inside a std430 buffer.
+size_t GLSLWriterBasePass::get_std430_size(
+    glsl::Type *type)
+{
+    type = type->skip_type_alias();
+
+    switch (type->get_kind()) {
+    case glsl::Type::TK_BOOL:
+        // bool is a 32bit type inside a buffer
+        return 4;
+
+    case glsl::Type::TK_VECTOR:
+        {
+            // there is no padding between the components of a vector
+            glsl::Type_vector *v_tp = cast<glsl::Type_vector>(type);
+
+            return v_tp->get_size() * get_std430_size(v_tp->get_element_type());
+        }
+
+    case glsl::Type::TK_MATRIX:
+        {
+            // a matrix is an array of column vectors
+            glsl::Type_matrix *m_tp = cast<glsl::Type_matrix>(type);
+
+            return m_tp->get_columns() * get_std430_stride(m_tp->get_element_type());
+        }
+
+    case glsl::Type::TK_ARRAY:
+        {
+            glsl::Type_array *a_tp = cast<glsl::Type_array>(type);
+
+            MDL_ASSERT(!a_tp->is_unsized());
+            return a_tp->get_size() * get_std430_stride(a_tp->get_element_type());
+        }
+
+    case glsl::Type::TK_STRUCT:
+        {
+            glsl::Type_struct *s_tp = cast<glsl::Type_struct>(type);
+
+            size_t size = 0;
+            for (size_t i = 0, n = s_tp->get_compound_size(); i < n; ++i) {
+                glsl::Type *e_tp  = s_tp->get_compound_type(i);
+                size_t     align  = get_std430_alignment(e_tp);
+
+                size = (size + align - 1) & ~(align - 1);
+                size += get_std430_size(e_tp);
+            }
+
+            // the size of a struct is rounded up to its alignment
+            size_t max_align = get_std430_alignment(type);
+            return (size + max_align - 1) & ~(max_align - 1);
+        }
+
+    default:
+        // scalars have their natural size
+        return m_tc.get_type_size(type);
+    }
+}
+
+// Get the distance in bytes between two consecutive elements of the given type
+// inside a std430 buffer.
+size_t GLSLWriterBasePass::get_std430_stride(
+    glsl::Type *type)
+{
+    size_t align = get_std430_alignment(type);
+    size_t size  = get_std430_size(type);
+
+    return (size + align - 1) & ~(align - 1);
+}
+
 // Convert a GLSL value into binary data.
 size_t GLSLWriterBasePass::fill_binary_data(
     unsigned char *data,
@@ -2005,11 +2108,11 @@ size_t GLSLWriterBasePass::fill_binary_data(
     size_t        offset)
 {
     glsl::Type *type = value->get_type();
-    size_t     align = m_tc.get_type_alignment(type);
+    size_t     align = get_std430_alignment(type);
 
     offset = (offset + align - 1) & ~(align - 1);
 
-    size_t size = m_tc.get_type_size(type);
+    size_t size = get_std430_size(type);
 
     switch (value->get_kind()) {
     case glsl::Value::VK_BAD:
@@ -2023,7 +2126,8 @@ size_t GLSLWriterBasePass::fill_binary_data(
         break;
 
     case glsl::Value::VK_BOOL:
-        store<glsl::Value_bool, bool>(&data[offset], value, size);
+        // bool is a 32bit type inside a buffer
+        store<glsl::Value_bool, uint32_t>(&data[offset], value, size);
         offset += size;
         break;
 
@@ -2089,11 +2193,16 @@ size_t GLSLWriterBasePass::fill_binary_data(
         {
             glsl::Value_compound *v = cast<glsl::Value_compound>(value);
 
+            size_t elem_offset = offset;
             for (size_t i = 0, n = v->get_component_count(); i < n; ++i) {
                 glsl::Value *elem = v->get_value(i);
 
-                offset = fill_binary_data(data, elem, offset);
+                elem_offset = fill_binary_data(data, elem, elem_offset);
             }
+
+            // skip the padding std430 adds after the last element of an array or
+            // matrix and at the end of a struct
+            offset += size;
         }
         break;
     }
@@ -2356,7 +2465,7 @@ void GLSLWriterBasePass::finalize(
         glsl::Type_struct *ssbo_type = m_tc.get_struct(fields, sym);
         glsl::Value *ssbo_init = m_value_factory.get_struct(ssbo_type, inits);
 
-        size_t len = m_tc.get_type_size(ssbo_type);
+        size_t len = get_std430_size(ssbo_type);
         unsigned char *data = static_cast<unsigned char *>(code_alloc->malloc(len));
 
         fill_binary_data(data, ssbo_init, 0);

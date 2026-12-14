@@ -1,36 +1,12 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
 
-#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include <base/system/stlext/i_stlext_restore.h>
 #include <base/system/stlext/i_stlext_binary_cast.h>
@@ -52,16 +28,7 @@
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/SectionMemoryManager.h>
-#include <llvm/MC/MCAsmInfo.h>
-#include <llvm/MC/MCContext.h>
-#include <llvm/MC/MCDisassembler/MCDisassembler.h>
-#include <llvm/MC/MCInstPrinter.h>
-#include <llvm/MC/MCInstrInfo.h>
-#include <llvm/MC/MCRegisterInfo.h>
-#include <llvm/MC/MCSubtargetInfo.h>
-#include <llvm/MC/MCTargetOptions.h>
 #include <llvm/Object/ObjectFile.h>
-#include <llvm/Object/SymbolSize.h>
 #include <llvm/Support/Host.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
@@ -79,7 +46,6 @@
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/DynamicLibrary.h>
 #include <llvm/Support/FileSystem.h>
-#include <llvm/Support/FormattedStream.h>
 #include <llvm/Support/ManagedStatic.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/PrettyStackTrace.h>
@@ -90,6 +56,7 @@
 #include <llvm/Transforms/IPO.h>
 #include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/Transforms/IPO/PassManagerBuilder.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 #include <llvm/Linker/Linker.h>
 
 #include <mi/mdl/mdl_generated_dag.h>
@@ -98,6 +65,7 @@
 #include "mdl/compiler/compilercore/compilercore_analysis.h"
 #include "mdl/compiler/compilercore/compilercore_cc_conf.h"
 #include "mdl/compiler/compilercore/compilercore_errors.h"
+#include "mdl/compiler/compilercore/compilercore_modules.h"
 #include "mdl/compiler/compilercore/compilercore_positions.h"
 #include "mdl/compiler/compilercore/compilercore_tools.h"
 #include "mdl/compiler/compilercore/compilercore_visitor.h"
@@ -111,6 +79,7 @@
 #include "generator_jit_context.h"
 #include "generator_jit_streams.h"
 #include "generator_jit_sl_passes.h"
+#include "generator_jit_exceptions.h"
 
 namespace mi {
 namespace mdl {
@@ -144,172 +113,6 @@ public:
 
 // handle lifetime of LLVM managed statics.
 LLVM_shutdown_obj llvm_life_time;
-
-/// JIT event listener that disassembles loaded objects using the actual runtime
-/// memory addresses, so the output can be directly correlated with a debugger.
-///
-/// Activated by setting the MDL_JIT_DISASM_FILE environment variable to a file
-/// path.  Each time the ORC JIT loads a compiled object into memory, the
-/// notifyObjectLoaded callback fires and the relocated machine code of every
-/// function symbol is disassembled and written to the output file.
-class Disassembly_event_listener : public llvm::JITEventListener {
-public:
-    /// Set up the LLVM MC components (disassembler, instruction printer, etc.)
-    /// for the host target.  If any component cannot be created, the listener
-    /// silently disables itself (m_target stays nullptr).
-    Disassembly_event_listener(llvm::raw_fd_ostream &out)
-    : m_out(out)
-    , m_target(nullptr)
-    {
-        // Look up the host target so we disassemble the right instruction set.
-        std::string triple_str = llvm::sys::getDefaultTargetTriple();
-        std::string error_str;
-        m_target = llvm::TargetRegistry::lookupTarget(triple_str, error_str);
-        if (!m_target)
-            return;
-
-        // Build the MC layer objects needed by the disassembler.
-        m_mii.reset(m_target->createMCInstrInfo());
-        m_mri.reset(m_target->createMCRegInfo(triple_str));
-        llvm::MCTargetOptions mc_options;
-        m_mai.reset(m_target->createMCAsmInfo(*m_mri, triple_str, mc_options));
-        m_sti.reset(m_target->createMCSubtargetInfo(triple_str, "", ""));
-        if (!m_mii || !m_mri || !m_mai || !m_sti) {
-            m_target = nullptr;
-            return;
-        }
-
-        // Create the disassembler.
-        m_mc_ctx = std::make_unique<llvm::MCContext>(
-            m_mai.get(), m_mri.get(), /*MOFI=*/nullptr);
-        m_disasm.reset(m_target->createMCDisassembler(*m_sti, *m_mc_ctx));
-
-        // Use Intel syntax on x86 (variant 1), AT&T is variant 0.
-        unsigned syntax_variant = m_mai->getAssemblerDialect();
-        if (llvm::Triple(triple_str).isX86())
-            syntax_variant = 1;
-        m_printer.reset(m_target->createMCInstPrinter(
-            llvm::Triple(triple_str), syntax_variant, *m_mai, *m_mii, *m_mri));
-
-        if (!m_disasm || !m_printer)
-            m_target = nullptr;
-    }
-
-    /// Called by the RTDyldObjectLinkingLayer after an object has been loaded
-    /// into memory and relocations have been applied.  At this point the code
-    /// bytes reside at their final runtime addresses.
-    void notifyObjectLoaded(
-        ObjectKey K,
-        const llvm::object::ObjectFile &obj,
-        const llvm::RuntimeDyld::LoadedObjectInfo &load_info) override
-    {
-        if (!m_target)
-            return;
-
-        // Iterate over every function symbol in the object.
-        auto sym_sizes = llvm::object::computeSymbolSizes(obj);
-        for (const auto &pair : sym_sizes) {
-            llvm::object::SymbolRef sym = pair.first;
-            uint64_t size = pair.second;
-
-            // Skip non-function symbols.
-            auto type_or_err = sym.getType();
-            if (!type_or_err) {
-                llvm::consumeError(type_or_err.takeError());
-                continue;
-            }
-            if (*type_or_err != llvm::object::SymbolRef::ST_Function)
-                continue;
-
-            auto name_or_err = sym.getName();
-            if (!name_or_err) {
-                llvm::consumeError(name_or_err.takeError());
-                continue;
-            }
-            llvm::StringRef name = *name_or_err;
-
-            // Get the symbol's address within the object file.
-            auto addr_or_err = sym.getAddress();
-            if (!addr_or_err) {
-                llvm::consumeError(addr_or_err.takeError());
-                continue;
-            }
-            uint64_t obj_addr = *addr_or_err;
-
-            // Resolve the containing text section.
-            auto sect_or_err = sym.getSection();
-            if (!sect_or_err) {
-                llvm::consumeError(sect_or_err.takeError());
-                continue;
-            }
-            if (*sect_or_err == obj.section_end())
-                continue;
-
-            llvm::object::SectionRef section = **sect_or_err;
-            if (!section.isText())
-                continue;
-
-            // Translate from the object-file section address to the actual
-            // runtime address where the linker placed the section.
-            uint64_t sect_load_addr = load_info.getSectionLoadAddress(section);
-            if (sect_load_addr == 0)
-                continue;
-
-            uint64_t func_addr = sect_load_addr + (obj_addr - section.getAddress());
-
-            // Read the relocated code bytes directly from the JIT memory.
-            const uint8_t *code = reinterpret_cast<const uint8_t *>(func_addr);
-            llvm::ArrayRef<uint8_t> bytes(code, size);
-
-            m_out << "\n; Function: " << name
-                  << "  (addr=0x" << llvm::utohexstr(func_addr)
-                  << ", size=" << size << ")\n";
-
-            // Disassemble instruction by instruction.
-            uint64_t pos = 0;
-            while (pos < size) {
-                llvm::MCInst inst;
-                uint64_t inst_size = 0;
-                llvm::MCDisassembler::DecodeStatus status =
-                    m_disasm->getInstruction(inst, inst_size,
-                        bytes.slice(pos), func_addr + pos, llvm::nulls());
-
-                m_out << llvm::format("  %016" PRIx64 ": ", func_addr + pos);
-
-                if (status == llvm::MCDisassembler::Success) {
-                    // Print up to 10 hex bytes inline, pad the rest.
-                    uint64_t n = std::min(inst_size, uint64_t(10));
-                    for (uint64_t i = 0; i < n; ++i)
-                        m_out << llvm::format("%02x ", bytes[pos + i]);
-                    for (uint64_t i = n; i < 10; ++i)
-                        m_out << "   ";
-
-                    m_printer->printInst(
-                        &inst, func_addr + pos, "", *m_sti, m_out);
-                    m_out << "\n";
-                    pos += inst_size;
-                } else {
-                    m_out << llvm::format("%02x ", bytes[pos])
-                          << " <unknown>\n";
-                    pos++;
-                }
-            }
-        }
-        m_out << "\n";
-        m_out.flush();
-    }
-
-private:
-    llvm::raw_fd_ostream                    &m_out;
-    const llvm::Target                      *m_target;
-    std::unique_ptr<llvm::MCInstrInfo>       m_mii;
-    std::unique_ptr<llvm::MCRegisterInfo>    m_mri;
-    std::unique_ptr<llvm::MCAsmInfo>         m_mai;
-    std::unique_ptr<llvm::MCSubtargetInfo>   m_sti;
-    std::unique_ptr<llvm::MCContext>         m_mc_ctx;
-    std::unique_ptr<llvm::MCDisassembler>    m_disasm;
-    std::unique_ptr<llvm::MCInstPrinter>     m_printer;
-};
 
 }  // anonymous
 
@@ -352,11 +155,22 @@ float exp2f(const float x)
 ///  - no lazy emitting
 ///  - search for symbols in specific modules (avoid problems with duplicate names)
 ///  - special handling for COFF object formats
-class MDL_JIT {
+///  - exception handling
+class MDL_JIT : public Dwarf_helper {
+    using Base = Dwarf_helper;
 public:
     /// Constructor.
-    MDL_JIT(llvm::orc::JITTargetMachineBuilder jtm_builder, llvm::DataLayout data_layout)
-    : m_next_module_id(0)
+    ///
+    /// \param jtm_builder        the JIT target machine builder
+    /// \param data_layout        the data layout
+    /// \param enable_exceptions  true to enable exception handling
+    MDL_JIT(
+        llvm::orc::JITTargetMachineBuilder jtm_builder,
+        llvm::DataLayout                   data_layout,
+        bool                               enable_exceptions)
+    : Base(enable_exceptions)
+    , m_next_module_id(0)
+    , m_enable_exceptions(enable_exceptions)
     , m_uses_coff(jtm_builder.getTargetTriple().isOSBinFormatCOFF())
     , m_reserve_alloc(jtm_builder.getTargetTriple().isAArch64())
     , m_object_layer(m_execution_session,
@@ -386,25 +200,13 @@ public:
             m_object_layer.setAutoClaimResponsibilityForObjectSymbols(true);
         }
 
-        // If MDL_JIT_DISASM_FILE is set, create a disassembly output file and
-        // register an event listener that writes the disassembly of every JIT-
-        // compiled function to it.  The output uses actual runtime addresses so
-        // it can be matched against debugger output.
-        if (char const *path = getenv("MDL_JIT_DISASM_FILE")) {
-            std::error_code ec;
-            m_disasm_stream = std::make_unique<llvm::raw_fd_ostream>(
-                path, ec, llvm::sys::fs::OF_Text);
-            if (!ec) {
-                m_disasm_listener = std::make_unique<Disassembly_event_listener>(
-                    *m_disasm_stream);
-                m_object_layer.registerJITEventListener(*m_disasm_listener);
-            } else {
-                m_disasm_stream.reset();
-            }
-        }
+        // Register the Dwarf_helper listener so that every
+        // loaded object is indexed for line/symbol queries.
+        m_object_layer.registerJITEventListener(*this);
     }
 
     ~MDL_JIT() {
+        m_object_layer.unregisterJITEventListener(*this);
         llvm::cantFail(m_execution_session.endSession());
     }
 
@@ -473,6 +275,9 @@ private:
     /// The ID of the next module to be added.
     std::atomic<uint64_t> m_next_module_id;
 
+    /// If true, exception handling is enabled.
+    bool m_enable_exceptions;
+
     /// True, if the binary object format is COFF.
     bool m_uses_coff;
 
@@ -530,20 +335,24 @@ private:
     };
 
     DefaultMMapper m_memory_mapper;
-
-    /// Output stream for disassembly, opened when MDL_JIT_DISASM_FILE is set.
-    std::unique_ptr<llvm::raw_fd_ostream> m_disasm_stream;
-
-    /// Event listener for disassembly of loaded objects.
-    std::unique_ptr<Disassembly_event_listener> m_disasm_listener;
 };
 
 
 bool Jitted_code::m_first_time_init = true;
 
+// The JIT runs in-process, so the object file format follows the host: Mach-O
+// on macOS, ELF everywhere else (we deliberately force ELF instead of COFF on
+// Windows). This single predicate keeps the JIT object-format selection and the
+// ELF-only marker-note emitter in sync.
+static bool jit_target_is_macho()
+{
+    return llvm::Triple(llvm::sys::getProcessTriple()).isOSBinFormatMachO();
+}
+
 // Constructor.
 Jitted_code::Jitted_code(
     mi::mdl::IAllocator *alloc,
+    bool                enable_exceptions,
     bool                enable_opt_remarks)
 : Base(alloc)
 , m_llvm_context(new llvm::LLVMContext())
@@ -553,11 +362,18 @@ Jitted_code::Jitted_code(
     // In 64-bit mode, the stack alignment is always 16 bytes
     llvm::orc::JITTargetMachineBuilder jtm_builder = llvm::cantFail(
         llvm::orc::JITTargetMachineBuilder::detectHost());
+    // Force ELF objects (e.g. instead of COFF on Windows) for a uniform,
+    // well-supported RuntimeDyld path -- but keep the native Mach-O format on
+    // macOS, where forcing ELF makes the AArch64 backend emit relocations the
+    // ELF writer / RuntimeDyldELF mishandle, which caused crashes.
+    if (!jit_target_is_macho()) {
+        jtm_builder.getTargetTriple().setObjectFormat(llvm::Triple::ELF);
+    }
     jtm_builder.setCodeGenOptLevel(llvm::CodeGenOpt::Aggressive);
 
     llvm::DataLayout data_layout = llvm::cantFail(jtm_builder.getDefaultDataLayoutForTarget());
 
-    m_mdl_jit = new MDL_JIT(std::move(jtm_builder), std::move(data_layout));
+    m_mdl_jit = new MDL_JIT(std::move(jtm_builder), std::move(data_layout), enable_exceptions);
 
     LLVM_code_generator::register_native_runtime_functions(this);
 }
@@ -581,11 +397,7 @@ void Jitted_code::init_llvm(
     llvm::InitializeAllTargets();
     llvm::InitializeAllAsmPrinters();
     llvm::InitializeAllTargetMCs();
-
-    // Initialize disassemblers if needed
-    if (getenv("MDL_JIT_DISASM_FILE")) {
-        llvm::InitializeAllDisassemblers();
-    }
+    llvm::InitializeAllDisassemblers();
 
     // initialize our own passes
     llvm::initializeDeleteUnusedLibDevicePass(*llvm::PassRegistry::getPassRegistry());
@@ -619,12 +431,18 @@ Jitted_code *Jitted_code::get_instance(
         enable_opt_remarks = true;
     }
 
+    bool enable_exceptions = true;
+    s = getenv("MI_MDL_JIT_ENABLE_EXCEPTIONS");
+    if (s != NULL) {
+        enable_exceptions = true;
+    }
+
     if (m_first_time_init) {
         init_llvm(enable_opt_remarks);
     }
 
     Allocator_builder builder(alloc);
-    m_instance = builder.create<Jitted_code>(alloc, enable_opt_remarks);
+    m_instance = builder.create<Jitted_code>(alloc, enable_exceptions, enable_opt_remarks);
 
     return m_instance;
 }
@@ -639,6 +457,13 @@ void Jitted_code::register_function(llvm::StringRef const &func_name, void *addr
 llvm::DataLayout Jitted_code::get_layout_data() const
 {
     return m_mdl_jit->get_data_layout();
+}
+
+// Get the Dwarf_helper that indexes every JIT-loaded object.
+Dwarf_helper *Jitted_code::get_dwarf_helper() const
+{
+    // MDL_JIT publicly derives from Dwarf_helper; the upcast is implicit.
+    return m_mdl_jit;
 }
 
 // Helper: add this LLVM module to the execution engine.
@@ -1389,7 +1214,9 @@ LLVM_code_generator::LLVM_code_generator(
 , m_func_pass_manager()
 , m_finite_math(false)
 , m_reciprocal_math(false)
-, m_fast_math(get_math_options_from_options(options, &m_finite_math, &m_reciprocal_math))
+, m_allow_fused_fp_ops(false)
+, m_fast_math(get_math_options_from_options(
+    options, m_finite_math, m_reciprocal_math, m_allow_fused_fp_ops))
 , m_enable_ro_segment(
     options.get_bool_option(MDL_JIT_OPTION_ENABLE_RO_SEGMENT))
 , m_max_const_size(
@@ -1426,8 +1253,9 @@ LLVM_code_generator::LLVM_code_generator(
 , m_object_id(0)
 , m_context_data(0, Context_data_map::hasher(), Context_data_map::key_equal(), get_allocator())
 , m_opt_level(get_opt_level_from_options(target_lang, options))
-, m_enable_full_debug(get_enable_full_debug(enable_debug))
+, m_enable_full_debug(get_enable_full_debug(options, enable_debug))
 , m_enable_type_debug(target_is_structured_language(target_lang))
+, m_trap_fp_exceptions(options.get_bool_option(MDL_JIT_OPTION_TRAP_FP_EXCEPTIONS))
 , m_sm_version(target_lang == ICode_generator::TL_PTX ? sm_version : 0)
 , m_min_ptx_version(
     // LLVM uses "labels1 - labels2 expression in .section" which requires PTX ISA 7.5 or higher.
@@ -1645,9 +1473,13 @@ LLVM_code_generator::LLVM_code_generator(
 }
 
 // Returns true if full debug information should be enabled.
-bool LLVM_code_generator::get_enable_full_debug(bool enable_debug)
+bool LLVM_code_generator::get_enable_full_debug(Options_impl const &options, bool enable_debug)
 {
-    // Allow to overwrite via environment variable
+    if (options.get_bool_option(MDL_JIT_OPTION_FULL_DEBUG)) {
+        return true;
+    }
+
+    // Allow to overwrite via environment variable.
     char const *s = getenv("MI_MDL_JIT_DEBUG_INFO");
     if (s != NULL) {
         return true;
@@ -1684,23 +1516,33 @@ unsigned LLVM_code_generator::get_opt_level_from_options(
 // Get the math options from the options and environment.
 bool LLVM_code_generator::get_math_options_from_options(
     Options_impl const &options,
-    bool *finite_math,
-    bool *reciprocal_math)
+    bool               &finite_math,
+    bool               &reciprocal_math,
+    bool               &allow_fused_fp_ops)
 {
-    bool fast_math = options.get_bool_option(MDL_JIT_OPTION_FAST_MATH);
+    bool fast_math     = options.get_bool_option(MDL_JIT_OPTION_FAST_MATH);
+    allow_fused_fp_ops = options.get_bool_option(MDL_JIT_OPTION_ALLOW_FUSED_FP_OPS);
+
+    if (!fast_math) {
+        // allow only if fastmath is enabled
+        allow_fused_fp_ops = false;
+    }
 
     char *s = getenv("MI_MDL_JIT_FAST_MATH");
     unsigned level;
     if (s != NULL && sscanf(s, "%u", &level) == 1) {
-        fast_math = *finite_math = *reciprocal_math = false;
+        fast_math = finite_math = reciprocal_math = allow_fused_fp_ops = false;
+        if (level >= 4) {
+            allow_fused_fp_ops = true;
+        }
         if (level >= 3) {
             fast_math = true;
         }
         if (level >= 2) {
-            *finite_math = true;
+            finite_math = true;
         }
         if (level >= 1) {
-            *reciprocal_math = true;
+            reciprocal_math = true;
         }
     }
 
@@ -2104,6 +1946,8 @@ bool LLVM_code_generator::optimize(llvm::Module *module)
     builder.AvoidPointerPHIs   = target_is_structured_language();
     builder.EnableVectorizer   = !target_is_structured_language();
     builder.SimplifyCondBranch = !target_is_structured_language();
+    // narrowing div/rem creates unsupported trunc/ext pairs for HLSL/GLSL
+    builder.AllowNarrowDivRem  = !target_is_structured_language();
 
     // TODO: in PTX mode we don't use the C-library, but libdevice, this probably must
     // be registered somewhere, or libcall simplification can happen
@@ -2366,9 +2210,7 @@ void LLVM_code_generator::create_resource_tables(Lambda_function const &lambda)
         Resource_attr_entry const &e = it->second;
 
         switch (k.m_kind) {
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_DEFAULT:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_LINEAR:
-        case Resource_tag_tuple::RK_TEXTURE_GAMMA_SRGB:
+        case Resource_tag_tuple::RK_TEXTURE:
             // real texture ...
         case Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
         case Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
@@ -5595,9 +5437,22 @@ int LLVM_code_generator::find_resource_tag(IValue_resource const *res) const
     Resource_tag_tuple::Kind kind = kind_from_value(res);
     char const               *url = res->get_string_value();
     char const               *sel = "";
+    IValue_texture const     *tex = as<IValue_texture>(res);
+    IValue_struct const       *tex_color_space = NULL;
+    IType_texture::Shape      tex_shape = IType_texture::TS_2D;
 
-    if (IValue_texture const *tex = as<IValue_texture>(res)) {
+    if (tex != NULL) {
         sel = tex->get_selector();
+        tex_color_space = tex->get_color_space();
+        tex_shape = tex->get_type()->get_shape();
+        MDL_ASSERT(tex_color_space != NULL);
+    }
+    Resource_texture_color_space color_space;
+    if (Resource_tag_tuple::has_color_space(kind)) {
+        bool const valid =
+            Resource_texture_color_space::for_lookup(tex_color_space, color_space);
+        MDL_ASSERT(valid);
+        (void)valid;
     }
 
     for (size_t i = 0, n = m_resource_tag_map->size(); i < n; ++i) {
@@ -5605,7 +5460,9 @@ int LLVM_code_generator::find_resource_tag(IValue_resource const *res) const
 
         if (e.m_kind == kind &&
             (e.m_url      == url || strcmp(e.m_url,      url) == 0) &&
-            (e.m_selector == sel || strcmp(e.m_selector, sel) == 0))
+            (e.m_selector == sel || strcmp(e.m_selector, sel) == 0) &&
+            (kind != Resource_tag_tuple::RK_TEXTURE || e.m_tex_shape == tex_shape) &&
+            e.m_color_space == color_space)
         {
             return e.m_tag;
         }
@@ -10228,6 +10085,69 @@ void LLVM_code_generator::create_ro_segment()
     }
 }
 
+// Emit the MDL module marker note into `mod`.
+//
+// The note follows the standard ELF note record layout:
+//
+//     uint32_t  n_namesz;        // length of name, including NUL
+//     uint32_t  n_descsz;        // length of descriptor
+//     uint32_t  n_type;          // MDL_NOTE_TYPE_OPTIONS
+//     char      name[n_namesz];  // padded to a 4-byte boundary
+//     uint8_t   desc[n_descsz];  // padded to a 4-byte boundary
+//
+// We always write the host's byte order: the JIT only emits objects that
+// are also executed in-process by the same host, so there is no need to
+// worry about target endianness here.
+//
+// If no option flag is set the note is omitted entirely, so an object file
+// without a marker section unambiguously means "no MDL-specific options".
+static void emit_mdl_marker_note(llvm::Module &mod, uint32_t flags)
+{
+    if (flags == 0) {
+        return;
+    }
+
+    char const kName[] = "NVIDIA";
+    uint32_t const kNameSz        = static_cast<uint32_t>(sizeof(kName)); // 7
+    uint32_t const kNameSzAligned = (kNameSz + 3u) & ~3u;                 // 8
+    uint32_t const kDescSz        = static_cast<uint32_t>(sizeof(uint32_t));
+    uint32_t const kBufSize       = 3u * sizeof(uint32_t) + kNameSzAligned + kDescSz;
+
+    std::vector<uint8_t> buf(kBufSize, 0u);
+    auto store_u32 = [&](size_t off, uint32_t v) {
+        std::memcpy(buf.data() + off, &v, sizeof(v));
+    };
+    store_u32(0u,                                 kNameSz);
+    store_u32(sizeof(uint32_t),                   kDescSz);
+    store_u32(2u * sizeof(uint32_t),              MDL_NOTE_TYPE_OPTIONS);
+    std::memcpy(buf.data() + 3u * sizeof(uint32_t), kName, kNameSz);
+    store_u32(3u * sizeof(uint32_t) + kNameSzAligned, flags);
+
+    llvm::LLVMContext &ctx = mod.getContext();
+    llvm::Constant *init = llvm::ConstantDataArray::get(
+        ctx, llvm::ArrayRef<uint8_t>(buf.data(), buf.size()));
+
+    auto *gv = new llvm::GlobalVariable(
+        mod,
+        init->getType(),
+        /*isConstant=*/true,
+        llvm::GlobalValue::PrivateLinkage,
+        init,
+        "__mdl_module_note");
+
+    // Mach-O requires a "segment,section" specifier; ELF and COFF use the
+    // ".note.*" name. The descriptor bytes are identical and the reader matches
+    // the right name per object format.
+    char const *section_name = jit_target_is_macho()
+        ? MDL_NOTE_SECTION_MACHO : MDL_NOTE_SECTION_NAME;
+    gv->setSection(section_name);
+    gv->setAlignment(llvm::Align(4));
+
+    // The note has no users in the IR; without this it would be silently
+    // dropped by globalDCE before reaching the object writer.
+    llvm::appendToCompilerUsed(mod, {gv});
+}
+
 // Create a new LLVM module.
 void LLVM_code_generator::create_module(char const *mod_name, char const *mod_fname)
 {
@@ -10239,6 +10159,22 @@ void LLVM_code_generator::create_module(char const *mod_name, char const *mod_fn
     // creates a new llvm module
     m_module = new llvm::Module(mod_name, m_llvm_context);
     m_module->setDataLayout(*get_target_layout_data());
+
+    // Tag the module with any build-time options worth carrying into the
+    // emitted object file. Currently only the FP-trap intent is exposed
+    // this way; further flags can be added without touching the section
+    // schema.
+    uint32_t marker_flags = 0u;
+    if (m_trap_fp_exceptions) {
+        marker_flags |= MDL_NOTE_OPT_FP_TRAP;
+    }
+    if (m_enable_full_debug) {
+        marker_flags |= MDL_NOTE_OPT_FULL_DEBUG;
+    }
+    if (m_enable_libbsdf_spectral) {
+        marker_flags |= MDL_NOTE_OPT_SPECTRAL;
+    }
+    emit_mdl_marker_note(*m_module, marker_flags);
 
     if (m_enable_full_debug || m_enable_type_debug) {
         m_di_builder = new llvm::DIBuilder(*m_module);
@@ -10562,6 +10498,8 @@ std::unique_ptr<llvm::TargetMachine> LLVM_code_generator::create_ptx_target_mach
     if (m_finite_math) {
         options.NoInfsFPMath = options.NoNaNsFPMath = true;
     }
+    options.AllowFPOpFusion =
+        m_allow_fused_fp_ops ? llvm::FPOpFusion::Standard : llvm::FPOpFusion::Strict;
 
     std::unique_ptr<llvm::TargetMachine> target_machine(target->createTargetMachine(
         triple, mcpu, features, options,
@@ -11619,12 +11557,13 @@ mi::mdl::Df_handle_slot_mode LLVM_code_generator::parse_df_handle_slot_mode(char
     return mi::mdl::DF_HSM_NONE;
 }
 
-// If the given definition has the since flags set, find the latest MDL version.
+// If the given definition has the since flags set, find the latest MDL version and compute
+// the parameter transforms needed to call it.
 IDefinition const *LLVM_code_generator::promote_to_highest_version(
-    IDefinition const *idef,
-    unsigned          &promote)
+    IDefinition const    *idef,
+    Param_transform_vec  &xforms)
 {
-    promote = LLVM_code_generator::PR_NONE;
+    xforms.clear();
 
     Definition const *def = impl_cast<Definition>(idef);
 
@@ -11635,114 +11574,53 @@ IDefinition const *LLVM_code_generator::promote_to_highest_version(
         return def;
     }
 
-    // try to find the latest
+    // walk the overload chain to find the latest, still valid overload
     Definition const *ndef = def->get_next_def();
-    for (; ndef != NULL;) {
-        unsigned n_ver_flags = ndef->get_version_flags();
-
-        if (!is_mdl_removed_version(n_ver_flags)) {
+    for (; ndef != NULL; ndef = ndef->get_next_def()) {
+        if (!is_mdl_removed_version(ndef->get_version_flags())) {
             // found the latest version
             break;
         }
     }
 
-    if (ndef != NULL) {
-        switch (ndef->get_semantics()) {
-        case IDefinition::DS_INTRINSIC_TEX_WIDTH:
-        case IDefinition::DS_INTRINSIC_TEX_HEIGHT:
-        case IDefinition::DS_INTRINSIC_TEX_DEPTH:
-            {
-                IType_function const *f_tp = cast<IType_function>(def->get_type());
+    if (ndef == NULL) {
+        // no newer overload found, nothing we can do
+        return def;
+    }
 
-                ISymbol const *dummy;
-                IType const *p_tp;
-                f_tp->get_parameter(0, p_tp, dummy);
+    // Ask the MDL core compiler's own promotion rule table which parameter transforms are
+    // needed to go from the (removed) overload def to the current overload ndef.
+    IMDL::MDL_version const src_version =
+        IMDL::MDL_version(mdl_since_version(def->get_version_flags()));
+    IMDL::MDL_version const dst_version =
+        IMDL::MDL_version(mdl_since_version(ndef->get_version_flags()));
 
-                if (is_tex_2d(p_tp)) {
-                    // we have 2 promotions here
-                    if (f_tp->get_parameter_count() < 2) {
-                        // add uv_tile
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_INT2;
-                    }
-                    if (f_tp->get_parameter_count() < 3) {
-                        // add frame
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_FLOAT;
-                    }
-                } else if (is_tex_3d(p_tp)) {
-                    if (f_tp->get_parameter_count() < 2) {
-                        // add frame
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_FLOAT;
-                    }
-                }
-            }
-            break;
-        case IDefinition::DS_INTRINSIC_TEX_LOOKUP_FLOAT:
-        case IDefinition::DS_INTRINSIC_TEX_LOOKUP_FLOAT2:
-        case IDefinition::DS_INTRINSIC_TEX_LOOKUP_FLOAT3:
-        case IDefinition::DS_INTRINSIC_TEX_LOOKUP_FLOAT4:
-        case IDefinition::DS_INTRINSIC_TEX_LOOKUP_COLOR:
-            {
-                IType_function const *f_tp = cast<IType_function>(def->get_type());
+    Promotion_semantic const semantic =
+        get_promotion_rules(dst_version, src_version, def, xforms);
 
-                ISymbol const *dummy;
-                IType const *p_tp;
-                f_tp->get_parameter(0, p_tp, dummy);
-
-                if (is_tex_2d(p_tp)) {
-                    // we have 2 promotions here
-                    if (f_tp->get_parameter_count() == 6) {
-                        // add frame
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_FLOAT;
-                    }
-                } else if (is_tex_3d(p_tp)) {
-                    if (f_tp->get_parameter_count() == 8) {
-                        // add frame
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_FLOAT;
-                    }
-                }
-            }
-            break;
-        case IDefinition::DS_INTRINSIC_TEX_TEXEL_FLOAT:
-        case IDefinition::DS_INTRINSIC_TEX_TEXEL_FLOAT2:
-        case IDefinition::DS_INTRINSIC_TEX_TEXEL_FLOAT3:
-        case IDefinition::DS_INTRINSIC_TEX_TEXEL_FLOAT4:
-        case IDefinition::DS_INTRINSIC_TEX_TEXEL_COLOR:
-            {
-                IType_function const *f_tp = cast<IType_function>(def->get_type());
-
-                ISymbol const *dummy;
-                IType const *p_tp;
-                f_tp->get_parameter(0, p_tp, dummy);
-
-                if (is_tex_2d(p_tp)) {
-                    // we have 2 promotions here
-                    if (f_tp->get_parameter_count() < 3) {
-                        // add uv_tile
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_INT2;
-                    }
-                    if (f_tp->get_parameter_count() < 4) {
-                        // add frame
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_FLOAT;
-                    }
-                } else if (is_tex_3d(p_tp)) {
-                    if (f_tp->get_parameter_count() < 3) {
-                        // add frame
-                        promote |= LLVM_code_generator::PR_ADD_ZERO_FLOAT;
-                    }
-                }
-            }
-            break;
-
+    // The JIT backend does not implement BSDF/EDF/VDF distribution functions. Safely ignore
+    // any promotion that would require one of those: a semantic change of the called function
+    // (e.g. fresnel_layer() -> color_fresnel_layer()) always indicates such a case, as does any
+    // parameter transform not supported by add_promoted_arguments().
+    if (semantic != PS_NONE) {
+        xforms.clear();
+        return def;
+    }
+    for (size_t i = 0, n = xforms.size(); i < n; ++i) {
+        switch (xforms[i].get_action()) {
+        case PA_INS_UV_TILE:
+        case PA_INS_FRAME:
+        case PS_INS_ROUNDNESS:
+            continue;
         default:
-            break;
-        }
-        MDL_ASSERT(promote != LLVM_code_generator::PR_NONE && "unexpected promotion");
-        if (promote != LLVM_code_generator::PR_NONE) {
-            return ndef;
+            // unsupported (BSDF/EDF/VDF related) parameter transform: do not promote at all
+            MDL_ASSERT(!"unsupported parameter transform in JIT backend");
+            xforms.clear();
+            return def;
         }
     }
 
-    return def;
+    return xforms.empty() ? def : ndef;
 }
 
 bool LLVM_code_generator::has_argument_overrides() const {

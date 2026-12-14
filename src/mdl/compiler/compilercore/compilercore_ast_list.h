@@ -1,35 +1,12 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_AST_LIST_H
 #define MDL_COMPILERCORE_AST_LIST_H 1
 
 #include <cstddef>
+#include <mi/mdl/mdl_iowned.h>
 #include "compilercore_cc_conf.h"
 #include "compilercore_assert.h"
 
@@ -101,8 +78,41 @@ public:
     void push_front(T *id) {
         id->m_prev = NULL;
         id->m_next = m_first;
+        if (m_first != NULL) { m_first->m_prev = id; }
         m_first    = id;
         if (m_last == NULL) { m_last = id; }
+    }
+
+    /// Add an element directly before another element of this list.
+    ///
+    /// \param pos  an element of this list
+    /// \param id   the element to be added, must not be in a list
+    void insert_before(T *pos, T *id) {
+        MDL_ASSERT(pos != NULL);
+        MDL_ASSERT(id->m_prev == NULL && id->m_next == NULL &&
+            "element might already be in a list");
+
+        id->m_prev = pos->m_prev;
+        id->m_next = pos;
+        if (pos->m_prev == NULL) { m_first = id; }
+        else                     { pos->m_prev->m_next = id; }
+        pos->m_prev = id;
+    }
+
+    /// Add an element directly after another element of this list.
+    ///
+    /// \param pos  an element of this list
+    /// \param id   the element to be added, must not be in a list
+    void insert_after(T *pos, T *id) {
+        MDL_ASSERT(pos != NULL);
+        MDL_ASSERT(id->m_prev == NULL && id->m_next == NULL &&
+            "element might already be in a list");
+
+        id->m_prev = pos;
+        id->m_next = pos->m_next;
+        if (pos->m_next == NULL) { m_last = id; }
+        else                     { pos->m_next->m_prev = id; }
+        pos->m_next = id;
     }
 
     /// Get the first layout qualifier id.
@@ -239,6 +249,18 @@ public:
     : m_prev(NULL)
     , m_next(NULL)
     {}
+
+    /// Get the previous element in the list, NULL for the first element.
+    T *get_prev() { return m_prev; }
+
+    /// Get the previous element in the list, NULL for the first element.
+    T const *get_prev() const { return m_prev; }
+
+    /// Get the next element in the list, NULL for the last element.
+    T *get_next() { return m_next; }
+
+    /// Get the next element in the list, NULL for the last element.
+    T const *get_next() const { return m_next; }
 
 private:
     /// Pointer to the previous element in the list.

@@ -2431,11 +2431,13 @@ rules Make_for_ovrtx bottomup {
     diffuse_edf() --> diffuse_edf() [[ e_intensity = color(1.0) ]];
 
     // EDF leaf: spot emission -- full contribution weight
-    spot_edf(exponent, spread, global_distribution)
-        --> spot_edf(exponent, spread, global_distribution) [[ e_intensity = color(1.0) ]];
+    // Preserve all arguments instead of synthesizing omitted frame defaults.
+    matched_edf ~ spot_edf(_,_,_)
+        --> matched_edf [[ e_intensity = color(1.0) ]];
 
     // EDF leaf: measured emission -- full contribution weight
-    measured_edf(tangent_u, contribution) --> measured_edf(tangent_u, contribution) [[ e_intensity = color(1.0) ]];
+    matched_edf ~ measured_edf(_,_)
+        --> matched_edf [[ e_intensity = color(1.0) ]];
 
     // EDF leaf: empty -- no contribution
     edf() --> edf() [[ e_intensity = color(0.0) ]];

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2016-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -1641,24 +1617,8 @@ static bool is_url_absolute(char const *url)
     if (url == NULL) {
         return false;
     }
-    if (url[0] == '/') {
-        return true;
-    }
-
-#ifdef MI_PLATFORM_WINDOWS
-    if (strlen(url) > 1) {
-        // classic drive letter
-        if (is_drive_letter(url[0]) && url[1] == ':') {
-            return true;
-        }
-        // UNC
-        if (url[0] == os_separator() && url[1] == os_separator()) {
-            return true;
-        }
-    }
-#endif
-
-    return false;
+    // MDL urls use always forward slashes as a separator
+    return url[0] == '/';
 }
 
 /// Check, if the given text points to a frame marker '<' '#'+ '>'
@@ -1976,25 +1936,45 @@ string File_resolver::resolve_filename(
     string resolved_file_system_location(m_alloc);
     // Step 2.1 check for MDLe existence
     if (is_mdle_module) {
-        string file(m_alloc);
+        string file = url_mask;
 
         if (is_resource) {
-            file = convert_slashes_to_os_separators(url_mask);
-            file = simplify_path(file, os_separator());
-            if (!is_url_absolute(file.c_str())) {
-                // skip first slash
-                // TODO fix earlier
-                if (file[0] == os_separator()) {
+            if (file.find(".mdle:") != string::npos) {
+                // FIXME: This case exists because resources inside an MDLE are NOT
+                // represented by pure MDL URLs.
+                //
+                // When a module is analyzed, NT_analysis::handle_resource_url() replaces the
+                // resource URL of an MDLE resource by "<path>/foo.mdle:resources/test.png"
+                // instead of keeping the MDL URL "/resources/test.png". This string is stored
+                // in the DAG and handed to the resolver again later, e.g. when the neuray layer
+                // resolves the resources of a loaded MDLE. normalize_file_path() accepts such
+                // strings on purpose (everything containing ".mdle:" is treated as an absolute
+                // URL).
+                //
+                // Note that the "<path>/foo.mdle:" prefix is, by definition, NOT a file system
+                // path, but a special kind of MDL package name that only looks like a path.
+                // Hence it must not be treated as a path (e.g. a drive letter must not make
+                // is_url_absolute() return true). Once the URL has been rewritten into this
+                // form, the original MDL URL (and the MDLE file name) cannot be restored
+                // reliably anymore, so changing the stored form is not a simple fix.
+                //
+                // Because the string already contains the MDLE file name, it must be used as
+                // is. Prepending current_working_directory (which is the MDLE file) again, as in
+                // the else-branch below, would yield "foo.mdle:<path>/foo.mdle:resources/...",
+                // which does not exist.
+                file = simplify_path(file, '/');
+            } else {
+                if (is_url_absolute(file.c_str())) {
+                    // skip first slash
                     file = file.substr(1);
                 }
+                file = simplify_path(file, '/');
 
                 // for MDLE, the current working directory is the MDLE file
                 file = current_working_directory + ':' + file;
             }
-            file = convert_slashes_to_os_separators(file);
-        } else {
-            file = convert_slashes_to_os_separators(url_mask);
         }
+        file = convert_slashes_to_os_separators(file);
 
         if (!file_exists(file.c_str(), info.has_marker())) {
             string module_for_error_msg(m_alloc);
@@ -2509,31 +2489,29 @@ Buffered_archive_resource_reader::~Buffered_archive_resource_reader()
 
 // Constructor from one file name/url pair (typical case).
 MDL_resource_element::MDL_resource_element(
-    MDL_resource_set    &parent,
+    MDL_resource_set    *parent,
     char const          *url,
     char const          *filename,
     unsigned char const hash[16])
-: Base(parent.m_arena.get_allocator())
-, m_parent(parent)
+: m_parent(*parent)
 , m_entries(
     1,
     Resource_tile(
-        Arena_strdup(parent.m_arena, url),
-        Arena_strdup(parent.m_arena, filename),
+        Arena_strdup(parent->m_arena, url),
+        Arena_strdup(parent->m_arena, filename),
         /*u=*/0, /*v=*/0,
         hash),
-    &parent.m_arena)
+    &parent->m_arena)
 , m_frame(0)
 {
 }
 
 // Constructor of an empty element.
 MDL_resource_element::MDL_resource_element(
-    MDL_resource_set &parent,
+    MDL_resource_set *parent,
     size_t           frame)
-: Base(parent.m_arena.get_allocator())
-, m_parent(parent)
-, m_entries(&parent.m_arena)
+: m_parent(*parent)
+, m_entries(&parent->m_arena)
 , m_frame(frame)
 {
 }
@@ -2596,7 +2574,7 @@ IMDL_resource_reader *MDL_resource_element::open_reader(
     if (i < m_entries.size()) {
         MDL_zip_container_error_code err = EC_OK;
         IMDL_resource_reader *res = open_resource_file(
-            get_allocator(),
+            m_parent.m_arena.get_allocator(),
             m_entries[i].url,
             m_entries[i].filename,
             err);
@@ -2635,6 +2613,26 @@ Uint32 MDL_resource_element::release() const
     return m_parent.release();
 }
 
+// Acquires a const interface.
+mi::base::IInterface const *MDL_resource_element::get_interface(
+    mi::base::Uuid const &interface_id) const
+{
+    return IMDL_resource_element::get_interface_static(this, interface_id);
+}
+
+// Acquires a mutable interface.
+mi::base::IInterface *MDL_resource_element::get_interface(
+    mi::base::Uuid const &interface_id)
+{
+    return IMDL_resource_element::get_interface_static(this, interface_id);
+}
+
+// Returns the interface ID of the most derived interface.
+mi::base::Uuid MDL_resource_element::get_iid() const
+{
+    return IMDL_resource_element::IID();
+}
+
 // Add a new entry to the resource element.
 size_t MDL_resource_element::add_entry(
     char const          *url,
@@ -2667,10 +2665,7 @@ MDL_resource_set::MDL_resource_set(
 , m_arena(alloc)
 , m_lowest_frame(0)
 , m_highest_frame(0) // m_elements not empty: frame 0 exists
-, m_elements(
-    1,
-    MDL_resource_element(*this, url, filename, hash),
-    alloc)
+, m_elements(alloc)
 , m_elem_frame_index(
     1,
     0u,
@@ -2684,6 +2679,9 @@ MDL_resource_set::MDL_resource_set(
 , m_udim_mode(NO_UDIM)
 , m_has_sequence_marker(false)
 {
+    // The vector fill constructor would copy the element, which is not allowed, so move it in.
+    // The element constructor is private, so it must be created here.
+    m_elements.push_back(MDL_resource_element(this, url, filename, hash));
 }
 
 // Constructor for an (initially empty) set from masks.
@@ -3069,8 +3067,7 @@ void MDL_resource_set::parse_name_mapping(
     size_t idx = s->m_elem_frame_index[frame - s->m_lowest_frame];
     if (idx == ~size_t(0)) {
         idx = s->m_elements.size();
-        s->m_elements.push_back(
-            MDL_resource_element(*s, frame));
+        s->m_elements.push_back(MDL_resource_element(s, frame));
         s->m_elem_frame_index[frame - s->m_lowest_frame] = idx;
     }
 

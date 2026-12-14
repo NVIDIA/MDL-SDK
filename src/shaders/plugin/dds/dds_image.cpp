@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2005-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -155,13 +131,11 @@ Image::Image()
 
 void Image::create(
     IMAGE::Pixel_type pixel_type,
-    mi::Float32 gamma,
     const Texture& texture,
     bool is_cubemap,
     Dds_compress_fmt format)
 {
     assert( pixel_type != IMAGE::PT_UNDEF);
-    assert( gamma != 0.0f);
     if( is_cubemap) {
         assert( texture.get_surface( 0).get_depth() == 6);
     }
@@ -171,7 +145,6 @@ void Image::create(
     m_texture_type = is_cubemap ? TEXTURE_CUBEMAP :
         texture.get_surface( 0).get_depth() == 1 ? TEXTURE_FLAT : TEXTURE_3D;
     m_pixel_type = pixel_type;
-    m_gamma = gamma;
     m_texture = texture;
     m_compress_format = format;
     m_valid = true;
@@ -181,7 +154,6 @@ void Image::clear()
 {
     m_compress_format = DXTC_none;
     m_pixel_type = IMAGE::PT_UNDEF;
-    m_gamma = 0.0f;
     m_texture_type = TEXTURE_NONE;
     m_valid = false;
     m_texture.clear();
@@ -400,9 +372,10 @@ bool Image::load( mi::neuraylib::IReader* reader)
     Header header;
     Header_dx10 header_dx10;
     bool is_header_dx10;
+    mi::Float32 gamma;
 
     if( !load_header(
-        reader, header, header_dx10, is_header_dx10, m_pixel_type, m_gamma, m_compress_format))
+        reader, header, header_dx10, is_header_dx10, m_pixel_type, gamma, m_compress_format))
         return false;
 
     m_texture_type = get_texture_type( header, header_dx10, is_header_dx10);

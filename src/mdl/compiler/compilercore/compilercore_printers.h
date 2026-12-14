@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_PRINTERS_H
@@ -52,6 +28,11 @@ namespace mdl {
 class IOutput_stream;
 class Printer;
 class Sema_printer;
+class Comment;
+class Comment_replay;
+class Module;
+class Scope;
+class Source_point;
 
 ///
 /// An interface allowing to delegate printing of an interface to the interface itself.
@@ -234,7 +215,7 @@ public:
     void write(long l) {
         if (l < 0) {
             write('-');
-            l -= l;
+            l = -l;
         }
         write(size_t(l));
     }
@@ -243,7 +224,7 @@ public:
     void write(int l) {
         if (l < 0) {
             write('-');
-            l -= l;
+            l = -l;
         }
         write(size_t(l));
     }
@@ -571,7 +552,7 @@ public:
     virtual void print_type_prefix(IType_enum const *e_type);
 
     /// Returns true if a variable declaration of kind T v(a); can be rewritten as T v = a;
-    virtual bool can_rewite_constructor_init(IExpression const * init);
+    virtual bool can_rewrite_constructor_init(IExpression const * init);
 
     /// Print a type part.
     void typepart(char const *w);
@@ -581,6 +562,16 @@ public:
 
     /// Prints a statement.
     void print(IStatement const *stmt, bool is_toplevel);
+
+    /// Prints a statement that is followed by another statement.
+    ///
+    /// \param stmt         the statement
+    /// \param is_toplevel  if true, the statement starts a new line
+    /// \param next_begin   the begin of the statement that follows this one in the source, or an
+    ///                     invalid point if there is none. A comment that is behind this point
+    ///                     belongs to the next statement and is not printed as trailing comment
+    ///                     of this one (`a; b; // c`).
+    void print(IStatement const *stmt, bool is_toplevel, Source_point const &next_begin);
 
     /// Print declaration.
     void print(IDeclaration const *decl, bool is_toplevel);
@@ -604,6 +595,58 @@ public:
 
     /// Prints the MDL language levels for the given definition.
     void print_mdl_versions(IDefinition const *idef, bool insert = false);
+
+    // ------------------- comments -------------------
+    //
+    // The comments of a module that was loaded in syntax-only mode are printed again at the place
+    // where they were. This works by position, see Comment_replay: the printer asks at the places
+    // where it can start a new line. If the module has no comments, all methods do nothing.
+
+    /// Print one comment as it was written. The lines behind the first one of a block comment get
+    /// the indentation of the printer instead of the one of the source.
+    ///
+    /// \param comment  the comment to print
+    void print_comment(Comment const &comment);
+
+    template <typename T>
+    void print_leading_comments(T const *ast_node);
+
+    /// Print the comments that begin in front of a node, each on a line of its own. The printer
+    /// must be at the begin of a line.
+    ///
+    /// \param node_begin  the begin of the node that is printed next
+    void print_leading_comments(Source_point const &node_begin);
+
+    /// Print the comments that follow a node on its last line, each one space behind the node.
+    /// The printer must be behind the node, and the next thing that it prints must be a line break.
+    ///
+    /// \param node_end    the end of the node that was printed
+    /// \param next_begin  the begin of the next node, or an invalid point if there is none
+    ///
+    /// \return true if at least one comment was printed (the line must be ended then, a line
+    ///         comment would hide everything that follows it)
+    bool print_trailing_comments(
+        Source_point const &node_end,
+        Source_point const &next_begin);
+
+    /// Print the comments that begin in front of the end of a node, but that were not printed
+    /// yet, each on a line of its own. The printer must be at the end of a line inside the node.
+    ///
+    /// \param node_end  the end of the node that is printed
+    void print_closing_comments(Source_point const &node_end);
+
+    /// Skip the comments that begin in front of the end of a node and that were not printed. These
+    /// are the comments inside the node where the printer has no place for them, for example
+    /// inside an expression. They are not printed, printing them at some other place would
+    /// be worse. Call it after the node is printed and before print_trailing_comments(), so that
+    /// a comment inside the node does not hide the comments behind it.
+    ///
+    /// \param node_end  the end of the node that was printed
+    void skip_inner_comments(Source_point const &node_end);
+
+    /// Print all comments that were not printed yet, each on a line of its own, behind a blank
+    /// line. The printer must be at the end of a line.
+    void print_remaining_comments();
 
 public:
     /// Constructor.
@@ -636,8 +679,18 @@ protected:
     /// The version for printing.
     unsigned m_version;
 
+    /// The name of the module currently being printed, or NULL.
+    char const *m_module_name;
+
+    /// The symbol of the top-level constant whose initializer is currently being printed, or NULL.
+    ISymbol const *m_current_constant;
+
     /// The current indentation depth;
     int m_indent;
+
+    /// The replay of the comments of the module that is printed at the moment, NULL if the
+    /// comments are not printed.
+    Comment_replay *m_replay;
 
     /// The priority map
     int m_priority_map[IExpression::OK_LAST + 1];
@@ -669,6 +722,132 @@ protected:
     char m_string_quote[16];
 
     bool m_in_module_name;
+};
+
+///
+/// A printer that uses the semantic information of a module: names of definitions are printed with
+/// their scope, resources with the names of the resource callback, and everything as the MDL version
+/// of the module writes it.
+///
+/// Outside of print(IModule const *) the module must be set with set_module() before a type, value,
+/// expression or any other entity is printed.
+///
+class Sema_printer : public Printer
+{
+public:
+    typedef Printer Base;
+
+    // The overrides below must not hide the other print() overloads of the base class.
+    using Base::print;
+
+    /// Constructor.
+    ///
+    /// \param alloc        the allocator
+    /// \param ostr         the output stream
+    /// \param resource_cb  the resource callback
+    Sema_printer(
+        IAllocator                      *alloc,
+        IOutput_stream                  *ostr,
+        IMDL_exporter_resource_callback *resource_cb)
+    : Base(alloc, ostr)
+    , m_sym_stack(Symbol_stack::container_type(get_allocator()))
+    , m_resource_cb(resource_cb)
+    , m_module(NULL)
+    , m_global(NULL)
+    , m_replace_auto(false)
+    {
+    }
+
+    /// Prints a module.
+    void print(IModule const *mod) MDL_FINAL;
+
+    /// Print simple name.
+    void print(ISimple_name const *name) MDL_FINAL;
+
+    /// Print qualified name.
+    void print(IQualified_name const *name) MDL_FINAL;
+
+    /// Print type name.
+    /// \param  name    The name to print.
+    void print(IType_name const *name) MDL_FINAL;
+
+    // Print enable_if annotation.
+    void print(IAnnotation_enable_if const *anno) MDL_FINAL;
+
+    /// Print annotation block.
+    void print_anno_block(
+        IAnnotation_block const *anno,
+        char const              *prefix) MDL_FINAL;
+
+    /// Print a type with current color.
+    ///
+    /// \param type  the type to print
+    /// \param name  if type is a function type, print name instead of * if != NULL
+    void print_type(
+        IType const   *type,
+        ISymbol const *name = NULL) MDL_FINAL;
+
+    /// Print a type prefix (i.e. only the package name).
+    ///
+    /// \param e_type  the enum type to print
+    void print_type_prefix(IType_enum const *e_type) MDL_FINAL;
+
+    /// Returns true if a variable declaration of kind T v(a); can be rewritten as T v = a;
+    virtual bool can_rewrite_constructor_init(IExpression const * init) MDL_FINAL;
+
+    /// Prints a resource value.
+    ///
+    /// \param res   the resource value
+    void print_resource(IValue_resource const *res) MDL_FINAL;
+
+    /// Given a definition, prints its scope.
+    ///
+    /// \param def  the imported definition
+    ///
+    /// \return false if the scope is empty, true otherwise
+    bool print_scope(IDefinition const *def);
+
+    /// Prints a definition name.
+    ///
+    /// \param def              the definition
+    /// \param enforce_simple   if true, only print the name itself, ignore scope
+    /// \param no_color_change  do not change color
+    /// \param only_package     print only the package, not the name
+    void print_def_name(
+        IDefinition const *def,
+        bool              enforce_simple,
+        bool              no_color_change,
+        bool              only_package);
+
+    /// Sets the module whose semantic information and MDL version are used to print entities
+    /// outside of print(IModule const *).
+    ///
+    /// \param module  the module, must stay alive as long as the printer prints with it
+    void set_module(IModule const *module);
+
+    /// Set colors from another color table.
+    ///
+    /// \param table   a color table
+    /// \param enable  true if color output is enabled, false otherwise
+    void set_colors(Color_table const &table, bool enable);
+
+private:
+    typedef stack<ISymbol const *>::Type Symbol_stack;
+
+    /// Temporary used symbol stack.
+    Symbol_stack m_sym_stack;
+
+    /// The resource callback.
+    IMDL_exporter_resource_callback *m_resource_cb;
+
+    /// The current module.
+    Module const *m_module;
+
+    /// The global scope of the current module.
+    Scope const *m_global;
+
+    /// If true, replace 'auto' by deduced type.
+    bool m_replace_auto;
 };
 
 ///

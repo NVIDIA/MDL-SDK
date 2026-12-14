@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -85,7 +61,7 @@ namespace {
 class Module_loaded_callback : public mi::mdl::IModule_loaded_callback
 {
 public:
-    using Register_internal_func = Sint32 (*)(
+    using Register_internal_func = mi::Sint32 (*)(
         DB::Transaction*,
         mi::mdl::IMDL*,
         const mi::mdl::IModule*,
@@ -116,13 +92,15 @@ public:
         if (m_mdl->is_builtin_module(core_name))
         {
             // no notify call here, just registering
-            int res = int(m_register_internal(m_transaction, m_mdl, module, m_context, nullptr));
-            if (res < 0)
+            mi::Sint32 result = m_register_internal(m_transaction, m_mdl, module, m_context, nullptr);
+            if (result < 0)
             {
-                return int(add_error_message(m_context,
-                           STRING::formatted_string(
-                           "Failed to register built-in module \"%s\" in DB.",
-                           core_name), res));
+                add_error_message(
+                    m_context,
+                    STRING::formatted_string(
+                       "Failed to register built-in module \"%s\" in DB.", core_name),
+                    result);
+                return false;
             }
 
             m_registered_builtins.insert(core_name);
@@ -148,11 +126,11 @@ public:
         ASSERT(M_SCENE, module->is_valid() && "The module to register is invalid");
 
         // add the module and its content to the database
-        int res = int(m_register_internal(m_transaction, m_mdl, module, m_context, nullptr));
+        mi::Sint32 result = m_register_internal(m_transaction, m_mdl, module, m_context, nullptr);
 
         // inform the waiting threads in case of success and case of failure
-        m_cache->notify(core_name, res);
-        return res >= 0;
+        m_cache->notify(core_name, result);
+        return result >= 0;
     }
 
     void module_loading_failed(const mi::mdl::IModule_cache_lookup_handle& handle) override
@@ -175,7 +153,8 @@ public:
 
         // correct test, executed only once per cache instance and standard module
         std::string db_name = get_db_name(absname);
-        return m_transaction->name_to_tag(db_name.c_str()).is_valid();
+        DB::Tag tag = m_transaction->name_to_tag(db_name.c_str());
+        return tag.is_valid() && m_transaction->get_class_id(tag) == ID_MDL_MODULE;
     }
 
 private:
@@ -471,6 +450,12 @@ const IValue_list* Mdl_module::get_constants() const
     return m_constants.get();
 }
 
+const IAnnotation_list* Mdl_module::get_constant_annotations() const
+{
+    m_constant_annotations->retain();
+    return m_constant_annotations.get();
+}
+
 mi::Size Mdl_module::get_function_count() const
 {
     return m_functions.size();
@@ -519,71 +504,9 @@ const IValue_resource* Mdl_module::get_resource( mi::Size index) const
     if( index >= m_resources.size())
         return nullptr;
 
-    const Resource_tag_tuple_ext& rtt = m_resources[index];
-
-    std::string unresolved_file_path, owner;
-    if( !rtt.m_tag) {
-        unresolved_file_path = strip_resource_owner_prefix( rtt.m_mdl_file_path);
-        owner = get_resource_owner_prefix( rtt.m_mdl_file_path);
-    }
-
-    switch( rtt.m_type_kind) {
-
-        case IType::TK_TEXTURE: {
-
-            mi::base::Handle<const IType_texture> type(
-                m_tf->create_texture( rtt.m_texture_shape));
-            if( rtt.m_tag)
-                return m_vf->create_texture( type.get(), rtt.m_tag);
-
-            ASSERT( M_SCENE, !unresolved_file_path.empty());
-            return m_vf->create_texture(
-                type.get(),
-                /*tag*/ {},
-                unresolved_file_path.c_str(),
-                owner.c_str(),
-                /*gamma*/ 0.0f, // dummy value, correct value unknown
-                rtt.m_selector.c_str());
-        }
-
-        case IType::TK_LIGHT_PROFILE:
-
-            if( rtt.m_tag)
-                return m_vf->create_light_profile( rtt.m_tag);
-
-            ASSERT( M_SCENE, !unresolved_file_path.empty());
-            return m_vf->create_light_profile( {}, unresolved_file_path.c_str(), owner.c_str());
-
-        case IType::TK_BSDF_MEASUREMENT:
-
-            if( rtt.m_tag)
-                return m_vf->create_bsdf_measurement( rtt.m_tag);
-
-            ASSERT( M_SCENE, !unresolved_file_path.empty());
-            return m_vf->create_bsdf_measurement( {}, unresolved_file_path.c_str(), owner.c_str());
-
-        case IType::TK_ALIAS:
-        case IType::TK_BOOL:
-        case IType::TK_INT:
-        case IType::TK_ENUM:
-        case IType::TK_FLOAT:
-        case IType::TK_DOUBLE:
-        case IType::TK_STRING:
-        case IType::TK_VECTOR:
-        case IType::TK_MATRIX:
-        case IType::TK_COLOR:
-        case IType::TK_ARRAY:
-        case IType::TK_STRUCT:
-        case IType::TK_BSDF:
-        case IType::TK_HAIR_BSDF:
-        case IType::TK_EDF:
-        case IType::TK_VDF:
-            ASSERT( M_SCENE, false);
-            return nullptr;
-    }
-
-    ASSERT( M_SCENE, false);
-    return nullptr;
+    const Resource_tag_tuple& rtt = m_resources[index];
+    Resource_mode mode = rtt.m_tag ? MDL::DEFAULT : MDL::NOT_RESOLVED;
+    return resource_tag_tuple_to_value( m_tf.get(), m_vf.get(), rtt, mode);
 }
 
 const IAnnotation_block* Mdl_module::get_annotations() const
@@ -1030,7 +953,7 @@ bool Mdl_module::supports_reload() const
     return true;
 }
 
-const Resource_tag_tuple_ext* Mdl_module::get_resource_tag_tuple( mi::Size index) const
+const Resource_tag_tuple* Mdl_module::get_resource_tag_tuple( mi::Size index) const
 {
     if( index >= m_resources.size())
         return nullptr;
@@ -1110,14 +1033,16 @@ void Mdl_module::dump( DB::Transaction* transaction) const
     // m_annotations, m_annotation_definitions missing
 
     mi::Size resources_count = m_resources.size();
-    for( mi::Size i = 0; i < resources_count; ++i)
-        s << "Resource " << i << ": "
-          << "MDL file path " << m_resources[i].m_mdl_file_path
-          << ", tag " << m_resources[i].m_tag.get_uint()
-          << ", kind " << m_resources[i].m_kind
-          << ", selector " << m_resources[i].m_selector
-          << ", type kind " <<  m_resources[i].m_type_kind
-          << ", texture shape " <<  m_resources[i].m_texture_shape << std::endl;
+    for( mi::Size i = 0; i < resources_count; ++i) {
+        const Resource_tag_tuple& tuple = m_resources[i];
+        s << "Resource " << i << ": type kind " << tuple.m_kind
+          << ", core kind " << tuple.m_core_kind
+          << ", MDL file path \"" << tuple.m_mdl_file_path
+          << "\", texture shape " << tuple.m_tex_shape
+          << ", texture color_space \"" << tuple.m_tex_color_space.dump()
+          << "\", texture selector \"" << tuple.m_tex_selector
+          << "\", tag " << tuple.m_tag.get_uint() << std::endl;
+    }
 
     mi::Size function_count = m_functions.size();
     for( mi::Size i = 0; i < function_count; ++i)
@@ -1461,7 +1386,7 @@ mi::Sint32 Mdl_module::create_module_internal(
             annotation_tags[i], db_annotation, annotation_names[i].c_str(), privacy_level);
     }
 
-    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    Resource_mode mode = convert_context_options_to_mode( context);
 
     // Create DB elements for the function definitions in this module.
     for( mi::Size i = 0; i < function_count; ++i) {
@@ -1475,7 +1400,7 @@ mi::Sint32 Mdl_module::create_module_internal(
             i,
             module_filename,
             mdl_module_name.c_str(),
-            resolve_resources);
+            mode);
         transaction->store_for_reference_counting(
             function_tags[i].first, db_function, function_names[i].c_str(), privacy_level);
     }
@@ -1491,7 +1416,7 @@ mi::Sint32 Mdl_module::create_module_internal(
             i,
             module_filename,
             mdl_module_name.c_str(),
-            resolve_resources);
+            mode);
         transaction->store_for_reference_counting(
             material_tags[i].first, db_material, material_names[i].c_str(), privacy_level);
     }
@@ -1801,7 +1726,7 @@ mi::Sint32 Mdl_module::reload_module_internal(
     init_module( transaction, context);
 
     DB::Privacy_level privacy_level = transaction->get_scope()->get_level();
-    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    Resource_mode mode = convert_context_options_to_mode( context);
 
     // Update DB elements for the function definitions in this module.
     std::vector<Mdl_tag_ident> new_functions( function_count);
@@ -1814,7 +1739,7 @@ mi::Sint32 Mdl_module::reload_module_internal(
             DB::Tag new_tag = transaction->reserve_tag();
             auto* db_function = new Mdl_function_definition(
                 transaction, new_tag, m_ident, module, m_code_dag.get(), /*is_material*/ false, i,
-                m_file_name.c_str(), m_mdl_name.c_str(), resolve_resources);
+                m_file_name.c_str(), m_mdl_name.c_str(), mode);
 
             LOG::mod_log->debug( M_SCENE, LOG::Mod_log::C_DATABASE,
                 "    Function %llu (reload/new, DB name): \"%s\"", i, function_names[i].c_str());
@@ -1828,7 +1753,7 @@ mi::Sint32 Mdl_module::reload_module_internal(
             DB::Tag old_tag = m_functions[it->second].first;
             auto* db_function = new Mdl_function_definition(
                 transaction, old_tag, m_ident, module, m_code_dag.get(), /*is_material*/ false, i,
-                m_file_name.c_str(), m_mdl_name.c_str(), resolve_resources);
+                m_file_name.c_str(), m_mdl_name.c_str(), mode);
 
             DB::Access<Mdl_function_definition> old_db_function( old_tag, transaction);
             if( old_db_function->is_compatible( *db_function)) {
@@ -1866,7 +1791,7 @@ mi::Sint32 Mdl_module::reload_module_internal(
             DB::Tag new_tag = transaction->reserve_tag();
             auto* db_material = new Mdl_function_definition(
                 transaction, new_tag, m_ident, module, m_code_dag.get(), /*is_material*/ true, i,
-                m_file_name.c_str(), m_mdl_name.c_str(), resolve_resources);
+                m_file_name.c_str(), m_mdl_name.c_str(), mode);
 
             LOG::mod_log->debug( M_SCENE, LOG::Mod_log::C_DATABASE,
                 "    Material %llu (reload/new, DB name): \"%s\"", i, material_names[i].c_str());
@@ -1880,7 +1805,7 @@ mi::Sint32 Mdl_module::reload_module_internal(
             DB::Tag old_tag = m_materials[it->second].first;
             auto* db_material = new Mdl_function_definition(
                 transaction, old_tag, m_ident, module, m_code_dag.get(), /*is_material*/ true, i,
-                m_file_name.c_str(), m_mdl_name.c_str(), resolve_resources);
+                m_file_name.c_str(), m_mdl_name.c_str(), mode);
 
             DB::Access<Mdl_function_definition> old_db_material( old_tag, transaction);
             if( old_db_material->is_compatible( *db_material)) {
@@ -1989,6 +1914,7 @@ const SERIAL::Serializable* Mdl_module::serialize( SERIAL::Serializer* serialize
     m_tf->serialize_list( serializer, m_exported_types.get());
     m_tf->serialize_list( serializer, m_local_types.get());
     m_vf->serialize_list( serializer, m_constants.get());
+    m_ef->serialize_annotation_list( serializer, m_constant_annotations.get());
     m_ef->serialize_annotation_block( serializer, m_annotations.get());
     m_ef->serialize_annotation_definition_list( serializer, m_annotation_definitions.get());
     SERIAL::write( serializer, m_functions);
@@ -2028,6 +1954,7 @@ SERIAL::Serializable* Mdl_module::deserialize( SERIAL::Deserializer* deserialize
     m_exported_types = m_tf->deserialize_list( deserializer);
     m_local_types = m_tf->deserialize_list( deserializer);
     m_constants = m_vf->deserialize_list( deserializer);
+    m_constant_annotations = m_ef->deserialize_annotation_list( deserializer);
     m_annotations = m_ef->deserialize_annotation_block( deserializer);
     m_annotation_definitions = m_ef->deserialize_annotation_definition_list( deserializer);
     SERIAL::read( deserializer, &m_functions);
@@ -2056,6 +1983,7 @@ size_t Mdl_module::get_size() const
         + dynamic_memory_consumption( m_exported_types)
         + dynamic_memory_consumption( m_local_types)
         + dynamic_memory_consumption( m_constants)
+        + dynamic_memory_consumption( m_constant_annotations)
         + dynamic_memory_consumption( m_annotations)
         + dynamic_memory_consumption( m_annotation_definitions)
         + dynamic_memory_consumption( m_functions)
@@ -2083,6 +2011,8 @@ void Mdl_module::get_scene_element_references( DB::Tag_set* result) const
         result->insert( imp.first);
 
     collect_references( m_constants.get(), result);
+
+    collect_references( m_constant_annotations.get(), result);
 
     collect_references( m_annotations.get(), result);
 
@@ -2152,7 +2082,7 @@ void Mdl_module::init_module( DB::Transaction* transaction, Execution_context* c
             m_local_types->add_type_unchecked( full_name.c_str(), type_int.get());
     }
 
-    bool resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    Resource_mode mode = convert_context_options_to_mode( context);
 
     Mdl_dag_converter converter(
         m_ef.get(),
@@ -2163,12 +2093,13 @@ void Mdl_module::init_module( DB::Transaction* transaction, Execution_context* c
         /*create_direct_calls*/ false,
         m_mdl_name.c_str(),
         /*prototype_tag*/ DB::Tag(),
-        resolve_resources,
+        mode,
         /*user_modules_seen*/ nullptr);
 
     // convert constants
     mi::Size constant_count = m_code_dag->get_constant_count();
     m_constants = m_vf->create_value_list( constant_count);
+    m_constant_annotations = m_ef->create_annotation_list( constant_count);
     for( mi::Size i = 0; i < constant_count; ++i) {
         const char* name = m_code_dag->get_constant_name( i);
         const mi::mdl::DAG_constant* constant = m_code_dag->get_constant_value( i);
@@ -2177,6 +2108,18 @@ void Mdl_module::init_module( DB::Transaction* transaction, Execution_context* c
             converter.core_value_to_int_value( /*type_int*/ nullptr, value));
         std::string full_name = m_mdl_name + "::" + name;
         m_constants->add_value_unchecked( full_name.c_str(), value_int.get());
+
+        mi::Size annotation_count = m_code_dag->get_constant_annotation_count( i);
+        if( annotation_count > 0) {
+            Core_annotation_block annotations( annotation_count);
+            for( mi::Size a = 0; a < annotation_count; ++a)
+                annotations[a] = m_code_dag->get_constant_annotation( i, a);
+
+            mi::base::Handle<IAnnotation_block> block(
+                converter.core_dag_node_vector_to_int_annotation_block(
+                    annotations, m_mdl_name.c_str()));
+            m_constant_annotations->add_annotation_block_unchecked( full_name.c_str(), block.get());
+        }
     }
 
     // convert annotation definitions
@@ -2284,51 +2227,12 @@ void Mdl_module::init_module( DB::Transaction* transaction, Execution_context* c
     m_annotations = converter.core_dag_node_vector_to_int_annotation_block(
         annotations, m_mdl_name.c_str());
 
-    // collect referenced resources
-
+    // copy the DAG resource table
     m_resources.clear();
-
-    [[maybe_unused]] bool keep_original_resource_file_paths
-        = context->get_option<bool>( MDL_CTX_OPTION_KEEP_ORIGINAL_RESOURCE_FILE_PATHS);
-
-    // Build map from resource URL to AST index.
-    std::map<std::string, size_t> resource_url_2_index;
-    size_t n_ast_resources = m_module->get_referenced_resources_count();
-    for( size_t i = 0; i < n_ast_resources; ++i)
-        resource_url_2_index[m_module->get_referenced_resource_url( i)] = i;
-
-    // Copy the DAG resource table (restricted to resources with URL, and URL known to the AST
-    // structure), The AST index is used to retried the mi::mdl::IType for the resource. Using
-    // resource_url_2_index assumes that no URL is used for different resource types.
     size_t n_dag_resources = m_code_dag->get_resource_tag_map_entries_count();
     for( size_t i = 0; i < n_dag_resources; ++i) {
-
-        // Skip resources without URL.
         const mi::mdl::Resource_tag_tuple* rtt = m_code_dag->get_resource_tag_map_entry( i);
-        if( !rtt->m_url) {
-            ASSERT( M_SCENE, !"resource without URL");
-            continue;
-        }
-
-        // Skip resources not in AST. This can happen if
-        // - resources are not resolved (due to a context option),
-        // - original resource file paths are kept (due to a context option), or
-        // - the DAG contains additional resources (via inlining code from imported modules).
-        const auto it = resource_url_2_index.find( rtt->m_url);
-        if( it == resource_url_2_index.end())
-            continue;
-
-        mi::Size ast_index = it->second;
-        const mi::mdl::IType* core_type = m_module->get_referenced_resource_type( ast_index);
-        mi::base::Handle<const IType> int_type(
-            core_type_to_int_type<IType_resource>( m_tf.get(), core_type));
-        IType::Kind type_kind = int_type->get_kind();
-        mi::base::Handle<const IType_texture> int_type_texture(
-            int_type->get_interface<IType_texture>());
-        IType_texture::Shape texture_shape
-            = int_type_texture ? int_type_texture->get_shape() : IType_texture::TS_2D;
-
-        m_resources.emplace_back( *rtt, type_kind, texture_shape);
+        m_resources.emplace_back( *rtt);
     }
 }
 

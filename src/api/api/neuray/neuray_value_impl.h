@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -365,6 +341,8 @@ public:
     mi::neuraylib::IValue* get_field( const char* name);
 
     mi::Sint32 set_field( const char* name, mi::neuraylib::IValue* value);
+
+    const char* get_origin_identifier() const { return m_value->get_origin_identifier(); }
 };
 
 
@@ -386,9 +364,13 @@ public:
 
     const char* get_file_path() const;
 
-    mi::Float32 get_gamma() const;
+    const mi::neuraylib::IValue_struct* get_color_space() const;
 
     const char* get_selector() const;
+
+    bool is_loaded() const;
+
+    mi::Float32 deprecated_get_gamma() const;
 
     const char* get_owner_module() const;
 
@@ -416,6 +398,8 @@ public:
 
     const char* get_file_path() const;
 
+    bool is_loaded() const;
+
     const char* get_owner_module() const;
 
 private:
@@ -441,6 +425,8 @@ public:
     mi::Sint32 set_value( const char* value);
 
     const char* get_file_path() const;
+
+    bool is_loaded() const;
 
     const char* get_owner_module() const;
 
@@ -590,6 +576,29 @@ public:
 
     const mi::IString* dump(
         const mi::neuraylib::IValue_list* list, const char* name, mi::Size depth) const;
+
+    mi::neuraylib::IValue_struct* create_color_space(
+        const mi::Float32_2_struct& red_primary,
+        const mi::Float32_2_struct& green_primary,
+        const mi::Float32_2_struct& blue_primary,
+        const mi::Float32_2_struct& white_point,
+        mi::Float32 gamma,
+        mi::Float32 linear_bias,
+        const mi::Float32_2_struct& adaptation_white_point,
+        const char* origin_identifier) const;
+
+    mi::neuraylib::IValue_struct* create_color_space( const char* origin_identifier) const;
+
+    mi::neuraylib::IValue_struct* create_color_space( mi::Float32 gamma) const;
+
+    mi::neuraylib::IValue_struct* convert_color_space(
+        const mi::neuraylib::IColor_space* color_space) const;
+
+    mi::neuraylib::IColor_space* convert_color_space(
+        const mi::neuraylib::IValue_struct* color_space) const;
+
+    mi::Float32 project_to_gamma(
+        const mi::neuraylib::IValue_struct* color_space) const;
 
     // internal methods
 

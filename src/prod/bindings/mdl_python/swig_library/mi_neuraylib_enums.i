@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2023-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 
@@ -98,6 +74,12 @@ WRAP_ENUM_RETURN(mi::neuraylib, INeuray, get_status, INeuray.Status)
         r""" MDL version 1.8"""
         MDL_VERSION_1_9 = _pymdlsdk.MDL_VERSION_1_9
         r""" MDL version 1.9"""
+        MDL_VERSION_1_10 = _pymdlsdk.MDL_VERSION_1_10
+        r""" MDL version 1.10"""
+        MDL_VERSION_1_11 = _pymdlsdk.MDL_VERSION_1_11
+        r""" MDL version 1.11"""
+        MDL_VERSION_1_12 = _pymdlsdk.MDL_VERSION_1_12
+        r""" MDL version 1.12"""
         MDL_VERSION_EXP = _pymdlsdk.MDL_VERSION_EXP
         r""" MDL experimental features."""
         MDL_VERSION_LATEST = _pymdlsdk.MDL_VERSION_LATEST
@@ -839,6 +821,8 @@ WRAP_ENUM_RETURN(mi::neuraylib, ITexture, get_element_type, Element_type)
             r""" The %math::DX() intrinsic function."""
             DS_INTRINSIC_MATH_DY = _pymdlsdk._IFunction_definition_DS_INTRINSIC_MATH_DY
             r""" The %math::DY() intrinsic function."""
+            DS_INTRINSIC_MATH_MAKE_DUAL = _pymdlsdk._IFunction_definition_DS_INTRINSIC_MATH_MAKE_DUAL
+            r""" The %math::make_dual() intrinsic function."""
             DS_INTRINSIC_MATH_LAST = _pymdlsdk._IFunction_definition_DS_INTRINSIC_MATH_LAST
             DS_INTRINSIC_STATE_POSITION = _pymdlsdk._IFunction_definition_DS_INTRINSIC_STATE_POSITION
             r"""  The %state::position() function."""

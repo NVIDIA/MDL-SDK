@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2025-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_CODE_RESOURCE_MANAGER_H
@@ -51,7 +27,7 @@ public:
     /// \param url         the resource url (might be NULL)
     /// \param tag         the resource tag (if assigned)
     /// \param shape       if the resource is a texture: its shape
-    /// \param gamma_mode  if the resource is a texture: its gamma mode
+    /// \param color_space  if the resource is a texture: its color space
     /// \param selector    if the resource is a texture: its selector
     ///
     /// \returns a resource index or 0 if no resource index can be returned
@@ -60,7 +36,7 @@ public:
         char const                 *url,
         int                        tag,
         IType_texture::Shape       shape = IType_texture::TS_2D,
-        IValue_texture::gamma_mode gamma_mode = IValue_texture::gamma_default,
+        IValue_struct const        *color_space = NULL,
         char const                 *selector = "") = 0;
 
     /// Register a string constant and return its 1 based index in the string table.
@@ -96,6 +72,10 @@ struct Resource_hasher {
         /// URL is known to avoid degeneration to a linear list (in such a case a lookup without
         /// knowing the tag does not make much sense, either).
         size_t hash = size_t(p.m_kind) ^ cstring_hasher(p.m_url) ^ cstring_hasher(p.m_selector);
+        if (p.m_kind == Resource_tag_tuple::RK_TEXTURE) {
+            hash ^= size_t(p.m_tex_shape);
+            hash ^= p.m_color_space.hash();
+        }
         if (!p.m_url[0]) {
             hash ^= p.m_tag;
         }
@@ -111,6 +91,10 @@ struct Resource_equal_to {
     bool operator()(Resource_tag_tuple const &a, Resource_tag_tuple const &b) const {
         if (a.m_kind != b.m_kind) {
             return false;
+        }
+        if (a.m_kind == Resource_tag_tuple::RK_TEXTURE) {
+            if (a.m_tex_shape != b.m_tex_shape || !(a.m_color_space == b.m_color_space))
+                return false;
         }
         if (a.m_tag != IGNORE_TAG && b.m_tag != IGNORE_TAG && a.m_tag != b.m_tag) {
             return false;
@@ -134,7 +118,8 @@ typedef hash_map<
 
 /// A generic resource manager for generated source code.
 class Source_res_manag MDL_FINAL : public IResource_manager {
-    typedef hash_map<unsigned, size_t>::Type                      Tag_index_map;
+    typedef hash_map<
+        Resource_tag_tuple, size_t, Resource_hasher, Resource_equal_to>::Type Resource_index_map;
     typedef hash_map<string, size_t, string_hash<string> >::Type  String_index_map;
 public:
     /// Constructor.
@@ -152,7 +137,7 @@ public:
     /// \param url         the resource url (might be NULL)
     /// \param tag         the resource tag (if assigned)
     /// \param shape       if the resource is a texture: its shape
-    /// \param gamma_mode  if the resource is a texture: its gamma mode
+    /// \param color_space  if the resource is a texture: its color space
     /// \param selector    if the resource is a texture: its selector
     ///
     /// \returns a resource index or 0 if no resource index can be returned
@@ -161,7 +146,7 @@ public:
         char const *url,
         int                        tag,
         IType_texture::Shape       shape,
-        IValue_texture::gamma_mode gamma_mode,
+        IValue_struct const        *color_space,
         char const *selector) MDL_FINAL;
 
     /// Register a string constant and return its 1 based index in the string table.
@@ -182,7 +167,7 @@ private:
     Resource_attr_map       m_resource_attr_map;
 
     /// Lookup-table for resource indexes.
-    Tag_index_map           m_res_indexes;
+    Resource_index_map      m_res_indexes;
 
     /// Lookup-table for string indexes;
     String_index_map        m_string_indexes;

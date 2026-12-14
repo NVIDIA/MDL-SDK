@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_ERRORS_H
@@ -508,6 +484,28 @@ enum Transformer_error {
     INLINING_MODULE_FAILED,
 
     INTERNAL_TRANSFORMER_ERROR = 999
+};
+
+/// Documentation comment errors and warnings, message class 'D'.
+///
+/// These are reported by the parsers of documentation comments (see IComment_parser).
+enum Doc_comment_error {
+    UNKNOWN_DOC_COMMENT_COMMAND,
+    UNKNOWN_DOC_COMMENT_COMMAND_SUGGESTION,
+    DOC_COMMENT_NOT_ENOUGH_ARGUMENTS,
+    DOC_COMMENT_VERBATIM_END_WITHOUT_START,
+    DOC_COMMENT_INVALID_PARAM_DIRECTION,
+    DOC_COMMENT_OUTPUT_PARAM_DIRECTION,
+    DOC_COMMENT_PARAM_NOT_FOUND,
+    DOC_COMMENT_PARAM_NOT_FOUND_SUGGESTION,
+    DOC_COMMENT_PARAM_DUPLICATE,
+    DOC_COMMENT_COMMAND_NOT_ON_FUNCTION,
+    DOC_COMMENT_EMPTY_PARAGRAPH,
+    DOC_COMMENT_DUPLICATE_COMMAND,
+    DOC_COMMENT_DEPRECATED,
+    DOC_COMMENT_DEPRECATED_REDUNDANT,
+    DOC_COMMENT_NO_EXCEPTIONS,
+    DOC_COMMENT_PROTOTYPE_IGNORED
 };
 
 /// Get the error template for the given code.

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #if !defined(MDL_RENDERER_RUNTIME_HLSLI)
@@ -1332,10 +1308,10 @@ bool scene_data_isvalid(
 }
 
 // try to avoid a lot of redundant code, always return float4 but (statically) switch on components
-float4 scene_data_lookup_floatX(
+Derived_float4 scene_data_lookup_deriv_floatX(
     Shading_state_material state,   // MDL state that also contains a custom renderer state
     int scene_data_id,              // the scene_data_id (from target code or manually added)
-    float4 default_value,           // default value in case the requested data is not valid
+    Derived_float4 default_value,   // default value in case the requested data is not valid
     bool uniform_lookup,            // true if a uniform lookup is requested
     int number_of_components)       // 1, 2, 3, or 4
 {
@@ -1361,6 +1337,7 @@ float4 scene_data_lookup_floatX(
     SceneDataInterpolationMode mode = info.GetInterpolationMode();
     int byteStride = info.GetByteStride();
     int byteOffset = info.GetByteOffset();
+    Derived_float4 result = (Derived_float4) 0;
 
     // access data depending of the scope (per scene, object, or vertex)
     switch (kind)
@@ -1424,17 +1401,33 @@ float4 scene_data_lookup_floatX(
         // interpolate across the triangle
         const float3 barycentric = state.renderer_state.barycentric;
         if (mode == SCENE_DATA_INTERPOLATION_MODE_LINEAR)
-            return value_a * barycentric.x +
+        {
+            result.val = value_a * barycentric.x +
                 value_b * barycentric.y +
                 value_c * barycentric.z;
+            #if defined(USE_DERIVS)
+                // Integer attributes and uniform lookups have no spatial derivatives.
+                if (!uniform_lookup && !info.GetUniform() &&
+                    info.GetElementType() != SCENE_DATA_ELEMENT_TYPE_INT)
+                {
+                    const float3 dx = state.renderer_state.barycentric_dx;
+                    const float3 dy = state.renderer_state.barycentric_dy;
+                    result.dx = (value_b - value_a) * dx.y + (value_c - value_a) * dx.z;
+                    result.dy = (value_b - value_a) * dy.y + (value_c - value_a) * dy.z;
+                }
+            #endif
+        }
         else if (mode == SCENE_DATA_INTERPOLATION_MODE_NEAREST)
+        {
             if (barycentric.x > barycentric.y)
-                return barycentric.x > barycentric.z ? value_a : value_c;
+                result.val = barycentric.x > barycentric.z ? value_a : value_c;
             else
-                return barycentric.y > barycentric.z ? value_b : value_c;
+                result.val = barycentric.y > barycentric.z ? value_b : value_c;
+        }
         else // SCENE_DATA_INTERPOLATION_MODE_NONE
              // or unsupported interpolation mode
             return default_value;
+        return result;
     }
 
     case SCENE_DATA_KIND_INSTANCE:
@@ -1452,12 +1445,14 @@ float4 scene_data_lookup_floatX(
         if (info.GetElementType() == SCENE_DATA_ELEMENT_TYPE_FLOAT     // reinterpret as float
             || info.GetElementType() == SCENE_DATA_ELEMENT_TYPE_COLOR) // (handled as float3, no spectral support)
         {
-            return asfloat(value_raw);
+            result.val = asfloat(value_raw);
+            return result;
         }
         else if (info.GetElementType() == SCENE_DATA_ELEMENT_TYPE_INT)
         {
             // reinterpret as signed int and convert to float
-            return float4(asint(value_raw));
+            result.val = float4(asint(value_raw));
+            return result;
         }
     }
 
@@ -1465,6 +1460,19 @@ float4 scene_data_lookup_floatX(
     default:
         return default_value;
     }
+}
+
+float4 scene_data_lookup_floatX(
+    Shading_state_material state,
+    int scene_data_id,
+    float4 default_value,
+    bool uniform_lookup,
+    int number_of_components)
+{
+    Derived_float4 fallback = (Derived_float4) 0;
+    fallback.val = default_value;
+    return scene_data_lookup_deriv_floatX(
+        state, scene_data_id, fallback, uniform_lookup, number_of_components).val;
 }
 
 float4 scene_data_lookup_float4(
@@ -1692,22 +1700,13 @@ int scene_data_lookup_int(
     return scene_data_lookup_intX(state, scene_data_id, default_value.xxxx, uniform_lookup, 1).x;
 }
 
-// currently no scene data with derivatives is supported
 Derived_float4 scene_data_lookup_deriv_float4(
     inout Shading_state_material state,
     int scene_data_id,
     Derived_float4 default_value,
     bool uniform_lookup)
 {
-    if (!scene_data_isvalid_internal(state, scene_data_id, uniform_lookup))
-        return default_value;
-
-    Derived_float4 res;
-    res.val = scene_data_lookup_float4(
-        state, scene_data_id, default_value.val, uniform_lookup);
-    res.dx = float4(0, 0, 0, 0);
-    res.dy = float4(0, 0, 0, 0);
-    return res;
+    return scene_data_lookup_deriv_floatX(state, scene_data_id, default_value, uniform_lookup, 4);
 }
 
 Derived_float3 scene_data_lookup_deriv_float3(
@@ -1716,14 +1715,25 @@ Derived_float3 scene_data_lookup_deriv_float3(
     Derived_float3 default_value,
     bool uniform_lookup)
 {
-    if (!scene_data_isvalid_internal(state, scene_data_id, uniform_lookup))
-        return default_value;
+    #if defined(SCENE_DATA_ID_CAMERA_POSITION)
+        if (scene_data_id == SCENE_DATA_ID_CAMERA_POSITION)
+        {
+            Derived_float3 camera_position = (Derived_float3) 0;
+            camera_position.val = mul(camera.viewI, float4(0, 0, 0, 1)).xyz;
+            return camera_position;
+        }
+    #endif
 
+    Derived_float4 fallback;
+    fallback.val = float4(default_value.val, 0);
+    fallback.dx = float4(default_value.dx, 0);
+    fallback.dy = float4(default_value.dy, 0);
+    Derived_float4 value = scene_data_lookup_deriv_floatX(
+        state, scene_data_id, fallback, uniform_lookup, 3);
     Derived_float3 res;
-    res.val = scene_data_lookup_float3(
-        state, scene_data_id, default_value.val, uniform_lookup);
-    res.dx = float3(0, 0, 0);
-    res.dy = float3(0, 0, 0);
+    res.val = value.val.xyz;
+    res.dx = value.dx.xyz;
+    res.dy = value.dy.xyz;
     return res;
 }
 
@@ -1743,14 +1753,16 @@ Derived_float2 scene_data_lookup_deriv_float2(
     Derived_float2 default_value,
     bool uniform_lookup)
 {
-    if (!scene_data_isvalid_internal(state, scene_data_id, uniform_lookup))
-        return default_value;
-
+    Derived_float4 fallback;
+    fallback.val = float4(default_value.val, 0, 0);
+    fallback.dx = float4(default_value.dx, 0, 0);
+    fallback.dy = float4(default_value.dy, 0, 0);
+    Derived_float4 value = scene_data_lookup_deriv_floatX(
+        state, scene_data_id, fallback, uniform_lookup, 2);
     Derived_float2 res;
-    res.val = scene_data_lookup_float2(
-        state, scene_data_id, default_value.val, uniform_lookup);
-    res.dx = float2(0, 0);
-    res.dy = float2(0, 0);
+    res.val = value.val.xy;
+    res.dx = value.dx.xy;
+    res.dy = value.dy.xy;
     return res;
 }
 
@@ -1760,14 +1772,16 @@ Derived_float scene_data_lookup_deriv_float(
     Derived_float default_value,
     bool uniform_lookup)
 {
-    if (!scene_data_isvalid_internal(state, scene_data_id, uniform_lookup))
-        return default_value;
-
+    Derived_float4 fallback;
+    fallback.val = default_value.val.xxxx;
+    fallback.dx = default_value.dx.xxxx;
+    fallback.dy = default_value.dy.xxxx;
+    Derived_float4 value = scene_data_lookup_deriv_floatX(
+        state, scene_data_id, fallback, uniform_lookup, 1);
     Derived_float res;
-    res.val = scene_data_lookup_float(
-        state, scene_data_id, default_value.val, uniform_lookup);
-    res.dx = 0;
-    res.dy = 0;
+    res.val = value.val.x;
+    res.dx = value.dx.x;
+    res.dy = value.dy.x;
     return res;
 }
 
@@ -1785,12 +1799,13 @@ Spectral_sample mdl_rgb_to_spectral_ior(inout Shading_state_material state, floa
     [unroll] for (int i = 0; i < MDL_DF_SPECTRAL_SAMPLES; ++i)
     {
         float lambda = state.spectral_wavelengths.values[i];
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (lambda > 546.0f) {
             float t = min((lambda - 546.0f) * (1.0f / (700.0f - 546.0f)), 1.0f);
-            s.values[i] = t * rgb.r + (1.0f - t) * rgb.g;
+            s.values[i] = rgb.g + t * (rgb.r - rgb.g);
         } else {
             float t = max((lambda - 435.0f) * (1.0f / (546.0f - 435.0f)), 0.0f);
-            s.values[i] = t * rgb.g + (1.0f - t) * rgb.b;
+            s.values[i] = rgb.b + t * (rgb.g - rgb.b);
         }
     }
     return s;

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -31,8 +7,6 @@
 #include "i_image.h"
 #include "image_canvas_impl.h"
 #include "image_mipmap_impl.h"
-
-#include <filesystem>
 
 #include <mi/base/handle.h>
 #include <mi/math/color.h>
@@ -49,8 +23,6 @@
 #include <base/hal/disk/disk_utils.h>
 
 
-namespace fs = std::filesystem;
-
 namespace MI {
 
 namespace IMAGE {
@@ -60,12 +32,13 @@ Mipmap_impl::Mipmap_impl()
     m_nr_of_levels = 1;
     m_nr_of_provided_levels = 1;
     m_levels.resize( m_nr_of_levels);
-    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, 0.0f);
+    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, /*color_space*/ nullptr);
     mi::base::Handle<mi::neuraylib::ITile> tile( m_levels[0]->get_tile());
     const mi::math::Color pink( 1.0f, 0.0f, 1.0f, 1.0f);
     tile->set_pixel( 0, 0, &pink.r);
     m_last_created_level = 0;
     m_is_cubemap = false;
+    m_legacy_gamma = get_default_gamma( PT_RGBA);
 }
 
 Mipmap_impl::Mipmap_impl(
@@ -74,23 +47,23 @@ Mipmap_impl::Mipmap_impl(
     mi::Uint32 height,
     mi::Uint32 layers,
     bool is_cubemap,
-    mi::Float32 gamma)
+    const mi::neuraylib::IColor_space* color_space)
 {
     // check incorrect arguments
     ASSERT( M_IMAGE, pixel_type != PT_UNDEF);
     ASSERT( M_IMAGE, width > 0 && height > 0 && layers > 0);
     ASSERT( M_IMAGE, !is_cubemap || layers == 6);
-    ASSERT( M_IMAGE, gamma >= 0);
 
     m_nr_of_levels = 1 + mi::math::log2_int( std::min( width, height));
     m_nr_of_provided_levels = 0;
 
     m_levels.resize( m_nr_of_levels);
     m_levels[0] = new Canvas_impl(
-        pixel_type, width, height, layers, is_cubemap, gamma);
+        pixel_type, width, height, layers, is_cubemap, color_space);
 
     m_last_created_level = 0;
     m_is_cubemap = is_cubemap;
+    m_legacy_gamma = get_default_gamma( pixel_type);
 }
 
 Mipmap_impl::Mipmap_impl(
@@ -107,12 +80,13 @@ Mipmap_impl::Mipmap_impl(
     m_nr_of_levels = 1;
     m_nr_of_provided_levels = 0;
     m_levels.resize( m_nr_of_levels);
-    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, 0.0f);
+    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, /*color_space*/ nullptr);
     mi::base::Handle<mi::neuraylib::ITile> tile( m_levels[0]->get_tile());
     const mi::math::Color pink( 1.0f, 0.0f, 1.0f, 1.0f);
     tile->set_pixel( 0, 0, &pink.r);
     m_last_created_level = 0;
     m_is_cubemap = false;
+    m_legacy_gamma = get_default_gamma( PT_RGBA);
 
     DISK::File_reader_impl reader;
     if( !reader.open( filename.c_str())) {
@@ -145,6 +119,8 @@ Mipmap_impl::Mipmap_impl(
         *errors = -7;
         return;
     }
+
+    m_legacy_gamma = image_file->get_legacy_gamma();
 
     m_levels.clear();
 
@@ -197,12 +173,13 @@ Mipmap_impl::Mipmap_impl(
     m_nr_of_levels = 1;
     m_nr_of_provided_levels = 0;
     m_levels.resize( m_nr_of_levels);
-    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, 0.0f);
+    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, /*color_space*/ nullptr);
     mi::base::Handle<mi::neuraylib::ITile> tile( m_levels[0]->get_tile());
     const mi::math::Color pink( 1.0f, 0.0f, 1.0f, 1.0f);
     tile->set_pixel( 0, 0, &pink.r);
     m_last_created_level = 0;
     m_is_cubemap = false;
+    m_legacy_gamma = get_default_gamma( PT_RGBA);
 
     if( !reader) {
         *errors = -1;
@@ -238,6 +215,8 @@ Mipmap_impl::Mipmap_impl(
         *errors = -7;
         return;
     }
+
+    m_legacy_gamma = image_file->get_legacy_gamma();
 
     m_levels.clear();
 
@@ -292,12 +271,13 @@ Mipmap_impl::Mipmap_impl(
     m_nr_of_levels = 1;
     m_nr_of_provided_levels = 0;
     m_levels.resize( m_nr_of_levels);
-    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, 0.0f);
+    m_levels[0] = new Canvas_impl( PT_RGBA, 1, 1, 1, false, /*color_space*/ nullptr);
     mi::base::Handle<mi::neuraylib::ITile> tile( m_levels[0]->get_tile());
     const mi::math::Color pink( 1.0f, 0.0f, 1.0f, 1.0f);
     tile->set_pixel( 0, 0, &pink.r);
     m_last_created_level = 0;
     m_is_cubemap = false;
+    m_legacy_gamma = get_default_gamma( PT_RGBA);
 
     if( !reader) {
         *errors = -1;
@@ -331,6 +311,8 @@ Mipmap_impl::Mipmap_impl(
         *errors = -7;
         return;
     }
+
+    m_legacy_gamma = image_file->get_legacy_gamma();
 
     m_levels.clear();
 
@@ -370,7 +352,9 @@ Mipmap_impl::Mipmap_impl(
 }
 
 Mipmap_impl::Mipmap_impl(
-    std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases, bool is_cubemap)
+    std::vector<mi::base::Handle<mi::neuraylib::ICanvas> >& canvases,
+    bool is_cubemap,
+    mi::Float32 legacy_gamma)
 {
     ASSERT( M_IMAGE, !canvases.empty());
     ASSERT( M_IMAGE, canvases[0]);
@@ -392,6 +376,7 @@ Mipmap_impl::Mipmap_impl(
     }
 
     m_is_cubemap = is_cubemap;
+    m_legacy_gamma = legacy_gamma;
 }
 
 mi::Uint32 Mipmap_impl::get_nlevels() const
@@ -413,11 +398,16 @@ const mi::neuraylib::ICanvas* Mipmap_impl::get_level( mi::Uint32 level) const
     SYSTEM::Access_module<Image_module> image_module(false);
     mi::base::Lock::Block block( &m_lock);
 
-    // create miplevels if needed
+    // Generated miplevels use the gamma-only filtering algorithm.
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        m_levels[m_last_created_level]->get_color_space());
+    mi::Float32 gamma = image_module->project_to_gamma( color_space.get());
+
+    // Create miplevels if needed.
     for( mi::Uint32 i = m_last_created_level+1; i <= level; ++i) {
 
-        m_levels[i] = mi::base::make_handle(image_module->create_miplevel(
-            m_levels[i-1].get(), m_levels[i-1]->get_gamma()));
+        m_levels[i] = mi::base::make_handle(
+            image_module->create_miplevel( m_levels[i-1].get(), gamma));
 
         m_last_created_level = i;
     }
@@ -439,17 +429,22 @@ mi::neuraylib::ICanvas* Mipmap_impl::get_level( mi::Uint32 level) //-V659 PVS
     SYSTEM::Access_module<Image_module> image_module(false);
     mi::base::Lock::Block block( &m_lock);
 
-    // create miplevels if needed
+    // Generated miplevels use the gamma-only filtering algorithm.
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        m_levels[m_last_created_level]->get_color_space());
+    mi::Float32 gamma = image_module->project_to_gamma( color_space.get());
+
+    // Create miplevels if needed.
     for( mi::Uint32 i = m_last_created_level+1; i <= level; ++i) {
 
-        m_levels[i] = mi::base::make_handle(image_module->create_miplevel(
-            m_levels[i - 1].get(), m_levels[i - 1]->get_gamma()));
+        m_levels[i] = mi::base::make_handle(
+            image_module->create_miplevel( m_levels[i - 1].get(), gamma));
 
         m_last_created_level = i;
     }
     ASSERT( M_IMAGE, m_last_created_level >= level);
 
-    // destroy higher levels if needed
+    // Destroy higher levels if needed.
     const mi::Uint32 first_level_to_destroy = std::max( level+1, m_nr_of_provided_levels);
     for( mi::Uint32 i = first_level_to_destroy; i <= m_last_created_level; ++i)
         m_levels[i] = nullptr;

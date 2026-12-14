@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2006-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Scene element Texture
@@ -33,12 +9,13 @@
 
 #include <mi/neuraylib/iscene_element.h>
 #include <mi/neuraylib/typedefs.h>
-#include <mi/neuraylib/version.h> // for MI_NEURAYLIB_DEPRECATED_ENUM_VALUE
+#include <mi/neuraylib/version.h>
 
 namespace mi {
 
 namespace neuraylib {
 
+class IColor_space;
 class IImage;
 
 /** \addtogroup mi_neuray_misc
@@ -78,7 +55,7 @@ enum Filter_type : Uint32
 /// #mi::neuraylib::IFunction_definition). The type of such an argument is
 /// #mi::neuraylib::IType_texture or an alias of it.
 ///
-/// \if IRAY_API Textures may also serve as references to volume data. Note that gamma and
+/// \if IRAY_API Textures may also serve as references to volume data. Note that
 /// compression options are not available for volume data. \endif
 ///
 /// \see #mi::neuraylib::IImage
@@ -134,43 +111,42 @@ public:
     virtual const char* get_volume() const = 0;
 
     //@}
-    /// \name Methods related to the gamma value
+    /// \name Methods related to the color space
     //@{
 
-    /// Sets the gamma value of this texture.
+    /// Sets the color space of this texture.
     ///
-    /// The gamma value of the texture is an override for the gamma value of the underlying
-    /// image. The special value 0.0 means that the override is not set.
+    /// The color space of the texture is an override for the color space of the underlying image,
+    /// unless it is \c cs_metadata or \c cs_legacy which effectively disable this override.
     ///
-    /// This override value is also used when MDL source code is to be generated:
-    /// - a value of 1.0 is converted to \c "::tex::gamma_linear",
-    /// - a value of 2.2 is converted to \c "::tex::gamma_srgb", and
-    /// - all other values are converted to \c "::tex::gamma_default".
-    /// Therefore, if you want to avoid \c "::tex::gamma_default" in generated MDL source code, it
-    /// makes sense to replicate the gamma value of the underlying image here (instead of not using
-    /// the override).
+    /// \return
+    ///           -  0: Success.
+    ///           - -1: Invalid parameters (\c nullptr).
     ///
-    /// \see #get_gamma(), #get_effective_gamma()
-    virtual void set_gamma( Float32 gamma) = 0;
+    /// \see #get_color_space(), #get_effective_color_space()
+    virtual Sint32 set_color_space( const IColor_space* color_space) = 0;
 
-    /// Returns the gamma value of this texture.
+    /// Returns the color space of this texture.
     ///
-    /// \see #set_gamma(), #get_effective_gamma()
-    virtual Float32 get_gamma() const = 0;
+    /// The returned color space is never \c nullptr.
+    ///
+    /// \see #set_color_space(), #get_effective_color_space()
+    virtual const IColor_space* get_color_space() const = 0;
 
-    /// Returns the effective gamma value.
+    /// Returns the effective color space.
     ///
-    /// Returns the gamma value of this texture, unless no override is set. In this case the gamma
-    /// value of the underlying image at the given frame and uvtile index is returned. If no such
-    /// image exists, 0.0 is returned.
+    /// For \c cs_metadata, this is the complete color-space metadata of the underlying image. For
+    /// \c cs_legacy, it is the gamma-only color space reconstructed from the legacy gamma value of
+    /// the underlying image.
     ///
-    /// \param frame_id    The frame ID of the mipmap the gamma value is requested for when no
-    ///                    override is set.
-    /// \param uvtile_id   The uv-tile id of the mipmap the gamma value is requested for when no
-    ///                    override is set.
+    /// The returned color space is never \c nullptr.
     ///
-    /// \see #set_gamma(), #get_gamma()
-    virtual Float32 get_effective_gamma( Size frame_id, Size uvtile_id) const = 0;
+    /// \param frame_id    The frame ID of the mipmap the color space is requested for.
+    /// \param uvtile_id   The uv-tile id of the mipmap the color space is requested for.
+    ///
+    /// \see #set_color_space(), #get_color_space()
+    virtual const IColor_space* get_effective_color_space(
+        Size frame_id, Size uvtile_id) const = 0;
 
     //@}
     /// \name Miscellaneous methods
@@ -198,6 +174,22 @@ public:
     virtual Texture_compression get_compression() const = 0;
 
     //@}
+
+    // This method constructs a color space as described by
+    // #mi::neuraylib::IImage_api::create_color_space(mi::Float32)const and passes it to
+    // #set_color_space().
+    virtual void MI_NEURAYLIB_DEPRECATED_METHOD_17_1(set_gamma)( Float32 gamma) = 0;
+
+    // This method projects the color space returned by #get_color_space() onto a
+    // gamma-only representation as described by
+    // #mi::neuraylib::IImage_api::project_to_gamma().
+    virtual Float32 MI_NEURAYLIB_DEPRECATED_METHOD_17_1(get_gamma)() const = 0;
+
+    // This method projects the color space returned by #get_effective_color_space() onto a
+    // gamma-only representation as described by
+    // #mi::neuraylib::IImage_api::project_to_gamma().
+    virtual Float32 MI_NEURAYLIB_DEPRECATED_METHOD_17_1(get_effective_gamma)(
+        Size frame_id, Size uvtile_id) const = 0;
 };
 
 /**@}*/ // end group mi_neuray_misc

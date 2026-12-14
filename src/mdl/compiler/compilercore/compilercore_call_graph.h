@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_CALL_GRAPH_H
@@ -34,6 +10,7 @@
 #include "compilercore_cc_conf.h"
 #include "compilercore_allocator.h"
 #include "compilercore_memory_arena.h"
+#include "compilercore_positions.h"
 
 namespace mi {
 namespace mdl {
@@ -46,6 +23,8 @@ typedef vector<Call_node *>::Type       Call_node_vec;
 
 typedef Arena_list<Call_node *>::Type   Arena_call_node_list;
 typedef Arena_call_node_list::iterator  Callee_iterator;
+
+typedef Arena_list<Position_impl>::Type Arena_position_list;
 
 ///
 /// An interface for the call graph walker.
@@ -93,6 +72,14 @@ public:
     /// Get the definition of this call node.
     Definition *get_definition() const { return m_def; }
 
+    /// Get the position of the first call of a callee inside the function of this node.
+    ///
+    /// \param callee  a callee of this node
+    ///
+    /// \return the position of the call, NULL if this node does not call the callee or the
+    ///         position of the call is not known
+    Position const *get_call_position(Call_node const *callee) const;
+
     /// Check for flag.
     bool has_reachability_flag(Flag flag) const { return (m_reachability & flag) != 0; }
 
@@ -109,12 +96,20 @@ private:
 
 private:
     /// Add a callee.
-    void add_callee(Call_node *callee);
+    ///
+    /// \param callee    the callee
+    /// \param position  the position of the call, NULL if not known; only the position of the
+    ///                  first call of a callee is kept
+    void add_callee(Call_node *callee, Position const *position);
 
 private:
 
     /// Callees of this node.
     Arena_call_node_list m_call_sites;
+
+    /// The positions of the first call of the callees, in the order of m_call_sites. A position
+    /// that is not known is invalid, see Position_impl::is_invalid().
+    Arena_position_list m_call_positions;
 
     /// The Definition of this node.
     Definition *m_def;
@@ -206,8 +201,9 @@ public:
     /// Add a call from caller to callee to the call graph.
     ///
     /// \param caller  the definition of the caller
-    /// \param callee  the definition of the callee
-    void add_call(Definition *caller, Definition *callee);
+    /// \param callee    the definition of the callee
+    /// \param position  the position of the call, NULL if not known
+    void add_call(Definition *caller, Definition *callee, Position const *position);
 
     /// Return the root set of the call graph.
     Call_node_vec const &get_root_set() const { return m_root_set; }

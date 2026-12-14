@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_SCENE_MDL_ELEMENTS_I_MDL_ELEMENTS_COMPILED_MATERIAL_H
@@ -83,8 +59,7 @@ public:
     /// \param mdl_meters_per_scene_unit   Conversion ratio between meters and scene units.
     /// \param mdl_wavelength_min          The smallest supported wavelength.
     /// \param mdl_wavelength_max          The largest supported wavelength.
-    /// \param resolve_resources           \c true if resources are supposed to be loaded into the
-    ///                                    DB.
+    /// \param mode                        The resource mode to be used.
     Mdl_compiled_material(
         DB::Transaction* transaction,
         const mi::mdl::IMaterial_instance* core_material_instance,
@@ -92,7 +67,7 @@ public:
         mi::Float32 mdl_meters_per_scene_unit,
         mi::Float32 mdl_wavelength_min,
         mi::Float32 mdl_wavelength_max,
-        bool resolve_resources);
+        Resource_mode mode);
 
     /// Copy constructor.
     Mdl_compiled_material( const Mdl_compiled_material&) = default;
@@ -172,13 +147,13 @@ public:
     /// Returns the \p index -th resource table entry.
     const Resource_tag_tuple* get_resource_tag_tuple( mi::Size index) const;
 
-    /// Returns the "resolve_resources" setting from the constructor.
+    /// Returns the resource mode to be used.
     ///
     /// Used by the distiller to pass that setting to the distilled instance.
-    bool get_resolve_resources() const { return m_resolve_resources; }
+    Resource_mode get_mode() const { return m_mode; };
 
-     /// Returns all arguments as one value list.
-     const IValue_list* get_arguments( DB::Transaction* transaction) const;
+    /// Returns all arguments as one value list.
+    const IValue_list* get_arguments( DB::Transaction* transaction) const;
 
     /// Swaps *this and \p other.
     ///
@@ -224,8 +199,8 @@ private:
     mi::Float32 m_mdl_wavelength_min = 0.0f;          ///< The smallest supported wavelength.
     mi::Float32 m_mdl_wavelength_max = 0.0f;          ///< The largest supported wavelength.
 
-    /// Indicates whether resources are supposed to be loaded into the DB.
-    bool m_resolve_resources = false;
+    /// The resource mode to be used.
+    Resource_mode m_mode = DEFAULT;
 
     /// The set of all referenced tags (function calls and resources).
     DB::Tag_set m_tags;

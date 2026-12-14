@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_DAG_LAMBDA_FUNCTION_H
@@ -67,7 +43,6 @@ class Lambda_function : public Allocator_interface_implement<ILambda_function>
     friend class Allocator_builder;
 
     typedef ptr_hash_map<DAG_node const, DAG_node const *>::Type                     Node_cache;
-    typedef ptr_hash_map<char const, unsigned, cstring_hash, cstring_equal_to>::Type Fname_tbl;
 
     /// Helper class for handling node imports.
     class Import_helper {
@@ -81,7 +56,7 @@ class Lambda_function : public Allocator_interface_implement<ILambda_function>
             DAG_unit const &src);
 
         /// Translate a src debug info into a destination debug info.
-        DAG_DbgInfo import(DAG_DbgInfo src);
+        DAG_DbgInfo import(DAG_DbgInfo src) const;
 
         /// Check if the given expression exists already in the import cache.
         Node_cache::iterator find(DAG_node const *expr) { return m_node_cache.find(expr); }
@@ -95,14 +70,8 @@ class Lambda_function : public Allocator_interface_implement<ILambda_function>
         /// The Node_cache (stores which nodes are already visited and its imported result).
         Node_cache m_node_cache;
 
-        /// The file name table.
-        Fname_tbl m_fname_tbl;
-
-        /// The translation table from src file IDs to dest file IDs.
-        vector<unsigned>::Type m_translate;
-
-        /// True if debug info translation is enabled.
-        bool m_has_dbg_info;
+        /// Translates the debug infos of the source unit into debug infos of the destination unit.
+        DAG_dbg_info_importer m_dbg_info_importer;
     };
 
 public:
@@ -192,9 +161,10 @@ public:
     /// Import (i.e. deep-copy) a DAG expression into this lambda function.
     ///
     /// \param owner  the DAG_unit that owns the expression to import
-    /// \param expr   the DAG expression to import
+    /// \param expr   the DAG expression to import, must not be null
     ///
-    /// \return the imported DAG expression
+    /// \return the imported DAG expression, never null
+    MDL_RETURNS_NONNULL
     DAG_node const *import_expr(
         DAG_unit const &owner,
         DAG_node const *expr) MDL_FINAL;
@@ -246,7 +216,8 @@ public:
     /// \param res_kind        the kind of the resource (texture or invalid reference)
     /// \param res_url         the URL of the texture resource if any
     /// \param res_sel         the selector of the texture resource if any
-    /// \param gamma           the gamma mode of this resource
+    /// \param color_space     the color space associated with this texture mapping, including an
+    ///                        invalid-reference mapping; NULL is not allowed
     /// \param bsdf_data_kind  the kind of BSDF data in case of BSDF data textures
     /// \param shape           the shape of this resource
     /// \param res_tag         the tag of the texture resource
@@ -259,7 +230,7 @@ public:
         IValue::Kind                   res_kind,
         char const                     *res_url,
         char const                     *res_sel,
-        IValue_texture::gamma_mode     gamma,
+        IValue_struct const            *color_space,
         IValue_texture::Bsdf_data_kind bsdf_data_kind,
         IType_texture::Shape           shape,
         int                            res_tag,
@@ -428,6 +399,8 @@ public:
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
         char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space,
         int                            tag) MDL_FINAL;
 
     /// Remap a resource value according to the resource map.
@@ -551,7 +524,9 @@ public:
     int find_resource_tag(
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
-        char const                     *res_sel) const;
+        char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space) const;
 
     /// Add a tag for a resource value that might be reachable from this function.
     ///
@@ -563,6 +538,8 @@ public:
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
         char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space,
         int                            tag);
 
 private:
@@ -632,10 +609,11 @@ private:
 
     /// Import (i.e. deep-copy) a DAG expression into this lambda function.
     ///
-    /// \param expr           the DAG expression to import
+    /// \param expr           the DAG expression to import, must not be null
     /// \param import_helper  the import helper
     ///
-    /// \return the imported DAG expression
+    /// \return the imported DAG expression, never null
+    MDL_RETURNS_NONNULL
     DAG_node const *do_import_expr(
         DAG_node const *expr,
         Import_helper  &import_helper);
@@ -772,7 +750,8 @@ public:
             , function_name(function_name)
             , eval_state(eval_state)
             , df_handles(alloc)
-        {}
+        {
+        }
 
         /// The requested node (owned by the root lambda).
         DAG_node const *node;
@@ -938,6 +917,8 @@ public:
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
         char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space,
         int                            tag) MDL_FINAL;
 
     /// Get the derivative information if they were requested during initialization.
@@ -963,7 +944,9 @@ private:
     int find_resource_tag(
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
-        char const                     *res_sel) const;
+        char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space) const;
 
     /// Add tag, version pair for a resource value that might be reachable from this
     /// function.
@@ -976,6 +959,8 @@ private:
         Resource_tag_tuple::Kind res_kind,
         char const               *res_url,
         char const               *res_sel,
+        IType_texture::Shape      tex_shape,
+        Resource_texture_color_space const &color_space,
         int                      tag);
 
 private:

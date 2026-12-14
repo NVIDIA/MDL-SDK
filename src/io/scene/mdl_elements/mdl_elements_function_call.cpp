@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -485,11 +461,11 @@ Mdl_compiled_material* Mdl_function_call::create_compiled_material(
         = context->get_option<mi::Float32>( MDL_CTX_OPTION_WAVELENGTH_MIN);
     auto mdl_wavelength_max
         = context->get_option<mi::Float32>( MDL_CTX_OPTION_WAVELENGTH_MAX);
-    auto resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    Resource_mode mode = convert_context_options_to_mode( context);
 
     return new Mdl_compiled_material(
         transaction, instance.get(), m_module_tag,
-        mdl_meters_per_scene_unit, mdl_wavelength_min, mdl_wavelength_max, resolve_resources);
+        mdl_meters_per_scene_unit, mdl_wavelength_min, mdl_wavelength_max, mode);
 }
 
 void Mdl_function_call::make_mutable( DB::Transaction* transaction)
@@ -638,6 +614,11 @@ mi::mdl::IGenerated_code_lambda_function* Mdl_function_call::create_jitted_funct
     if( registry.get_value( "jit_fast_math", jit_fast_math)) {
         options.set_option( MDL_JIT_OPTION_FAST_MATH, jit_fast_math ? "true" : "false");
     }
+    bool jit_allow_fused_fp_ops = false;
+    if( registry.get_value( "jit_allow_fused_fp_ops", jit_allow_fused_fp_ops)) {
+        options.set_option(
+            MDL_JIT_OPTION_ALLOW_FUSED_FP_OPS, jit_allow_fused_fp_ops ? "true" : "false");
+    }
 
     int function_index = int(module->get_definition_index( m_is_material,
         m_definition_db_name, m_definition_ident));
@@ -769,7 +750,7 @@ Mdl_function_call::create_dag_material_instance(
     auto enable_inline = context->get_option<bool>( MDL_CTX_OPTION_RERUN_INLINING);
     auto target_material_model_mode = context->get_option<bool>(
         MDL_CTX_OPTION_TARGET_MATERIAL_MODEL_MODE);
-    auto resolve_resources = context->get_option<bool>( MDL_CTX_OPTION_RESOLVE_RESOURCES);
+    Resource_mode mode = convert_context_options_to_mode( context);
 
     // Convert fold_parameters option into an array of const char*.
     std::vector<const char*> fold_parameters_converted;
@@ -869,7 +850,7 @@ Mdl_function_call::create_dag_material_instance(
     // Create the DAG material instance.
     Mdl_call_resolver resolver( transaction);
     Call_evaluator<mi::mdl::IGenerated_code_dag> call_evaluator(
-        core_code_dag.get(), transaction, resolve_resources);
+        core_code_dag.get(), transaction, mode);
     error_code = instance->initialize(
         &resolver,
         /*resource_modifier*/ nullptr,
@@ -1138,10 +1119,10 @@ mi::Sint32 Mdl_function_call::repair(
     DB::Access<Mdl_function_definition> fct_def(m_definition_tag, transaction);
     mi::base::Handle<const IExpression_list> defaults(fct_def->get_defaults());
 
-    if(repair_arguments(
-        transaction,
-        m_arguments.get(), defaults.get(),
-        repair_invalid_calls, remove_invalid_calls, ++level, context) != 0) {
+    if( repair_arguments(
+            transaction,
+            m_arguments.get(), defaults.get(),
+            repair_invalid_calls, remove_invalid_calls, ++level, context) != 0) {
 
         m_definition_tag = DB::Tag();
         m_definition_ident = -1;

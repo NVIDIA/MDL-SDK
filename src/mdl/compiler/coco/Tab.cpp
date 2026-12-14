@@ -50,7 +50,8 @@ Tab::Tab(
 	std::string const &frameDir,
 	std::string const &outDir,
 	bool              emitLines,
-	bool              suppressRslvWarning)
+	bool              suppressRslvWarning,
+	bool              commentHook)
 : semDeclPos(NULL)
 , ignored(NULL)
 , gramSy(NULL)
@@ -67,6 +68,7 @@ Tab::Tab(
 , checkEOF(true)
 , emitLines(emitLines)
 , suppressRslvWarning(suppressRslvWarning)
+, commentHook(commentHook)
 , curSy(NULL)
 , parser(parser)
 , trace(parser.trace)

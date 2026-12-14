@@ -1,35 +1,11 @@
 /******************************************************************************
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /// \file
 /// \brief Host-side glue for the CUDA baker: links the embedded PTX with the
 ///        MDL-generated PTX, uploads textures, launches the bake kernel, and reads
-///        the result back. Requires libcuda and libcudart to be linked at build time.
+///        the result back. Loads the CUDA driver on demand and links the runtime statically.
 
 #ifndef RENDER_BAKER_BAKER_BAKER_CUDA_OSS_H
 #define RENDER_BAKER_BAKER_BAKER_CUDA_OSS_H
@@ -41,6 +17,8 @@
 // pulls in.
 struct CUctx_st;
 typedef struct CUctx_st *CUcontext;
+
+namespace nvcuda { class Driver_functions; }
 
 namespace mi { namespace neuraylib {
     class ICanvas;
@@ -97,6 +75,7 @@ public:
     bool are_all_pixels_equal() const { return m_all_pixels_equal; }
 
 private:
+    const nvcuda::Driver_functions                       *m_cuda;
     CUcontext                                            m_pushed_ctx = nullptr;
     mi::base::Handle<mi::neuraylib::ITarget_code const>  m_target_code;
     mi::base::Handle<mi::neuraylib::ICanvas>             m_texture;  // null when baking a constant

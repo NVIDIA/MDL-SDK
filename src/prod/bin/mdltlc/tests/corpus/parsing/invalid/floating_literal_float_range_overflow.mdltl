@@ -1,0 +1,8 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// A finite double can still overflow the float representation used by MDLTL.
+rules Floating_float_range_overflow bottomup {
+    bsdf() --> bsdf() [[ value = 3.402824e38 ]]; // expect-error: overflow
+}

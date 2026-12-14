@@ -1,0 +1,1608 @@
+//*****************************************************************************
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+//*****************************************************************************
+/// \file dist_rules_ovrtx2.mdltl
+/// \brief Independent rule sets for the fixed-topology ovrtx2 target.
+//*****************************************************************************
+
+// Select the first sheen semantic before mixer normalization is enabled. The
+// selected BSDF is returned as the surface root of a canonical material so C++
+// only has to inspect one semantic.
+rules Select_sheen_for_ovrtx2 bottomup {
+    selected ~ sheen_bsdf(_,_,_,_,_)
+        --> selected [[ o2_selected_sheen = selected ]];
+    selected ~ microflake_sheen_bsdf(_,_,_,_,_)
+        --> selected [[ o2_selected_sheen = selected ]];
+
+    bsdf_tint(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_tint_ex(_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    thin_film(_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_directional_factor(_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_)
+        --> selected;
+    measured_curve_factor(_, _ [[ o2_selected_sheen ~ selected ]],_) --> selected;
+    measured_factor(_, _ [[ o2_selected_sheen ~ selected ]],_) --> selected;
+    fresnel_factor(_,_, _ [[ o2_selected_sheen ~ selected ]],_) --> selected;
+    coat_absorption_factor(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    // Outer layer before base.
+    weighted_layer(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    weighted_layer(_,_, _ [[ o2_selected_sheen ~ selected ]],_) --> selected;
+    color_weighted_layer(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    color_weighted_layer(_,_, _ [[ o2_selected_sheen ~ selected ]],_) --> selected;
+    fresnel_layer(_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_) --> selected;
+    fresnel_layer(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    color_fresnel_layer(_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_) --> selected;
+    color_fresnel_layer(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    custom_curve_layer(_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_) --> selected;
+    custom_curve_layer(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    color_custom_curve_layer(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_) --> selected;
+    color_custom_curve_layer(_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    measured_curve_layer(_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_) --> selected;
+    measured_curve_layer(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    color_measured_curve_layer(_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_) --> selected;
+    color_measured_curve_layer(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+
+    bsdf_conditional_operator(_, _ [[ o2_selected_sheen ~ selected ]],_) --> selected;
+    bsdf_conditional_operator(_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    // Mixer components retain argument order because normalization is disabled
+    // for this pass.
+    bsdf_mix_1(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_mix_2(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_mix_2(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_mix_3(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_mix_3(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_mix_3(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_mix_4(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_,_,_) --> selected;
+    bsdf_mix_4(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_mix_4(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_mix_4(_,_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    bsdf_clamped_mix_1(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_clamped_mix_2(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_clamped_mix_2(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_clamped_mix_3(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_clamped_mix_3(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_clamped_mix_3(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_clamped_mix_4(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_,_,_) --> selected;
+    bsdf_clamped_mix_4(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_clamped_mix_4(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_clamped_mix_4(_,_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    bsdf_unbounded_mix_1(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_unbounded_mix_2(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_unbounded_mix_2(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_unbounded_mix_3(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_unbounded_mix_3(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_unbounded_mix_3(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_unbounded_mix_4(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_,_,_) --> selected;
+    bsdf_unbounded_mix_4(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_unbounded_mix_4(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_unbounded_mix_4(_,_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    bsdf_color_mix_1(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_mix_2(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_mix_2(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_mix_3(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_color_mix_3(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_mix_3(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_mix_4(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_,_,_) --> selected;
+    bsdf_color_mix_4(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_color_mix_4(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_mix_4(_,_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    bsdf_color_clamped_mix_1(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_clamped_mix_2(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_clamped_mix_2(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_clamped_mix_3(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_color_clamped_mix_3(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_clamped_mix_3(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_clamped_mix_4(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_,_,_) --> selected;
+    bsdf_color_clamped_mix_4(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_color_clamped_mix_4(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_clamped_mix_4(_,_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    bsdf_color_unbounded_mix_1(_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_unbounded_mix_2(_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_unbounded_mix_2(_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_unbounded_mix_3(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_color_unbounded_mix_3(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_unbounded_mix_3(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+    bsdf_color_unbounded_mix_4(_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_,_,_) --> selected;
+    bsdf_color_unbounded_mix_4(_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_,_,_) --> selected;
+    bsdf_color_unbounded_mix_4(_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]],_,_) --> selected;
+    bsdf_color_unbounded_mix_4(_,_,_,_,_,_,_, _ [[ o2_selected_sheen ~ selected ]]) --> selected;
+
+    material(_,material_surface(_ [[ o2_selected_sheen ~ selected ]],_),_,_,_,_)
+        --> material(false,material_surface(selected),material_surface(),color(1.0),
+            material_volume(),material_geometry());
+    material(_,_,material_surface(_ [[ o2_selected_sheen ~ selected ]],_),_,_,_)
+        --> material(false,material_surface(selected),material_surface(),color(1.0),
+            material_volume(),material_geometry());
+    material(_,_,_,_,_,_)
+        --> material(false,material_surface(diffuse_reflection_bsdf(color(0.0),0.0)),
+            material_surface(),color(1.0),material_volume(),material_geometry());
+
+    material_conditional_operator(_,
+        selected_material ~ material(_,material_surface(_ [[ o2_selected_sheen ]],_),_,_,_,_),_)
+        --> selected_material;
+    material_conditional_operator(_,_ ,
+        selected_material ~ material(_,material_surface(_ [[ o2_selected_sheen ]],_),_,_,_,_))
+        --> selected_material;
+    material_conditional_operator(_,_,_)
+        --> material(false,material_surface(diffuse_reflection_bsdf(color(0.0),0.0)),
+            material_surface(),color(1.0),material_volume(),material_geometry());
+
+    postcond
+        match(material(_,material_surface(sheen_bsdf(_,_,_,_,_),_),_,_,_,_))
+        || match(material(_,material_surface(microflake_sheen_bsdf(_,_,_,_,_),_),_,_,_,_))
+        || match(material(_,material_surface(diffuse_reflection_bsdf(_,_),_),_,_,_,_));
+}
+
+// Reduce syntax variants only. No renderer-facing approximation is performed
+// in this pass; that is owned by the collector.
+rules Prepare_for_ovrtx2 bottomup {
+    import df;
+    import nvidia::distilling_support;
+
+    material_conditional_operator(cond,
+        material(tw1,material_surface(b1,material_emission(e1,i1,m1)),
+            material_surface(bb1,material_emission(be1,bi1,bm1)),ior1,
+            material_volume(v1,a1,s1),material_geometry(d1,c1,n1)),
+        material(tw2,material_surface(b2,material_emission(e2,i2,m2)),
+            material_surface(bb2,material_emission(be2,bi2,bm2)),ior2,
+            material_volume(v2,a2,s2),material_geometry(d2,c2,n2)))
+        --> material(cond ? tw1 : tw2,
+            material_surface(bsdf_conditional_operator(cond,b1,b2),
+                material_emission(edf_conditional_operator(cond,e1,e2),
+                    cond ? i1 : i2,cond ? m1 : m2)),
+            material_surface(bsdf_conditional_operator(cond,bb1,bb2),
+                material_emission(edf_conditional_operator(cond,be1,be2),
+                    cond ? bi1 : bi2,cond ? bm1 : bm2)),
+            cond ? ior1 : ior2,
+            material_volume(vdf_conditional_operator(cond,v1,v2),
+                cond ? a1 : a2,cond ? s1 : s2),
+            material_geometry(cond ? d1 : d2,cond ? c1 : c2,cond ? n1 : n2))
+        repeat_rules;
+
+    bsdf_conditional_operator(cond,a,b)
+        --> bsdf_mix_2(cond ? 1.0 : 0.0,a,cond ? 0.0 : 1.0,b);
+    edf_conditional_operator(cond,a,b)
+        --> edf_mix_2(cond ? 1.0 : 0.0,a,cond ? 0.0 : 1.0,b);
+    vdf_conditional_operator(cond,a,b)
+        --> vdf_mix_2(cond ? 1.0 : 0.0,a,cond ? 0.0 : 1.0,b);
+
+    microflake_sheen_bsdf(r,c,mc,b,h) --> sheen_bsdf(r,c,mc,b,h);
+    dusty_diffuse_reflection_bsdf(c) --> diffuse_reflection_bsdf(c,1.0);
+    specular_bsdf(c,m,_bs,_h)
+        --> microfacet_ggx_vcavities_bsdf(0.0,0.0,c,c,state::texture_tangent_u(0),m);
+    simple_glossy_bsdf(ru,rv,c,mc,t,m,_bs,_h)
+        --> microfacet_ggx_vcavities_bsdf(ru,rv,c,mc,t,m);
+    microfacet_beckmann_smith_bsdf(ru,rv,c,mc,t,m)
+        --> microfacet_ggx_vcavities_bsdf(ru,rv,c,mc,t,m);
+    microfacet_beckmann_vcavities_bsdf(ru,rv,c,mc,t,m,_bs,_h)
+        --> microfacet_ggx_vcavities_bsdf(ru,rv,c,mc,t,m);
+    microfacet_ggx_smith_bsdf(ru,rv,c,mc,t,m,_bs,_h)
+        --> microfacet_ggx_vcavities_bsdf(ru,rv,c,mc,t,m);
+    ward_geisler_moroder_bsdf(ru,rv,c,mc,t)
+        --> microfacet_ggx_vcavities_bsdf(ru,rv,c,mc,t,scatter_reflect);
+
+    measured_bsdf(_) --> bsdf();
+    coat_absorption_factor(_,_,_,base) --> base repeat_rules;
+    measured_curve_factor(a,base,_)
+        --> bsdf_directional_factor(a[0],nvidia::distilling_support::last(a),
+            color(1.0),0.5,base);
+    measured_factor(_,base,_) --> base repeat_rules;
+    fresnel_factor(ior,k,base,_)
+        --> bsdf_directional_factor(
+            nvidia::distilling_support::refl_from_ior_k(ior,k),
+            nvidia::distilling_support::g_from_ior_k(ior,k),color(1.0),5.0,base);
+
+    // A common glass construction layers a Fresnel reflection over a weighted
+    // transmission lobe and a body. Mark the resulting curve so collection
+    // can place reflection in coat while retaining the independent
+    // transmission shape in the reflect/transmit slot.
+    fresnel_layer(ior,w,
+        microfacet_ggx_vcavities_bsdf(ru,rv,rc,rmc,rt,rm),
+        weighted_layer(tw,
+            microfacet_ggx_vcavities_bsdf(tru,trv,tc,tmc,tt,tm),body,bn),n,_)
+        --> custom_curve_layer(
+            nvidia::distilling_support::refl_from_ior(ior),
+            ior == 1.0 ? 0.0 : 1.0,5.0,w,
+            microfacet_ggx_vcavities_bsdf(ru,rv,rc,rmc,rt,rm),
+            weighted_layer(tw,
+                microfacet_ggx_vcavities_bsdf(tru,trv,tc,tmc,tt,tm),body,bn),n)
+            [[ o2_canonical_glass_layer = true ]]
+        if rm == scatter_reflect && tm == scatter_transmit;
+
+    custom_curve_layer(r0,r90,e,w,
+        microfacet_ggx_vcavities_bsdf(ru,rv,rc,rmc,rt,rm),
+        weighted_layer(tw,
+            microfacet_ggx_vcavities_bsdf(tru,trv,tc,tmc,tt,tm),body,bn),n,_)
+        --> custom_curve_layer(r0,r90,e,w,
+            microfacet_ggx_vcavities_bsdf(ru,rv,rc,rmc,rt,rm),
+            weighted_layer(tw,
+                microfacet_ggx_vcavities_bsdf(tru,trv,tc,tmc,tt,tm),body,bn),n)
+            [[ o2_canonical_glass_layer = true ]]
+        if rm == scatter_reflect && tm == scatter_transmit;
+
+    // Canonicalize a direct reflection/transmission pair into the single
+    // reflect/transmit slot used by ovrtx. Keep the reflection shape here:
+    // this is the established approximation for glass without an intervening
+    // weighted body and avoids adding a second Fresnel reflection layer.
+    // The multiscatter-tint argument is used only as an internal IOR carrier
+    // on nodes marked o2_canonical_glass.
+    fresnel_layer(ior,w,
+        microfacet_ggx_vcavities_bsdf(ru,rv,rc,_,t,rm),
+        microfacet_ggx_vcavities_bsdf(_tru,_trv,tc,_,_tt,tm),n,_)
+        --> bsdf_tint_ex(w*rc,tc,
+            weighted_layer(1.0,
+                microfacet_ggx_vcavities_bsdf(
+                    ru,rv,color(1.0),color(ior),t,scatter_reflect_transmit)
+                    [[ o2_canonical_glass = true ]],bsdf(),n))
+        if rm == scatter_reflect && tm == scatter_transmit;
+
+    custom_curve_layer(_,_,_,w,
+        microfacet_ggx_vcavities_bsdf(ru,rv,rc,_,t,rm),
+        microfacet_ggx_vcavities_bsdf(_tru,_trv,tc,_,_tt,tm),n,_)
+        --> bsdf_tint_ex(w*rc,tc,
+            weighted_layer(1.0,
+                microfacet_ggx_vcavities_bsdf(
+                    ru,rv,color(1.0),color(1.5),t,scatter_reflect_transmit)
+                    [[ o2_canonical_glass = true ]],bsdf(),n))
+        if rm == scatter_reflect && tm == scatter_transmit;
+
+    fresnel_layer(ior,w,l,b,n,_)
+        --> custom_curve_layer(nvidia::distilling_support::refl_from_ior(ior),
+            ior == 1.0 ? 0.0 : 1.0,5.0,w,l,b,n);
+    measured_curve_layer(a,w,l,b,n,_)
+        --> weighted_layer(math::max_value(a[0])*w,
+            bsdf_tint(a[0]/color(math::max(math::max_value(a[0]),0.000001)),l),b,n);
+
+    // A default-normal weighted layer is also the representation emitted by
+    // MaterialX for a plain BSDF mix. Canonicalize it to a mixer before
+    // collection so that the default operation normal does not replace a
+    // normal carried by either child. Weighted layers with an authored normal
+    // remain layers and continue to use that normal below.
+    weighted_layer(w,l,b,n)
+        --> bsdf_mix_2(w,l,1.0-w,b) repeat_rules
+        if n == state::normal();
+
+    bsdf_clamped_mix_1(w1,c1) --> bsdf_mix_1(w1,c1) repeat_rules;
+    bsdf_clamped_mix_2(w1,c1,w2,c2) --> bsdf_mix_2(w1,c1,w2,c2) repeat_rules;
+    bsdf_clamped_mix_3(w1,c1,w2,c2,w3,c3) --> bsdf_mix_3(w1,c1,w2,c2,w3,c3) repeat_rules;
+    bsdf_clamped_mix_4(w1,c1,w2,c2,w3,c3,w4,c4) --> bsdf_mix_4(w1,c1,w2,c2,w3,c3,w4,c4) repeat_rules;
+    // The carrier mixer is normalized. Preserve the scale of an unbounded
+    // mix explicitly instead of interpreting its component weights as lobe
+    // occupancy a second time during collection.
+    bsdf_unbounded_mix_1(w1,c1) --> bsdf_tint(color(w1),c1) repeat_rules;
+    bsdf_unbounded_mix_2(w1,c1,w2,c2)
+        --> bsdf_tint(color(ws),
+            bsdf_mix_2(w1/d,c1,w2/d,c2)) repeat_rules
+        where d = math::max(ws,0.000001)
+              ws = w1+w2;
+    // Lower directly to binary mixers: bottom-up repeat_rules does not
+    // revisit children introduced below the tint.
+    bsdf_unbounded_mix_3(w1,c1,w2,c2,w3,c3)
+        --> bsdf_tint(color(ws),
+            bsdf_mix_2(w1/d,c1,w23,
+                bsdf_mix_2(w2/d/math::max(w23,0.000001),c2,
+                    w3/d/math::max(w23,0.000001),c3))) repeat_rules
+        where w23 = w2/d+w3/d
+              d = math::max(ws,0.000001)
+              ws = w1+w2+w3;
+    bsdf_unbounded_mix_4(w1,c1,w2,c2,w3,c3,w4,c4)
+        --> bsdf_tint(color(ws),
+            bsdf_mix_2(w1/d,c1,w234,
+                bsdf_mix_2(w2/d/math::max(w234,0.000001),c2,
+                    w34/math::max(w234,0.000001),
+                    bsdf_mix_2(w3/d/math::max(w34,0.000001),c3,
+                        w4/d/math::max(w34,0.000001),c4)))) repeat_rules
+        where w234 = w2/d+w34
+              w34 = w3/d+w4/d
+              d = math::max(ws,0.000001)
+              ws = w1+w2+w3+w4;
+
+    bsdf_mix_1(w,c) --> bsdf_tint(color(w),c) repeat_rules;
+    bsdf_mix_3(w1,c1,w2,c2,w3,c3)
+        --> bsdf_mix_2(w1,c1,w23,
+            bsdf_mix_2(w2/math::max(w23,0.000001),c2,w3/math::max(w23,0.000001),c3))
+        where w23 = w2+w3;
+    bsdf_mix_4(w1,c1,w2,c2,w3,c3,w4,c4)
+        --> bsdf_mix_2(w1,c1,w234,
+            bsdf_mix_2(w2/math::max(w234,0.000001),c2,w34/math::max(w234,0.000001),
+                bsdf_mix_2(w3/math::max(w34,0.000001),c3,w4/math::max(w34,0.000001),c4)))
+        where w234 = w2+w34
+              w34 = w3+w4;
+
+    bsdf_color_mix_1(w,c) --> bsdf_mix_1(sw,bsdf_tint(tw,c)) repeat_rules
+        where tw = sw > 0.0 ? w/color(sw) : color(0.0)
+              sw = math::max_value(w);
+    bsdf_color_mix_2(w1,c1,w2,c2)
+        --> bsdf_mix_2(sw1,bsdf_tint(tw1,c1),sw2,bsdf_tint(tw2,c2)) repeat_rules
+        where tw1 = sw1 > 0.0 ? w1/color(sw1) : color(0.0)
+              tw2 = sw2 > 0.0 ? w2/color(sw2) : color(0.0)
+              sw1 = math::max_value(w1)
+              sw2 = math::max_value(w2);
+    bsdf_color_mix_3(w1,c1,w2,c2,w3,c3)
+        --> bsdf_mix_3(sw1,bsdf_tint(tw1,c1),sw2,bsdf_tint(tw2,c2),sw3,bsdf_tint(tw3,c3)) repeat_rules
+        where tw1 = sw1 > 0.0 ? w1/color(sw1) : color(0.0)
+              tw2 = sw2 > 0.0 ? w2/color(sw2) : color(0.0)
+              tw3 = sw3 > 0.0 ? w3/color(sw3) : color(0.0)
+              sw1 = math::max_value(w1)
+              sw2 = math::max_value(w2)
+              sw3 = math::max_value(w3);
+    bsdf_color_mix_4(w1,c1,w2,c2,w3,c3,w4,c4)
+        --> bsdf_mix_4(sw1,bsdf_tint(tw1,c1),sw2,bsdf_tint(tw2,c2),
+            sw3,bsdf_tint(tw3,c3),sw4,bsdf_tint(tw4,c4)) repeat_rules
+        where tw1 = sw1 > 0.0 ? w1/color(sw1) : color(0.0)
+              tw2 = sw2 > 0.0 ? w2/color(sw2) : color(0.0)
+              tw3 = sw3 > 0.0 ? w3/color(sw3) : color(0.0)
+              tw4 = sw4 > 0.0 ? w4/color(sw4) : color(0.0)
+              sw1 = math::max_value(w1)
+              sw2 = math::max_value(w2)
+              sw3 = math::max_value(w3)
+              sw4 = math::max_value(w4);
+
+    bsdf_color_clamped_mix_1(w,c) --> bsdf_color_mix_1(w,c) repeat_rules;
+    bsdf_color_clamped_mix_2(w1,c1,w2,c2) --> bsdf_color_mix_2(w1,c1,w2,c2) repeat_rules;
+    bsdf_color_clamped_mix_3(w1,c1,w2,c2,w3,c3) --> bsdf_color_mix_3(w1,c1,w2,c2,w3,c3) repeat_rules;
+    bsdf_color_clamped_mix_4(w1,c1,w2,c2,w3,c3,w4,c4) --> bsdf_color_mix_4(w1,c1,w2,c2,w3,c3,w4,c4) repeat_rules;
+    bsdf_color_unbounded_mix_1(w,c) --> bsdf_tint(w,c) repeat_rules;
+    bsdf_color_unbounded_mix_2(w1,c1,w2,c2)
+        --> bsdf_tint(color(ws),
+            bsdf_mix_2(sw1/d,bsdf_tint(tw1,c1),
+                sw2/d,bsdf_tint(tw2,c2))) repeat_rules
+        where tw1 = sw1 > 0.0 ? w1/color(sw1) : color(0.0)
+              tw2 = sw2 > 0.0 ? w2/color(sw2) : color(0.0)
+              d = math::max(ws,0.000001)
+              ws = sw1+sw2
+              sw1 = math::max_value(w1)
+              sw2 = math::max_value(w2);
+    bsdf_color_unbounded_mix_3(w1,c1,w2,c2,w3,c3)
+        --> bsdf_tint(color(ws),
+            bsdf_mix_2(sw1/d,bsdf_tint(tw1,c1),w23,
+                bsdf_mix_2(sw2/d/math::max(w23,0.000001),bsdf_tint(tw2,c2),
+                    sw3/d/math::max(w23,0.000001),bsdf_tint(tw3,c3)))) repeat_rules
+        where w23 = sw2/d+sw3/d
+              tw1 = sw1 > 0.0 ? w1/color(sw1) : color(0.0)
+              tw2 = sw2 > 0.0 ? w2/color(sw2) : color(0.0)
+              tw3 = sw3 > 0.0 ? w3/color(sw3) : color(0.0)
+              d = math::max(ws,0.000001)
+              ws = sw1+sw2+sw3
+              sw1 = math::max_value(w1)
+              sw2 = math::max_value(w2)
+              sw3 = math::max_value(w3);
+    bsdf_color_unbounded_mix_4(w1,c1,w2,c2,w3,c3,w4,c4)
+        --> bsdf_tint(color(ws),
+            bsdf_mix_2(sw1/d,bsdf_tint(tw1,c1),w234,
+                bsdf_mix_2(sw2/d/math::max(w234,0.000001),bsdf_tint(tw2,c2),
+                    w34/math::max(w234,0.000001),
+                    bsdf_mix_2(sw3/d/math::max(w34,0.000001),bsdf_tint(tw3,c3),
+                        sw4/d/math::max(w34,0.000001),bsdf_tint(tw4,c4))))) repeat_rules
+        where w234 = sw2/d+w34
+              w34 = sw3/d+sw4/d
+              tw1 = sw1 > 0.0 ? w1/color(sw1) : color(0.0)
+              tw2 = sw2 > 0.0 ? w2/color(sw2) : color(0.0)
+              tw3 = sw3 > 0.0 ? w3/color(sw3) : color(0.0)
+              tw4 = sw4 > 0.0 ? w4/color(sw4) : color(0.0)
+              d = math::max(ws,0.000001)
+              ws = sw1+sw2+sw3+sw4
+              sw1 = math::max_value(w1)
+              sw2 = math::max_value(w2)
+              sw3 = math::max_value(w3)
+              sw4 = math::max_value(w4);
+
+    color_weighted_layer(w,l,b,n)
+        --> weighted_layer(sw,bsdf_tint(tl,l),bsdf_tint(tb,b),n) repeat_rules
+        where tl = sw > 0.0 ? w/color(sw) : color(0.0)
+              tb = sw < 1.0 ? (color(1.0)-w)/color(1.0-sw) : color(0.0)
+              sw = math::max_value(w);
+    color_fresnel_layer(ior,w,l,b,n,_)
+        --> fresnel_layer(math::luminance(ior),sw,bsdf_tint(tl,l),bsdf_tint(tb,b),n) repeat_rules
+        where tl = sw > 0.0 ? w/color(sw) : color(0.0)
+              tb = sw < 1.0 ? (color(1.0)-w)/color(1.0-sw) : color(0.0)
+              sw = math::max_value(w);
+    // With an empty base there is no underlying response that needs the
+    // complementary layer tint. Keep the complete colored endpoint response
+    // in the directional factor instead of splitting it into a scalar curve
+    // and normalized colors. Besides avoiding a second angular modulation,
+    // this also preserves endpoint values above one without putting them into
+    // scalar reflectivity arguments that renderers commonly clamp.
+    color_custom_curve_layer(r0,r90,f82,e,w,l,bsdf(),n,_)
+        --> weighted_layer(1.0,
+            bsdf_directional_factor(r0*w,r90*f82*w,color(1.0),e,l),
+            bsdf(),n) repeat_rules;
+    color_custom_curve_layer(r0,r90,f82,e,w,l,b,n,_)
+        --> custom_curve_layer(sr0,sr90,e,1.0,
+            bsdf_directional_factor(tl0,tl90,color(1.0),e,l),
+            bsdf_tint(tb,b),n) repeat_rules
+        where tb = sr0 < 1.0
+                  ? (color(1.0)-er0)/color(1.0-sr0) : color(0.0)
+              tl0 = sr0 > 0.0 ? er0/color(sr0) : color(0.0)
+              tl90 = sr90 > 0.0 ? er90/color(sr90) : color(0.0)
+              sr0 = math::max_value(er0)
+              sr90 = math::max_value(er90)
+              er0 = r0*w
+              er90 = r90*f82*w;
+    color_measured_curve_layer(_,w,l,b,n,_)
+        --> color_weighted_layer(w,l,b,n) repeat_rules;
+
+    edf_clamped_mix_1(w,c) --> edf_mix_1(w,c) repeat_rules;
+    edf_clamped_mix_2(w1,c1,w2,c2) --> edf_mix_2(w1,c1,w2,c2) repeat_rules;
+    edf_unbounded_mix_1(w,c) --> edf_mix_1(w,c) repeat_rules;
+    edf_unbounded_mix_2(w1,c1,w2,c2) --> edf_mix_2(w1,c1,w2,c2) repeat_rules;
+    edf_mix_1(w,c) --> edf_tint(color(w),c) repeat_rules;
+
+    postcond nonode(material_conditional_operator)
+        && nonode(bsdf_conditional_operator)
+        && nonode(microflake_sheen_bsdf)
+        && nonode(measured_bsdf)
+        && nonode(coat_absorption_factor)
+        && nonode(bsdf_mix_1)
+        && nonode(bsdf_mix_3)
+        && nonode(bsdf_mix_4)
+        && nonode(bsdf_clamped_mix_1)
+        && nonode(bsdf_clamped_mix_2)
+        && nonode(bsdf_clamped_mix_3)
+        && nonode(bsdf_clamped_mix_4)
+        && nonode(bsdf_unbounded_mix_1)
+        && nonode(bsdf_unbounded_mix_2)
+        && nonode(bsdf_unbounded_mix_3)
+        && nonode(bsdf_unbounded_mix_4)
+        && nonode(bsdf_color_mix_1)
+        && nonode(bsdf_color_mix_2)
+        && nonode(bsdf_color_mix_3)
+        && nonode(bsdf_color_mix_4)
+        && nonode(bsdf_color_clamped_mix_1)
+        && nonode(bsdf_color_clamped_mix_2)
+        && nonode(bsdf_color_clamped_mix_3)
+        && nonode(bsdf_color_clamped_mix_4)
+        && nonode(bsdf_color_unbounded_mix_1)
+        && nonode(bsdf_color_unbounded_mix_2)
+        && nonode(bsdf_color_unbounded_mix_3)
+        && nonode(bsdf_color_unbounded_mix_4)
+        && nonode(color_weighted_layer)
+        && nonode(color_fresnel_layer)
+        && nonode(color_custom_curve_layer)
+        && nonode(color_measured_curve_layer);
+}
+
+// Flatten every supported BSDF into one renderer carrier. Unlike ovrtx this
+// pass does not classify whole subtrees by string-valued types: every child,
+// including the empty BSDF, owns a complete zero-initialized carrier.
+rules Collect_for_ovrtx2 bottomup {
+    import df;
+    import nvidia::distilling_support;
+
+    // Carrier attribute contract
+    // --------------------------
+    // Every supported BSDF leaf initializes the complete bundle below. This
+    // makes an empty BSDF a real zero-valued child and lets every bottom-up
+    // combining rule use the same formulas without testing for missing
+    // attributes. Colors that accompany a weight describe the lobe after
+    // division by that weight; colors described as "premultiplied" already
+    // contain their absolute contribution and are divided by the remaining
+    // mass only when Build_scattering_for_ovrtx2 creates the fixed tree.
+    //
+    // Classification and slot occupancy:
+    //   o2_empty  - true only if the complete subtree is the empty BSDF.
+    //   o2_pure_g - true for a reflection-only glossy subtree that can be
+    //               moved into a curve layer without carrying other lobes.
+    //   o2_has_g  - the renderer's inner glossy slot is occupied.
+    //   o2_has_c  - the renderer's outer coat slot is occupied.
+    //
+    // Outer coat slot (the outer custom_curve_layer in the fixed tree):
+    //   o2_cc             - coat reflection tint.
+    //   o2_cru, o2_crv    - coat GGX roughness_u and roughness_v.
+    //   o2_ct             - coat tangent_u.
+    //   o2_cw0, o2_cw90  - absolute normal- and grazing-incidence curve
+    //                       weights; cc*cw0 is the normal response.
+    //   o2_cn             - normal of the coat layer operation.
+    //
+    // Inner glossy and shared specular-transmission slots:
+    //   o2_gc0, o2_gc90  - glossy colors at normal and grazing incidence.
+    //   o2_gru, o2_grv   - shared GGX roughness_u and roughness_v.
+    //   o2_gt             - shared GGX tangent_u.
+    //   o2_gw0, o2_gw90  - absolute glossy curve weights at normal and
+    //                       grazing incidence; gcN*gwN is the response.
+    //   o2_ge             - exponent used to interpolate the glossy colors.
+    //   o2_gn             - normal of the inner glossy layer operation.
+    //   o2_tc             - transmission tint of the reflect/transmit GGX.
+    //   o2_tw             - absolute occupancy of that reflect/transmit slot.
+    //   o2_tior           - source IOR carried by canonical glass; finalizing
+    //                       merges it into the output material IOR.
+    //
+    // Diffuse body below the reflective slots:
+    //   o2_dc             - premultiplied diffuse-reflection color/energy.
+    //   o2_dtc, o2_dtw    - diffuse-transmission tint and absolute weight.
+    //   o2_dn             - normal shared by the diffuse body nodes.
+    //
+    // Retroreflection or sheen slot (one fixed child position serves both):
+    //   o2_rc             - retroreflection tint, or sheen tint when o2_s.
+    //   o2_rmc            - retroreflection multiscatter tint.
+    //   o2_rr             - retroreflection or sheen roughness.
+    //   o2_rw             - absolute occupancy of this slot.
+    //   o2_s              - reconstruct sheen_bsdf instead of
+    //                       backscattering_glossy_reflection_bsdf.
+    //
+    // Approximation of the base inside a sheen multiscatter argument:
+    //   o2_mdc            - premultiplied diffuse-reflection base color.
+    //   o2_mtc, o2_mtw    - base diffuse-transmission tint and weight.
+    //   o2_mn             - normal of that internal diffuse base.
+    //   o2_use_ms         - per-carrier schema flag. Leaves and binary
+    //                       reductions initialize it to false; the later
+    //                       o2_root_use_ms attribute is the authoritative
+    //                       microflake-sheen decision used by the build pass.
+    //
+    // Prepare_for_ovrtx2 also supplies two temporary structural markers used
+    // while initializing leaves and layers. o2_canonical_glass marks a GGX
+    // whose multiscatter-tint argument temporarily carries its IOR;
+    // o2_canonical_glass_layer marks the corresponding reflection-over-
+    // transmission custom curve. Neither marker is part of the carrier.
+    //
+    // Empty/default initialization is: o2_empty=true; all other booleans
+    // false; all colors, weights, and roughnesses zero; tangent_u fields use
+    // state::texture_tangent_u(0); normal fields use state::normal(); o2_ge is
+    // 5; o2_tior is color(1); and o2_use_ms is false. Non-empty leaf rules
+    // start from the same neutral values and fill only their semantic group:
+    // diffuse reflection sets dc, diffuse transmission sets dtc/dtw, GGX sets
+    // the g/t groups according to scatter mode, backscattering glossy sets the
+    // r group, and sheen additionally derives the m group from its base.
+
+    matched_bsdf ~ bsdf()
+        --> matched_bsdf [[
+            o2_empty = true, o2_pure_g = false, o2_has_g = false, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0), o2_cw0 = 0.0, o2_cw90 = 0.0,
+            o2_cn = state::normal(),
+            o2_gc0 = color(0.0), o2_gc90 = color(0.0), o2_gru = 0.0, o2_grv = 0.0,
+            o2_gt = state::texture_tangent_u(0), o2_gw0 = 0.0, o2_gw90 = 0.0,
+            o2_ge = 5.0, o2_gn = state::normal(),
+            o2_tc = color(0.0), o2_tw = 0.0, o2_tior = color(1.0),
+            o2_dc = color(0.0), o2_dtc = color(0.0), o2_dtw = 0.0,
+            o2_dn = state::normal(),
+            o2_rc = color(0.0), o2_rmc = color(0.0),
+            o2_rr = 0.0, o2_rw = 0.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = state::normal(), o2_use_ms = false ]];
+
+    matched_bsdf ~ diffuse_reflection_bsdf(c,_)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = false, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0), o2_cw0 = 0.0, o2_cw90 = 0.0,
+            o2_cn = state::normal(),
+            o2_gc0 = color(0.0), o2_gc90 = color(0.0), o2_gru = 0.0, o2_grv = 0.0,
+            o2_gt = state::texture_tangent_u(0), o2_gw0 = 0.0, o2_gw90 = 0.0,
+            o2_ge = 5.0, o2_gn = state::normal(),
+            o2_tc = color(0.0), o2_tw = 0.0, o2_tior = color(1.0),
+            o2_dc = c, o2_dtc = color(0.0), o2_dtw = 0.0, o2_dn = state::normal(),
+            o2_rc = color(0.0), o2_rmc = color(0.0),
+            o2_rr = 0.0, o2_rw = 0.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = state::normal(), o2_use_ms = false ]];
+
+    matched_bsdf ~ diffuse_transmission_bsdf(c)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = false, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0), o2_cw0 = 0.0, o2_cw90 = 0.0,
+            o2_cn = state::normal(),
+            o2_gc0 = color(0.0), o2_gc90 = color(0.0), o2_gru = 0.0, o2_grv = 0.0,
+            o2_gt = state::texture_tangent_u(0), o2_gw0 = 0.0, o2_gw90 = 0.0,
+            o2_ge = 5.0, o2_gn = state::normal(),
+            o2_tc = color(0.0), o2_tw = 0.0, o2_tior = color(1.0),
+            o2_dc = color(0.0), o2_dtc = c, o2_dtw = 1.0, o2_dn = state::normal(),
+            o2_rc = color(0.0), o2_rmc = color(0.0),
+            o2_rr = 0.0, o2_rw = 0.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = state::normal(), o2_use_ms = false ]];
+
+    matched_bsdf ~ microfacet_ggx_vcavities_bsdf(ru,rv,c,mc,t,_mode)
+            [[ o2_canonical_glass ~ _canonical_glass ]]
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = true, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0), o2_cw0 = 0.0, o2_cw90 = 0.0,
+            o2_cn = state::normal(),
+            o2_gc0 = c, o2_gc90 = c,
+            o2_gru = ru, o2_grv = rv, o2_gt = t,
+            o2_gw0 = nvidia::distilling_support::refl_from_ior(math::luminance(mc)),
+            o2_gw90 = math::luminance(mc) == 1.0 ? 0.0 : 1.0,
+            o2_ge = 5.0, o2_gn = state::normal(),
+            o2_tc = c, o2_tw = 1.0, o2_tior = mc,
+            o2_dc = color(0.0), o2_dtc = color(0.0), o2_dtw = 0.0,
+            o2_dn = state::normal(),
+            o2_rc = color(0.0), o2_rmc = color(0.0),
+            o2_rr = 0.0, o2_rw = 0.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = state::normal(), o2_use_ms = false ]];
+
+    matched_bsdf ~ microfacet_ggx_vcavities_bsdf(ru,rv,c,_mc,t,mode)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = mode == scatter_reflect,
+            o2_has_g = mode != scatter_transmit, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0), o2_cw0 = 0.0, o2_cw90 = 0.0,
+            o2_cn = state::normal(),
+            o2_gc0 = mode == scatter_transmit ? color(0.0) : c,
+            o2_gc90 = mode == scatter_transmit ? color(0.0) : c,
+            o2_gru = ru, o2_grv = rv, o2_gt = t,
+            o2_gw0 = mode == scatter_reflect ? 1.0
+                : (mode == scatter_reflect_transmit ? 0.04 : 0.0),
+            o2_gw90 = mode == scatter_reflect ? 1.0
+                : (mode == scatter_reflect_transmit ? 1.0 : 0.0),
+            o2_ge = 5.0, o2_gn = state::normal(),
+            o2_tc = mode == scatter_reflect ? color(0.0) : c,
+            o2_tw = mode == scatter_reflect ? 0.0 : 1.0,
+            o2_tior = color(1.0),
+            o2_dc = color(0.0), o2_dtc = color(0.0), o2_dtw = 0.0,
+            o2_dn = state::normal(),
+            o2_rc = color(0.0), o2_rmc = color(0.0),
+            o2_rr = 0.0, o2_rw = 0.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = state::normal(), o2_use_ms = false ]];
+
+    matched_bsdf ~ backscattering_glossy_reflection_bsdf(ru,_,c,mc,_)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = false, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0), o2_cw0 = 0.0, o2_cw90 = 0.0,
+            o2_cn = state::normal(),
+            o2_gc0 = color(0.0), o2_gc90 = color(0.0), o2_gru = 0.0, o2_grv = 0.0,
+            o2_gt = state::texture_tangent_u(0), o2_gw0 = 0.0, o2_gw90 = 0.0,
+            o2_ge = 5.0, o2_gn = state::normal(),
+            o2_tc = color(0.0), o2_tw = 0.0, o2_tior = color(1.0),
+            o2_dc = color(0.0), o2_dtc = color(0.0), o2_dtw = 0.0,
+            o2_dn = state::normal(),
+            // The retro multiscatter tint is independent of the diffuse body
+            // color and must survive until the existing retro output node.
+            o2_rc = c, o2_rmc = mc, o2_rr = ru, o2_rw = 1.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = state::normal(), o2_use_ms = false ]];
+
+    matched_bsdf ~ sheen_bsdf(ru,c,mc,_base [[
+            o2_cc ~ cc, o2_cw90 ~ cw90,
+            o2_gc90 ~ gc90, o2_gw90 ~ gw90,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rw ~ rw ]],_)
+        --> matched_bsdf [[
+            // The sheen base is represented twice in the fixed tree: once as
+            // the ordinary body below sheen and once as the sheen
+            // multiscatter base. Reflective lobes from that base belong only
+            // to the latter approximation; exporting them through the global
+            // coat/glossy slots would count them a second time.
+            o2_empty = false, o2_pure_g = false, o2_has_g = false,
+            o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0),
+            o2_cw0 = 0.0, o2_cw90 = 0.0, o2_cn = state::normal(),
+            o2_gc0 = color(0.0), o2_gc90 = color(0.0),
+            o2_gru = 0.0, o2_grv = 0.0,
+            o2_gt = state::texture_tangent_u(0),
+            o2_gw0 = 0.0, o2_gw90 = 0.0, o2_ge = 5.0,
+            o2_gn = state::normal(),
+            o2_tc = color(0.0), o2_tw = 0.0, o2_tior = color(1.0),
+            o2_dc = dc * mc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = c, o2_rmc = color(1.0),
+            o2_rr = ru, o2_rw = 1.0, o2_s = true,
+            o2_mdc = mc * effective_base, o2_mtc = dtc, o2_mtw = dtw,
+            o2_mn = dn, o2_use_ms = false ]]
+        where effective_base = color(1.0)
+            - (color(1.0) - math::clamp(dc,color(0.0),color(1.0)))
+            * (color(1.0) - math::clamp(0.003*cc*cw90,color(0.0),color(1.0)))
+            * (color(1.0) - math::clamp(0.003*gc90*gw90,color(0.0),color(1.0)))
+            * (color(1.0) - math::clamp(0.003*rc*rw,color(0.0),color(1.0)));
+
+    // Unary combination policy: decorators own a complete carrier on the
+    // parent node. They copy classification, weights, shapes, normals, IOR,
+    // and unused groups unchanged, then modify only the colors or endpoint
+    // values affected by their semantics. Reusing a child with replacement
+    // attributes does not reliably override attributes already attached to
+    // that child.
+    matched_bsdf ~ thin_film(thickness,ior,_ [[
+            o2_empty ~ empty, o2_pure_g ~ pure_g, o2_has_g ~ has_g,
+            o2_has_c ~ has_c,
+            o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ct,
+            o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90, o2_gru ~ gru, o2_grv ~ grv,
+            o2_gt ~ gt, o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]])
+        --> matched_bsdf [[
+            o2_empty = empty, o2_pure_g = pure_g, o2_has_g = has_g,
+            o2_has_c = has_c,
+            o2_cc = cc, o2_cru = cru, o2_crv = crv, o2_ct = ct,
+            o2_cw0 = cw0, o2_cw90 = cw90, o2_cn = cn,
+            // Preserve the normal-incidence response. The thin-film helper is
+            // deliberately confined to the grazing endpoint of transmissive
+            // carriers, where the fixed ovrtx topology can represent visible
+            // interference. On opaque reflective carriers this projection
+            // distorts conductor highlights, so retain the collected endpoint.
+            o2_gc0 = gc0,
+            o2_gc90 = thickness == 0.0 || tw == 0.0 ? gc90 : tfc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0,
+            o2_gw90 = thickness == 0.0 || tw == 0.0 ? gw90 : tfw90,
+            o2_ge = ge, o2_gn = gn,
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        where tfc90 = tfw90 > 0.0 ? er90/color(tfw90) : color(0.0)
+              tfw90 = math::max_value(er90)
+              er90 = nvidia::distilling_support::thin_film_color(
+                  0.0,gc0*gw0,gc90*gw90,math::luminance(ior),thickness);
+
+    // A directional factor multiplies every reflection-like normal endpoint
+    // by c0 and the glossy grazing endpoint by c90. The fixed diffuse and
+    // sheen-base nodes have no angular color input, so their premultiplied
+    // reflection colors use c0. Transmission groups are not affected.
+    matched_bsdf ~ bsdf_directional_factor(c0,c90,_,e,_ [[
+            o2_empty ~ empty, o2_pure_g ~ pure_g, o2_has_g ~ has_g,
+            o2_has_c ~ has_c,
+            o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ct,
+            o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90, o2_gru ~ gru, o2_grv ~ grv,
+            o2_gt ~ gt, o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ _ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],_)
+        --> matched_bsdf [[
+            o2_empty = empty, o2_pure_g = pure_g, o2_has_g = has_g,
+            o2_has_c = has_c,
+            o2_cc = c0*cc, o2_cru = cru, o2_crv = crv, o2_ct = ct,
+            o2_cw0 = cw0, o2_cw90 = cw90, o2_cn = cn,
+            o2_gc0 = c0*gc0, o2_gc90 = c90*gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = e, o2_gn = gn,
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = c0*dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = c0*rc, o2_rmc = c0*rmc,
+            o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = c0*mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]];
+
+    // Unsupported modifiers do not erase an already collected child.
+    coat_absorption_factor(_,_,_,base [[ o2_empty ]]) --> base;
+    measured_curve_factor(_,base [[ o2_empty ]],_) --> base;
+    measured_factor(_,base [[ o2_empty ]],_) --> base;
+    fresnel_factor(_,_,base [[ o2_empty ]],_) --> base;
+
+    // A single tint scales both reflection and transmission colors. Absolute
+    // weights, roughnesses, tangents, normals, flags, and IOR stay unchanged.
+    matched_bsdf ~ bsdf_tint(c,_ [[
+            o2_empty ~ empty, o2_pure_g ~ pure_g, o2_has_g ~ has_g,
+            o2_has_c ~ has_c,
+            o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ct,
+            o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90, o2_gru ~ gru, o2_grv ~ grv,
+            o2_gt ~ gt, o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]])
+        --> matched_bsdf [[
+            o2_empty = empty, o2_pure_g = pure_g, o2_has_g = has_g,
+            o2_has_c = has_c,
+            o2_cc = c*cc, o2_cru = cru, o2_crv = crv, o2_ct = ct,
+            o2_cw0 = cw0, o2_cw90 = cw90, o2_cn = cn,
+            o2_gc0 = c*gc0, o2_gc90 = c*gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = ge, o2_gn = gn,
+            o2_tc = c*tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = c*dc, o2_dtc = c*dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = c*rc, o2_rmc = c*rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = c*mdc, o2_mtc = c*mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]];
+
+    // The extended tint applies cr to all reflection groups and ct to all
+    // transmission groups, again leaving their absolute weights unchanged.
+    matched_bsdf ~ bsdf_tint_ex(cr,ct,_ [[
+            o2_empty ~ empty, o2_pure_g ~ pure_g, o2_has_g ~ has_g,
+            o2_has_c ~ has_c,
+            o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ctt,
+            o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90, o2_gru ~ gru, o2_grv ~ grv,
+            o2_gt ~ gt, o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]])
+        --> matched_bsdf [[
+            o2_empty = empty, o2_pure_g = pure_g, o2_has_g = has_g,
+            o2_has_c = has_c,
+            o2_cc = cr*cc, o2_cru = cru, o2_crv = crv, o2_ct = ctt,
+            o2_cw0 = cw0, o2_cw90 = cw90, o2_cn = cn,
+            o2_gc0 = cr*gc0, o2_gc90 = cr*gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = ge, o2_gn = gn,
+            o2_tc = ct*tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = cr*dc, o2_dtc = ct*dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = cr*rc, o2_rmc = cr*rmc,
+            o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = cr*mdc, o2_mtc = ct*mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]];
+
+    // Curve-layer combination policy: keep the base carrier and use the outer
+    // curve to place its reflective layer in the first free reflective slot.
+    // For a single lobe, curve endpoint weights are multiplied by the child
+    // lobe's own absolute weights. Values such as tint, roughness, tangent,
+    // and normal move with that lobe; unrelated base groups pass through.
+    // The explicitly documented compound-lobe cases below instead retain the
+    // operation curve as one coat while combining the child's internal shape.
+    //
+    // The first custom-curve glossy lobe occupies the glossy slot. If the
+    // base already contains a glossy lobe, retain that slot and promote the
+    // new outer lobe to the renderer's coat slot. This structural decision is
+    // independent of runtime weights, which is essential for class
+    // compilation where a zero-default coat cannot be folded away.
+    matched_bsdf ~ custom_curve_layer(r0,r90,_e,w,
+        _ [[ o2_pure_g ~ pg,
+            o2_gc0 ~ lgc0, o2_gc90 ~ _lgc90,
+            o2_gru ~ lgru, o2_grv ~ lgrv, o2_gt ~ lgt,
+            o2_gw0 ~ lgw0, o2_gw90 ~ lgw90, o2_ge ~ _lge ]],
+        _ [[ o2_empty ~ _be, o2_has_g ~ has_g, o2_has_c ~ _has_c,
+            o2_cc ~ _cc, o2_cru ~ _cru, o2_crv ~ _crv, o2_ct ~ _ctt,
+            o2_cw0 ~ _cw0, o2_cw90 ~ _cw90, o2_cn ~ _cn,
+            o2_gc0 ~ _gc0, o2_gc90 ~ gc90,
+            o2_gru ~ gru, o2_grv ~ grv, o2_gt ~ gt,
+            o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],n)
+        [[ o2_canonical_glass_layer ~ _canonical_glass_layer ]]
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = true,
+            o2_has_c = true,
+            o2_cc = lgc0, o2_cru = lgru, o2_crv = lgrv, o2_ct = lgt,
+            o2_cw0 = r0*w*lgw0, o2_cw90 = r90*w*lgw90, o2_cn = n,
+            // The base glossy shape belongs to transmission. Keep its curve
+            // weights (normally zero), but use the reflection-layer tint for
+            // the reflection part of the fixed reflect/transmit BSDF.
+            o2_gc0 = lgc0, o2_gc90 = gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = ge, o2_gn = gn,
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        if pg && !has_g;
+
+    matched_bsdf ~ custom_curve_layer(r0,r90,e,w,
+        _ [[ o2_pure_g ~ pg,
+            o2_gc0 ~ lgc0, o2_gc90 ~ lgc90,
+            o2_gru ~ lgru, o2_grv ~ lgrv, o2_gt ~ lgt,
+            o2_gw0 ~ lgw0, o2_gw90 ~ lgw90, o2_ge ~ lge ]],
+        _ [[ o2_empty ~ be, o2_has_g ~ has_g, o2_has_c ~ has_c,
+            o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ctt,
+            o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],n)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = be, o2_has_g = true,
+            o2_has_c = has_c,
+            o2_cc = cc, o2_cru = cru, o2_crv = crv, o2_ct = ctt,
+            o2_cw0 = cw0, o2_cw90 = cw90, o2_cn = cn,
+            // Keep the curve endpoints in the sampling weights even when the
+            // source base is empty. Moving them into the tint is equivalent
+            // only until this carrier is composed with another child. A
+            // later sheen mix would otherwise turn a zero-reflectivity,
+            // zero-tinted lobe into an opaque black layer that attenuates the
+            // sheen merely because its sampling weight was changed to one.
+            o2_gc0 = lgc0,
+            o2_gc90 = lgc90,
+            o2_gru = lgru, o2_grv = lgrv, o2_gt = lgt,
+            o2_gw0 = r0*w*lgw0,
+            o2_gw90 = r90*w*lgw90,
+            o2_ge = e == 0.0 ? lge : e, o2_gn = n,
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        if pg && !has_g;
+
+    matched_bsdf ~ custom_curve_layer(r0,r90,_,w,
+        _ [[ o2_pure_g ~ pg,
+            o2_gc0 ~ lgc0, o2_gru ~ lgru, o2_grv ~ lgrv, o2_gt ~ lgt,
+            o2_gw0 ~ lgw0, o2_gw90 ~ lgw90 ]],
+        _ [[ o2_has_g ~ has_g, o2_has_c ~ has_c,
+            o2_cc ~ _cc, o2_cru ~ _cru, o2_crv ~ _crv, o2_ct ~ _ctt,
+            o2_cw0 ~ _cw0, o2_cw90 ~ _cw90, o2_cn ~ _cn,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90,
+            o2_gru ~ gru, o2_grv ~ grv, o2_gt ~ gt,
+            o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],n)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = true,
+            o2_has_c = true,
+            o2_cc = lgc0, o2_cru = lgru, o2_crv = lgrv, o2_ct = lgt,
+            o2_cw0 = r0*w*lgw0, o2_cw90 = r90*w*lgw90, o2_cn = n,
+            o2_gc0 = gc0, o2_gc90 = gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = ge, o2_gn = gn,
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        if pg && has_g && !has_c;
+
+    // Some material libraries construct a dielectric layer from a glossy
+    // reflection plus a (possibly black) diffuse body. Such a carrier is not
+    // pure glossy, but its outer reflection still has to occupy the coat slot
+    // when the base already contains a glossy lobe. Falling back to a weighted
+    // layer would average both roughnesses into the one glossy slot and erase
+    // a smooth coat. The operation curve supplies the coat attenuation. Keep
+    // the base's remaining slots unchanged: moving a diffuse component from
+    // inside the reflective branch to the global body makes it visible where
+    // the source curve would have selected the base instead.
+    matched_bsdf ~ custom_curve_layer(r0,r90,_,w,
+        _ [[ o2_pure_g ~ pg, o2_has_g ~ lhas_g, o2_has_c ~ lhas_c,
+            o2_gc0 ~ lgc0, o2_gru ~ lgru, o2_grv ~ lgrv, o2_gt ~ lgt,
+            o2_gw0 ~ lgw0, o2_gw90 ~ lgw90, o2_s ~ ls ]],
+        _ [[ o2_has_g ~ has_g, o2_has_c ~ has_c,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90,
+            o2_gru ~ gru, o2_grv ~ grv, o2_gt ~ gt,
+            o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ ti,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],n)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false,
+            o2_has_g = true, o2_has_c = true,
+            o2_cc = lgc0, o2_cru = lgru, o2_crv = lgrv, o2_ct = lgt,
+            o2_cw0 = ncw0, o2_cw90 = ncw90, o2_cn = n,
+            o2_gc0 = gc0, o2_gc90 = gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = ge, o2_gn = gn,
+            o2_tc = tc, o2_tw = tw, o2_tior = ti,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        if !pg && lhas_g && !lhas_c && has_g && !has_c && !ls && !s
+        where ncw0 = math::clamp(r0*w*lgw0,0.0,1.0)
+              ncw90 = math::clamp(r90*w*lgw90,0.0,1.0);
+
+    // The fixed output has only one coat and one glossy slot. If both are
+    // already occupied, fold the previous coat over the previous glossy at
+    // the two curve endpoints, then reserve coat for the new outer layer.
+    // This preserves source layer order without depending on runtime weights.
+    matched_bsdf ~ custom_curve_layer(r0,r90,_,w,
+        _ [[ o2_pure_g ~ pg,
+            o2_gc0 ~ lgc0, o2_gru ~ lgru, o2_grv ~ lgrv, o2_gt ~ lgt,
+            o2_gw0 ~ lgw0, o2_gw90 ~ lgw90 ]],
+        _ [[ o2_has_g ~ has_g, o2_has_c ~ has_c,
+            o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ctt,
+            o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90,
+            o2_gru ~ gru, o2_grv ~ grv, o2_gt ~ gt,
+            o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],n)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = true,
+            o2_has_c = true,
+            o2_cc = lgc0, o2_cru = lgru, o2_crv = lgrv, o2_ct = lgt,
+            o2_cw0 = r0*w*lgw0, o2_cw90 = r90*w*lgw90, o2_cn = n,
+            o2_gc0 = nvidia::distilling_support::average(cw0,cc,gw0,gc0),
+            o2_gc90 = nvidia::distilling_support::average(cw90,cc,gw90,gc90),
+            o2_gru = nvidia::distilling_support::average(cw0,cru,inner0,gru),
+            o2_grv = nvidia::distilling_support::average(cw0,crv,inner0,grv),
+            o2_gt = (cw0+inner0)>0.0
+                ? math::normalize(cw0*ctt+inner0*gt) : state::texture_tangent_u(0),
+            o2_gw0 = ngw0, o2_gw90 = ngw90, o2_ge = ge,
+            o2_gn = (cw0+inner0)>0.0
+                ? math::normalize(cw0*cn+inner0*gn) : state::normal(),
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        if pg && has_g && has_c
+        where ngw0 = math::clamp(cw0+inner0,0.0,1.0)
+              ngw90 = math::clamp(cw90+inner90,0.0,1.0)
+              inner0 = math::max((1.0-cw0)*gw0,0.0)
+              inner90 = math::max((1.0-cw90)*gw90,0.0);
+
+    // A compound reflective layer (for example a mixture of two specular
+    // lobes) is still one outer layer operation. Project its combined shape
+    // into coat while keeping the base carrier intact. Treating the complete
+    // node as an average-weight mixer incorrectly scales the outer Fresnel
+    // curve by the internal lobe weights.
+    matched_bsdf ~ custom_curve_layer(r0,r90,_,w,
+        _ [[ o2_pure_g ~ pg, o2_has_g ~ lhas_g, o2_has_c ~ lhas_c,
+            o2_cc ~ lcc, o2_cru ~ lcru, o2_crv ~ lcrv, o2_ct ~ lct,
+            o2_cw0 ~ lcw0, o2_cw90 ~ _lcw90, o2_cn ~ lcn,
+            o2_gc0 ~ lgc0, o2_gru ~ lgru, o2_grv ~ lgrv, o2_gt ~ lgt,
+            o2_gw0 ~ lgw0, o2_gw90 ~ _lgw90, o2_gn ~ lgn ]],
+        _ [[ o2_has_g ~ has_g, o2_has_c ~ has_c,
+            o2_gc0 ~ gc0, o2_gc90 ~ gc90,
+            o2_gru ~ gru, o2_grv ~ grv, o2_gt ~ gt,
+            o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+            o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+            o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+            o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ s,
+            o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+            o2_use_ms ~ use_ms ]],n)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false, o2_has_g = has_g,
+            o2_has_c = true,
+            o2_cc = nvidia::distilling_support::average(lcw0,lcc,lgw0,lgc0),
+            o2_cru = nvidia::distilling_support::average(lcw0,lcru,lgw0,lgru),
+            o2_crv = nvidia::distilling_support::average(lcw0,lcrv,lgw0,lgrv),
+            o2_ct = (lcw0+lgw0)>0.0
+                ? math::normalize(lcw0*lct+lgw0*lgt) : state::texture_tangent_u(0),
+            o2_cw0 = r0*w, o2_cw90 = r90*w,
+            o2_cn = (lcw0+lgw0)>0.0
+                ? math::normalize(lcw0*lcn+lgw0*lgn) : n,
+            o2_gc0 = gc0, o2_gc90 = gc90,
+            o2_gru = gru, o2_grv = grv, o2_gt = gt,
+            o2_gw0 = gw0, o2_gw90 = gw90, o2_ge = ge, o2_gn = gn,
+            o2_tc = tc, o2_tw = tw, o2_tior = tior,
+            o2_dc = dc, o2_dtc = dtc, o2_dtw = dtw, o2_dn = dn,
+            o2_rc = rc, o2_rmc = rmc, o2_rr = rr, o2_rw = rw, o2_s = s,
+            o2_mdc = mdc, o2_mtc = mtc, o2_mtw = mtw, o2_mn = mn,
+            o2_use_ms = use_ms ]]
+        if !pg && lhas_g && lhas_c && !has_c;
+
+    // Weighted-layer combination policy: the layer child has effective weight
+    // w and the base child 1-w. Empty and pure-glossy state is the conjunction
+    // of both children, while slot occupancy and sheen state are unions.
+    // Absolute lobe weights are scaled and added. Colors, roughnesses, and
+    // exponents are averaged with the corresponding scaled lobe mass so a
+    // zero-energy child cannot affect a value; tangents and normals are
+    // normalized with the same effective mass. IOR uses the component-wise
+    // maximum as the one-value approximation required by the output shape.
+    // The diffuse reflection color is premultiplied and compensated for the
+    // aggregate coat/glossy throughput, whereas pure diffuse-transmission
+    // branches are added directly. The m group follows the same absolute-mass
+    // convention as the body. Binary reductions reset o2_use_ms because the
+    // root selector makes that decision after collection.
+    //
+    // Preserve the explicit operation normal in the combined groups.
+    // Projecting this layer to a naked mixer would lose that normal before the
+    // fixed tree is built.
+    matched_bsdf ~ weighted_layer(w,_ [[
+            o2_empty ~ e1, o2_pure_g ~ pg1, o2_has_g ~ hg1, o2_has_c ~ hc1,
+            o2_cc ~ cc1, o2_cru ~ cru1, o2_crv ~ crv1, o2_ct ~ ct1,
+            o2_cw0 ~ cw01, o2_cw90 ~ cw901, o2_cn ~ _cn1,
+            o2_gc0 ~ gc01, o2_gc90 ~ gc901, o2_gru ~ gru1, o2_grv ~ grv1,
+            o2_gt ~ gt1, o2_gw0 ~ gw01, o2_gw90 ~ gw901, o2_ge ~ ge1,
+            o2_gn ~ _gn1, o2_tc ~ tc1, o2_tw ~ tw1, o2_tior ~ ti1,
+            o2_dc ~ dc1, o2_dtc ~ dtc1, o2_dtw ~ dtw1, o2_dn ~ _dn1,
+            o2_rc ~ rc1, o2_rmc ~ rmc1, o2_rr ~ rr1, o2_rw ~ rw1, o2_s ~ s1,
+            o2_mdc ~ mdc1, o2_mtc ~ mtc1, o2_mtw ~ mtw1, o2_mn ~ _mn1 ]],
+        _ [[
+            o2_empty ~ e2, o2_pure_g ~ pg2, o2_has_g ~ hg2, o2_has_c ~ hc2,
+            o2_cc ~ cc2, o2_cru ~ cru2, o2_crv ~ crv2, o2_ct ~ ct2,
+            o2_cw0 ~ cw02, o2_cw90 ~ cw902, o2_cn ~ _cn2,
+            o2_gc0 ~ gc02, o2_gc90 ~ gc902, o2_gru ~ gru2, o2_grv ~ grv2,
+            o2_gt ~ gt2, o2_gw0 ~ gw02, o2_gw90 ~ gw902, o2_ge ~ ge2,
+            o2_gn ~ _gn2, o2_tc ~ tc2, o2_tw ~ tw2, o2_tior ~ ti2,
+            o2_dc ~ dc2, o2_dtc ~ dtc2, o2_dtw ~ dtw2, o2_dn ~ _dn2,
+            o2_rc ~ rc2, o2_rmc ~ rmc2, o2_rr ~ rr2, o2_rw ~ rw2, o2_s ~ s2,
+            o2_mdc ~ mdc2, o2_mtc ~ mtc2, o2_mtw ~ mtw2, o2_mn ~ _mn2 ]],n)
+        --> matched_bsdf [[
+            o2_empty = e1 && e2, o2_pure_g = pg1 && pg2,
+            o2_has_g = hg1 || hg2, o2_has_c = hc1 || hc2,
+            // Sheen is reconstructed inside the renderer's coat and glossy
+            // slots. Those physical base reflectors therefore remain outside
+            // the sheen and are not scaled by its layer weight.
+            o2_cc = s1 ? cc2
+                : nvidia::distilling_support::average(w*cw01,cc1,w2*cw02,cc2),
+            o2_cru = s1 ? cru2
+                : nvidia::distilling_support::average(w*cw01,cru1,w2*cw02,cru2),
+            o2_crv = s1 ? crv2
+                : nvidia::distilling_support::average(w*cw01,crv1,w2*cw02,crv2),
+            o2_ct = s1 ? ct2 : (w*cw01+w2*cw02)>0.0
+                ? math::normalize(w*cw01*ct1+w2*cw02*ct2) : state::texture_tangent_u(0),
+            o2_cw0 = s1 ? cw02 : ncw0,
+            o2_cw90 = s1 ? cw902 : w*cw901+w2*cw902,
+            o2_cn = s1 ? _cn2 : (w*cw01+w2*cw02)>0.0
+                ? math::normalize(w*cw01*n+w2*cw02*_cn2) : state::normal(),
+            // A canonical glass has no separate inner reflection curve, but
+            // its reflect/transmit node still needs a reflection tint. Include
+            // transmission occupancy when carrying the normal-incidence tint.
+            o2_gc0 = s1 ? gc02 : nvidia::distilling_support::average(
+                w*shape1,gc01,w2*shape2,gc02),
+            o2_gc90 = s1 ? gc902
+                : nvidia::distilling_support::average(w*gw901,gc901,w2*gw902,gc902),
+            o2_gru = s1 ? gru2
+                : nvidia::distilling_support::average(w*shape1,gru1,w2*shape2,gru2),
+            o2_grv = s1 ? grv2
+                : nvidia::distilling_support::average(w*shape1,grv1,w2*shape2,grv2),
+            o2_gt = s1 ? gt2 : (w*shape1+w2*shape2)>0.0
+                ? math::normalize(w*shape1*gt1+w2*shape2*gt2) : state::texture_tangent_u(0),
+            o2_gw0 = s1 ? gw02 : ngw0,
+            o2_gw90 = s1 ? gw902 : w*gw901+w2*gw902,
+            o2_ge = s1 ? ge2
+                : nvidia::distilling_support::average(w*gw01,ge1,w2*gw02,ge2),
+            o2_gn = s1 ? _gn2 : (w*shape1+w2*shape2)>0.0
+                ? math::normalize(w*shape1*n+w2*shape2*_gn2) : state::normal(),
+            o2_tc = nvidia::distilling_support::average(w*tw1,tc1,w2*tw2,tc2),
+            o2_tw = w*tw1+w2*tw2, o2_tior = math::max(ti1,ti2),
+            // Preserve the normal-incidence body contribution when branches
+            // with different coat/glossy occupancy are merged. The fixed
+            // output applies the aggregate curves to one common body, so the
+            // body color has to compensate for attenuation that was local to
+            // each source branch.
+            o2_dc = (pure_dt1 || pure_dt2) ? w*dc1+w2*dc2
+                : (w*through1*dc1+w2*through2*dc2)/color(through),
+            o2_dtc = nvidia::distilling_support::average(w*dtw1,dtc1,w2*dtw2,dtc2),
+            o2_dtw = w*dtw1+w2*dtw2,
+            o2_dn = (w*dshape1+w2*dshape2)>0.0
+                ? math::normalize(w*dshape1*n+w2*dshape2*_dn2) : state::normal(),
+            o2_rc = nvidia::distilling_support::average(w*rw1,rc1,w2*rw2,rc2),
+            o2_rmc = nvidia::distilling_support::average(w*rw1,rmc1,w2*rw2,rmc2),
+            o2_rr = nvidia::distilling_support::average(w*rw1,rr1,w2*rw2,rr2),
+            o2_rw = w*rw1+w2*rw2, o2_s = s1 || s2,
+            o2_mdc = w*mdc1+w2*mdc2,
+            o2_mtc = nvidia::distilling_support::average(w*mtw1,mtc1,w2*mtw2,mtc2),
+            o2_mtw = w*mtw1+w2*mtw2,
+            o2_mn = (w*mshape1+w2*mshape2)>0.0
+                ? math::normalize(w*mshape1*n+w2*mshape2*_mn2) : state::normal(),
+            o2_use_ms = false ]]
+        where through = math::max((1.0-ncw0)*(1.0-ngw0),0.000001)
+              through1 = math::max((1.0-cw01)*(1.0-gw01),0.0)
+              through2 = math::max((1.0-cw02)*(1.0-gw02),0.0)
+              ncw0 = w*cw01+w2*cw02
+              ngw0 = w*gw01+w2*gw02
+              shape1 = math::max(gw01,tw1)
+              shape2 = math::max(gw02,tw2)
+              dshape1 = math::max_value(dc1)+dtw1+rw1
+              dshape2 = math::max_value(dc2)+dtw2+rw2
+              mshape1 = math::max_value(mdc1)+mtw1
+              mshape2 = math::max_value(mdc2)+mtw2
+              pure_dt1 = dtw1 > 0.0 && cw01 == 0.0 && gw01 == 0.0
+                  && tw1 == 0.0 && rw1 == 0.0 && math::max_value(dc1) == 0.0
+              pure_dt2 = dtw2 > 0.0 && cw02 == 0.0 && gw02 == 0.0
+                  && tw2 == 0.0 && rw2 == 0.0 && math::max_value(dc2) == 0.0
+              w2 = 1.0-w;
+
+    // A curve between two retroreflection lobes cannot be represented as an
+    // angular tint in the fixed tree. Since both children have the same
+    // semantic, retain their total energy in the one retro slot and blend the
+    // lobe parameters. Rough retro lobes contribute most visibly near grazing,
+    // so bias the endpoint average toward the grazing/base lobe by roughness.
+    matched_bsdf ~ custom_curve_layer(r0,r90,_,w,
+        backscattering_glossy_reflection_bsdf(lrr,_,lc,lmc,_),
+        backscattering_glossy_reflection_bsdf(brr,_,bc,bmc,_),n)
+        --> matched_bsdf [[
+            o2_empty = false, o2_pure_g = false,
+            o2_has_g = false, o2_has_c = false,
+            o2_cc = color(0.0), o2_cru = 0.0, o2_crv = 0.0,
+            o2_ct = state::texture_tangent_u(0),
+            o2_cw0 = 0.0, o2_cw90 = 0.0, o2_cn = state::normal(),
+            o2_gc0 = color(0.0), o2_gc90 = color(0.0),
+            o2_gru = 0.0, o2_grv = 0.0,
+            o2_gt = state::texture_tangent_u(0),
+            o2_gw0 = 0.0, o2_gw90 = 0.0, o2_ge = 5.0,
+            o2_gn = state::normal(),
+            o2_tc = color(0.0), o2_tw = 0.0, o2_tior = color(1.0),
+            o2_dc = color(0.0), o2_dtc = color(0.0), o2_dtw = 0.0,
+            o2_dn = n,
+            o2_rc = curve_weight*lc+(1.0-curve_weight)*bc,
+            o2_rmc = curve_weight*lmc+(1.0-curve_weight)*bmc,
+            o2_rr = curve_weight*lrr+(1.0-curve_weight)*brr,
+            o2_rw = 1.0, o2_s = false,
+            o2_mdc = color(0.0), o2_mtc = color(0.0), o2_mtw = 0.0,
+            o2_mn = n, o2_use_ms = false ]]
+        where curve_weight = math::lerp(endpoint_average,r90*w,
+                  0.5*math::clamp(brr,0.0,1.0))
+              endpoint_average = math::clamp(0.5*(r0+r90)*w,0.0,1.0);
+
+    // Other custom curves are conservatively reduced to a weighted layer,
+    // which is then handled by the normal-preserving rule above.
+    custom_curve_layer(r0,r90,_,w,l,b,n)
+        --> weighted_layer(math::clamp(0.5*(r0+r90)*w,0.0,1.0),l,b,n)
+        repeat_rules;
+
+    // Mixer combination uses the supplied component weights directly rather
+    // than complementary layer weights. Otherwise it follows the same carrier
+    // algebra as weighted_layer: add absolute masses, mass-average lobe
+    // parameters, normalize direction vectors, compensate the premultiplied
+    // diffuse body for aggregate reflective throughput, union occupied slots,
+    // and clear the per-carrier multiscatter selector. Prepare_for_ovrtx2 has
+    // already reduced all larger mixer families to nested bsdf_mix_2 nodes.
+    matched_bsdf ~ bsdf_mix_2(w1,_ [[
+            o2_empty ~ e1, o2_pure_g ~ pg1, o2_has_g ~ hg1, o2_has_c ~ hc1,
+            o2_cc ~ cc1, o2_cru ~ cru1, o2_crv ~ crv1, o2_ct ~ ct1,
+            o2_cw0 ~ cw01, o2_cw90 ~ cw901, o2_cn ~ cn1,
+            o2_gc0 ~ gc01, o2_gc90 ~ gc901, o2_gru ~ gru1, o2_grv ~ grv1,
+            o2_gt ~ gt1, o2_gw0 ~ gw01, o2_gw90 ~ gw901, o2_ge ~ ge1, o2_gn ~ gn1,
+            o2_tc ~ tc1, o2_tw ~ tw1, o2_tior ~ ti1,
+            o2_dc ~ dc1, o2_dtc ~ dtc1, o2_dtw ~ dtw1, o2_dn ~ dn1,
+            o2_rc ~ rc1, o2_rmc ~ rmc1, o2_rr ~ rr1, o2_rw ~ rw1, o2_s ~ s1,
+            o2_mdc ~ mdc1, o2_mtc ~ mtc1, o2_mtw ~ mtw1, o2_mn ~ mn1 ]],
+        w2,_ [[
+            o2_empty ~ e2, o2_pure_g ~ pg2, o2_has_g ~ hg2, o2_has_c ~ hc2,
+            o2_cc ~ cc2, o2_cru ~ cru2, o2_crv ~ crv2, o2_ct ~ ct2,
+            o2_cw0 ~ cw02, o2_cw90 ~ cw902, o2_cn ~ cn2,
+            o2_gc0 ~ gc02, o2_gc90 ~ gc902, o2_gru ~ gru2, o2_grv ~ grv2,
+            o2_gt ~ gt2, o2_gw0 ~ gw02, o2_gw90 ~ gw902, o2_ge ~ ge2, o2_gn ~ gn2,
+            o2_tc ~ tc2, o2_tw ~ tw2, o2_tior ~ ti2,
+            o2_dc ~ dc2, o2_dtc ~ dtc2, o2_dtw ~ dtw2, o2_dn ~ dn2,
+            o2_rc ~ rc2, o2_rmc ~ rmc2, o2_rr ~ rr2, o2_rw ~ rw2, o2_s ~ s2,
+            o2_mdc ~ mdc2, o2_mtc ~ mtc2, o2_mtw ~ mtw2, o2_mn ~ mn2 ]])
+        --> matched_bsdf [[
+            o2_empty = e1 && e2, o2_pure_g = pg1 && pg2,
+            o2_has_g = hg1 || hg2, o2_has_c = hc1 || hc2,
+            o2_cc = nvidia::distilling_support::average(w1*cw01,cc1,w2*cw02,cc2),
+            o2_cru = nvidia::distilling_support::average(w1*cw01,cru1,w2*cw02,cru2),
+            o2_crv = nvidia::distilling_support::average(w1*cw01,crv1,w2*cw02,crv2),
+            o2_ct = (w1*cw01+w2*cw02)>0.0
+                ? math::normalize(w1*cw01*ct1+w2*cw02*ct2) : state::texture_tangent_u(0),
+            o2_cw0 = ncw0, o2_cw90 = w1*cw901+w2*cw902,
+            o2_cn = (w1*cw01+w2*cw02)>0.0
+                ? math::normalize(w1*cw01*cn1+w2*cw02*cn2) : state::normal(),
+            o2_gc0 = nvidia::distilling_support::average(
+                w1*shape1,gc01,w2*shape2,gc02),
+            o2_gc90 = nvidia::distilling_support::average(w1*gw901,gc901,w2*gw902,gc902),
+            o2_gru = nvidia::distilling_support::average(
+                w1*shape1,gru1,w2*shape2,gru2),
+            o2_grv = nvidia::distilling_support::average(
+                w1*shape1,grv1,w2*shape2,grv2),
+            o2_gt = (w1*shape1+w2*shape2)>0.0
+                ? math::normalize(w1*shape1*gt1+w2*shape2*gt2)
+                : state::texture_tangent_u(0),
+            o2_gw0 = ngw0, o2_gw90 = w1*gw901+w2*gw902,
+            o2_ge = nvidia::distilling_support::average(w1*gw01,ge1,w2*gw02,ge2),
+            o2_gn = (w1*shape1+w2*shape2)>0.0
+                ? math::normalize(w1*shape1*gn1+w2*shape2*gn2) : state::normal(),
+            o2_tc = nvidia::distilling_support::average(w1*tw1,tc1,w2*tw2,tc2),
+            o2_tw = w1*tw1+w2*tw2, o2_tior = math::max(ti1,ti2),
+            o2_dc = (pure_dt1 || pure_dt2) ? w1*dc1+w2*dc2
+                : (w1*through1*dc1+w2*through2*dc2)/color(through),
+            o2_dtc = nvidia::distilling_support::average(w1*dtw1,dtc1,w2*dtw2,dtc2),
+            o2_dtw = w1*dtw1+w2*dtw2,
+            o2_dn = (w1+w2)>0.0 ? math::normalize(w1*dn1+w2*dn2) : state::normal(),
+            o2_rc = nvidia::distilling_support::average(w1*rw1,rc1,w2*rw2,rc2),
+            o2_rmc = nvidia::distilling_support::average(w1*rw1,rmc1,w2*rw2,rmc2),
+            o2_rr = nvidia::distilling_support::average(w1*rw1,rr1,w2*rw2,rr2),
+            o2_rw = w1*rw1+w2*rw2, o2_s = s1 || s2,
+            o2_mdc = w1*mdc1+w2*mdc2,
+            o2_mtc = nvidia::distilling_support::average(w1*mtw1,mtc1,w2*mtw2,mtc2),
+            o2_mtw = w1*mtw1+w2*mtw2,
+            o2_mn = (w1+w2)>0.0 ? math::normalize(w1*mn1+w2*mn2) : state::normal(),
+            o2_use_ms = false ]]
+        where through = math::max((1.0-ncw0)*(1.0-ngw0),0.000001)
+              through1 = math::max((1.0-cw01)*(1.0-gw01),0.0)
+              through2 = math::max((1.0-cw02)*(1.0-gw02),0.0)
+              ncw0 = w1*cw01+w2*cw02
+              ngw0 = w1*gw01+w2*gw02
+              shape1 = math::max(gw01,tw1)
+              shape2 = math::max(gw02,tw2)
+              pure_dt1 = dtw1 > 0.0 && cw01 == 0.0 && gw01 == 0.0
+                  && tw1 == 0.0 && rw1 == 0.0 && math::max_value(dc1) == 0.0
+              pure_dt2 = dtw2 > 0.0 && cw02 == 0.0 && gw02 == 0.0
+                  && tw2 == 0.0 && rw2 == 0.0 && math::max_value(dc2) == 0.0;
+
+    // EDFs do not use the BSDF carrier attributes. Their combining rules keep
+    // one effective emission color in an explicit tint node: scalar mixes add
+    // weight*color, color mixes add component-wise weight*color, and modifier
+    // tints multiply the accumulated color.
+    //
+    // Carry the effective emission color in the DAG structure. Using an
+    // attribute on diffuse_edf() loses information when CSE reuses the leaf
+    // node: attributes are inserted once and a mix cannot replace the leaf's
+    // value. The tint argument makes carriers with different values distinct.
+    diffuse_edf() --> edf_tint(color(1.0),diffuse_edf());
+    spot_edf(_,_,_) --> edf_tint(color(1.0),diffuse_edf());
+    measured_edf(_,_) --> edf_tint(color(1.0),diffuse_edf());
+    edf() --> edf_tint(color(0.0),diffuse_edf());
+    edf_tint(c,edf_tint(e,diffuse_edf()))
+        --> edf_tint(c*e,diffuse_edf());
+    edf_directional_factor(c,_,_,edf_tint(e,diffuse_edf()))
+        --> edf_tint(c*e,diffuse_edf());
+
+    edf_mix_1(w1,edf_tint(e1,diffuse_edf()))
+        --> edf_tint(color(w1)*e1,diffuse_edf());
+    edf_mix_2(w1,edf_tint(e1,diffuse_edf()),w2,edf_tint(e2,diffuse_edf()))
+        --> edf_tint(color(w1)*e1+color(w2)*e2,diffuse_edf());
+    edf_mix_3(w1,edf_tint(e1,diffuse_edf()),w2,edf_tint(e2,diffuse_edf()),
+        w3,edf_tint(e3,diffuse_edf()))
+        --> edf_tint(color(w1)*e1+color(w2)*e2+color(w3)*e3,diffuse_edf());
+    edf_mix_4(w1,edf_tint(e1,diffuse_edf()),w2,edf_tint(e2,diffuse_edf()),
+        w3,edf_tint(e3,diffuse_edf()),w4,edf_tint(e4,diffuse_edf()))
+        --> edf_tint(
+            color(w1)*e1+color(w2)*e2+color(w3)*e3+color(w4)*e4,diffuse_edf());
+
+    edf_clamped_mix_1(w1,e1) --> edf_mix_1(w1,e1) repeat_rules;
+    edf_clamped_mix_2(w1,e1,w2,e2) --> edf_mix_2(w1,e1,w2,e2) repeat_rules;
+    edf_clamped_mix_3(w1,e1,w2,e2,w3,e3) --> edf_mix_3(w1,e1,w2,e2,w3,e3) repeat_rules;
+    edf_clamped_mix_4(w1,e1,w2,e2,w3,e3,w4,e4)
+        --> edf_mix_4(w1,e1,w2,e2,w3,e3,w4,e4) repeat_rules;
+    edf_unbounded_mix_1(w1,e1) --> edf_mix_1(w1,e1) repeat_rules;
+    edf_unbounded_mix_2(w1,e1,w2,e2) --> edf_mix_2(w1,e1,w2,e2) repeat_rules;
+    edf_unbounded_mix_3(w1,e1,w2,e2,w3,e3) --> edf_mix_3(w1,e1,w2,e2,w3,e3) repeat_rules;
+    edf_unbounded_mix_4(w1,e1,w2,e2,w3,e3,w4,e4)
+        --> edf_mix_4(w1,e1,w2,e2,w3,e3,w4,e4) repeat_rules;
+
+    edf_color_mix_1(w1,edf_tint(e1,diffuse_edf()))
+        --> edf_tint(w1*e1,diffuse_edf());
+    edf_color_mix_2(w1,edf_tint(e1,diffuse_edf()),w2,edf_tint(e2,diffuse_edf()))
+        --> edf_tint(w1*e1+w2*e2,diffuse_edf());
+    edf_color_mix_3(w1,edf_tint(e1,diffuse_edf()),w2,edf_tint(e2,diffuse_edf()),
+        w3,edf_tint(e3,diffuse_edf()))
+        --> edf_tint(w1*e1+w2*e2+w3*e3,diffuse_edf());
+    edf_color_mix_4(w1,edf_tint(e1,diffuse_edf()),w2,edf_tint(e2,diffuse_edf()),
+        w3,edf_tint(e3,diffuse_edf()),w4,edf_tint(e4,diffuse_edf()))
+        --> edf_tint(w1*e1+w2*e2+w3*e3+w4*e4,diffuse_edf());
+
+    edf_color_clamped_mix_1(w1,e1) --> edf_color_mix_1(w1,e1) repeat_rules;
+    edf_color_clamped_mix_2(w1,e1,w2,e2) --> edf_color_mix_2(w1,e1,w2,e2) repeat_rules;
+    edf_color_clamped_mix_3(w1,e1,w2,e2,w3,e3)
+        --> edf_color_mix_3(w1,e1,w2,e2,w3,e3) repeat_rules;
+    edf_color_clamped_mix_4(w1,e1,w2,e2,w3,e3,w4,e4)
+        --> edf_color_mix_4(w1,e1,w2,e2,w3,e3,w4,e4) repeat_rules;
+    edf_color_unbounded_mix_1(w1,e1) --> edf_color_mix_1(w1,e1) repeat_rules;
+    edf_color_unbounded_mix_2(w1,e1,w2,e2) --> edf_color_mix_2(w1,e1,w2,e2) repeat_rules;
+    edf_color_unbounded_mix_3(w1,e1,w2,e2,w3,e3)
+        --> edf_color_mix_3(w1,e1,w2,e2,w3,e3) repeat_rules;
+    edf_color_unbounded_mix_4(w1,e1,w2,e2,w3,e3,w4,e4)
+        --> edf_color_mix_4(w1,e1,w2,e2,w3,e3,w4,e4) repeat_rules;
+
+    material_emission(edf_tint(e,diffuse_edf()),intensity,mode)
+        --> material_emission(diffuse_edf(),e*intensity,mode);
+}
+
+// Put the carrier below a marked, neutral wrapper. The marker is essential:
+// an input material may itself have a bsdf_tint at the surface root. Without
+// it, the bottom-up build pass consumes that inner tint first and leaves this
+// wrapper without a carrier child.
+rules Wrap_carrier_for_ovrtx2 bottomup {
+    material(tw,material_surface(front,fe),material_surface(back,be),ior,vol,geom)
+        --> material(tw,
+            material_surface(bsdf_tint(color(1.0),front)
+                [[ o2_root_carrier = true ]],fe),
+            material_surface(bsdf_tint(color(1.0),back)
+                [[ o2_root_carrier = true ]],be),
+            ior,vol,geom);
+}
+
+// The selector result is queried in C++. Only microflake-selected materials
+// enable the richer multiscatter-base approximation. Attach the decision only
+// after wrapping: replacement attributes do not override an attribute that is
+// already present on a reused child node.
+rules Enable_microflake_base_for_ovrtx2 bottomup {
+    material(tw,
+        material_surface(bsdf_tint(fc,front)
+            [[ o2_root_carrier ]],fe),
+        material_surface(bsdf_tint(bc,back)
+            [[ o2_root_carrier ]],be),ior,vol,geom)
+        --> material(tw,
+            material_surface(bsdf_tint(fc,front)
+                [[ o2_root_carrier = true, o2_root_use_ms = true ]],fe),
+            material_surface(bsdf_tint(bc,back)
+                [[ o2_root_carrier = true, o2_root_use_ms = true ]],be),
+            ior,vol,geom);
+}
+
+rules Disable_microflake_base_for_ovrtx2 bottomup {
+    material(tw,
+        material_surface(bsdf_tint(fc,front)
+            [[ o2_root_carrier ]],fe),
+        material_surface(bsdf_tint(bc,back)
+            [[ o2_root_carrier ]],be),ior,vol,geom)
+        --> material(tw,
+            material_surface(bsdf_tint(fc,front)
+                [[ o2_root_carrier = true, o2_root_use_ms = false ]],fe),
+            material_surface(bsdf_tint(bc,back)
+                [[ o2_root_carrier = true, o2_root_use_ms = false ]],be),
+            ior,vol,geom);
+}
+
+// Reconstruct exactly one fixed renderer-facing scattering tree per surface.
+// The two rules differ only in the existing retro slot: sheen inputs use a
+// sheen BSDF there, all other inputs use backscattering glossy reflection.
+rules Build_scattering_for_ovrtx2 bottomup {
+    import df;
+
+    // Match the carrier directly. A named root alias is not reused by these
+    // rules and would generate an unused v__matched_bsdf local under GCC.
+    bsdf_tint(_,_ [[
+        o2_empty ~ empty,
+        o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ct,
+        o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+        o2_gc0 ~ gc0, o2_gc90 ~ gc90, o2_gru ~ gru, o2_grv ~ grv,
+        o2_gt ~ gt, o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+        o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+        o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+        o2_rc ~ rc, o2_rmc ~ _rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ sheen,
+        o2_mdc ~ mdc, o2_mtc ~ mtc, o2_mtw ~ mtw, o2_mn ~ mn,
+        o2_use_ms ~ _child_use_ms ]])
+        [[ o2_root_carrier, o2_root_use_ms ~ use_ms ]]
+        --> custom_curve_layer(cw0,cw90,5.0,1.0,
+            microfacet_ggx_vcavities_bsdf(cru,crv,cc,color(0.0),ct,scatter_reflect),
+            weighted_layer(t_weight,
+                bsdf_tint_ex((gw0+gw90)>0.0 ? gc0 : color(0.0),tc,
+                    microfacet_ggx_vcavities_bsdf(
+                        gru,grv,color(1.0),color(0.0),gt,scatter_reflect_transmit)),
+                custom_curve_layer(gw0,gw90,5.0,1.0,
+                    bsdf_directional_factor(gc0,gc90,color(1.0),ge,
+                        microfacet_ggx_vcavities_bsdf(
+                            gru,grv,color(1.0),color(0.0),gt,scatter_reflect)),
+                    weighted_layer(r_weight,
+                        sheen_bsdf(rr,rc,color(1.0),
+                            weighted_layer(use_ms ? ms_t_weight : base_t_weight,
+                                diffuse_transmission_bsdf(use_ms ? mtc : dtc),
+                                weighted_layer(1.0,
+                                    diffuse_reflection_bsdf(
+                                        use_ms ? ms_d_color : base_d_color,0.0),
+                                    bsdf(),use_ms ? mn : dn))),
+                        weighted_layer(base_t_weight,diffuse_transmission_bsdf(dtc),
+                            weighted_layer(1.0,
+                                diffuse_reflection_bsdf(base_d_color,0.0),
+                                bsdf(),dn),dn),dn),
+                    gn),
+                gn),
+            cn) [[ o2_built_empty = empty, o2_built_ior = tior ]]
+        if sheen
+        where ms_d_color = mdc/color(ms_d_mass)
+              ms_d_mass = math::max(r_abs-ms_t_abs,0.000001)
+              ms_t_weight = r_abs > 0.0 ? ms_t_abs/r_abs : 0.0
+              ms_t_abs = math::clamp(mtw,0.0,r_abs)
+              base_d_color = dc/color(base_d_mass)
+              base_d_mass = math::max(t_base-base_t_abs,0.000001)
+              base_t_weight = t_base > 0.0 ? base_t_abs/t_base : 0.0
+              base_t_abs = math::clamp(dtw,0.0,t_base)
+              r_weight = t_base > 0.0 ? r_abs/t_base : 0.0
+              r_abs = math::clamp(rw,0.0,t_base)
+              t_base = 1.0-t_weight
+              t_weight = math::clamp(tw,0.0,1.0);
+
+    bsdf_tint(_,_ [[
+        o2_empty ~ empty,
+        o2_cc ~ cc, o2_cru ~ cru, o2_crv ~ crv, o2_ct ~ ct,
+        o2_cw0 ~ cw0, o2_cw90 ~ cw90, o2_cn ~ cn,
+        o2_gc0 ~ gc0, o2_gc90 ~ gc90, o2_gru ~ gru, o2_grv ~ grv,
+        o2_gt ~ gt, o2_gw0 ~ gw0, o2_gw90 ~ gw90, o2_ge ~ ge, o2_gn ~ gn,
+        o2_tc ~ tc, o2_tw ~ tw, o2_tior ~ tior,
+        o2_dc ~ dc, o2_dtc ~ dtc, o2_dtw ~ dtw, o2_dn ~ dn,
+        o2_rc ~ rc, o2_rmc ~ rmc, o2_rr ~ rr, o2_rw ~ rw, o2_s ~ sheen,
+        o2_mdc ~ _mdc, o2_mtc ~ _mtc, o2_mtw ~ _mtw, o2_mn ~ _mn,
+        o2_use_ms ~ _child_use_ms ]])
+        [[ o2_root_carrier, o2_root_use_ms ~ _root_use_ms ]]
+        --> custom_curve_layer(cw0,cw90,5.0,1.0,
+            microfacet_ggx_vcavities_bsdf(cru,crv,cc,color(0.0),ct,scatter_reflect),
+            weighted_layer(t_weight,
+                bsdf_tint_ex((gw0+gw90)>0.0 ? gc0 : color(0.0),tc,
+                    microfacet_ggx_vcavities_bsdf(
+                        gru,grv,color(1.0),color(0.0),gt,scatter_reflect_transmit)),
+                custom_curve_layer(gw0,gw90,5.0,1.0,
+                    bsdf_directional_factor(gc0,gc90,color(1.0),ge,
+                        microfacet_ggx_vcavities_bsdf(
+                            gru,grv,color(1.0),color(0.0),gt,scatter_reflect)),
+                    weighted_layer(r_weight,
+                        backscattering_glossy_reflection_bsdf(
+                            rr,rr,rc,rmc,state::texture_tangent_u(0)),
+                        weighted_layer(d_t_weight,diffuse_transmission_bsdf(dtc),
+                            weighted_layer(1.0,diffuse_reflection_bsdf(d_color,0.0),
+                                bsdf(),dn),dn),dn),
+                    gn),
+                gn),
+            cn) [[ o2_built_empty = empty, o2_built_ior = tior ]]
+        if !sheen
+        where d_color = dc/color(d_base)
+              d_base = math::max(r_base-d_t_abs,0.000001)
+              d_t_weight = r_base > 0.0 ? d_t_abs/r_base : 0.0
+              d_t_abs = math::clamp(dtw,0.0,r_base)
+              r_base = t_base-r_abs
+              r_weight = t_base > 0.0 ? r_abs/t_base : 0.0
+              r_abs = math::clamp(rw,0.0,t_base)
+              t_base = 1.0-t_weight
+              t_weight = math::clamp(tw,0.0,1.0);
+
+    postcond nonode(bsdf_mix_1)
+        && nonode(bsdf_mix_2)
+        && nonode(bsdf_mix_3)
+        && nonode(bsdf_mix_4)
+        && nonode(bsdf_tint);
+}
+
+rules Finalize_material_for_ovrtx2 bottomup {
+    import df;
+
+    material(tw,
+        material_surface(front [[ o2_built_ior ~ front_ior ]],front_emission),
+        material_surface(back [[ o2_built_empty ~ back_empty ]],back_emission),
+        ior,material_volume(_,absorption,scattering),geometry)
+        --> material(tw,material_surface(front,front_emission),
+            material_surface(back,back_emission),math::max(ior,front_ior),
+            material_volume(vdf(),absorption,scattering),geometry)
+        if !back_empty;
+
+    material(tw,
+        material_surface(front [[ o2_built_ior ~ front_ior ]],front_emission),
+        material_surface(_ [[ o2_built_empty ~ back_empty ]],
+            back_emission ~ material_emission(_,back_intensity,_)),
+        ior,material_volume(_,absorption,scattering),geometry)
+        --> material(tw,material_surface(front,front_emission),
+            material_surface(bsdf(),back_emission),math::max(ior,front_ior),
+            material_volume(vdf(),absorption,scattering),geometry)
+        if back_empty && back_intensity != color(0.0);
+
+    // In class compilation a parameter-dependent backface intensity is not
+    // provably zero or nonzero. Keep its emission while retaining an empty
+    // backface scattering slot.
+    material(tw,
+        material_surface(front [[ o2_built_ior ~ front_ior ]],front_emission),
+        material_surface(_ [[ o2_built_empty ~ back_empty ]],
+            back_emission ~ material_emission(_,back_intensity,_)),
+        ior,material_volume(_,absorption,scattering),geometry)
+        --> material(tw,material_surface(front,front_emission),
+            material_surface(bsdf(),back_emission),math::max(ior,front_ior),
+            material_volume(vdf(),absorption,scattering),geometry)
+        maybe (back_empty && back_intensity != color(0.0));
+
+    material(tw,
+        material_surface(front [[ o2_built_ior ~ front_ior ]],front_emission),
+        material_surface(_ [[ o2_built_empty ~ back_empty ]],
+            material_emission(_,back_intensity,_)),
+        ior,material_volume(_,absorption,scattering),geometry)
+        --> material(tw,material_surface(front,front_emission),material_surface(),
+            math::max(ior,front_ior),material_volume(vdf(),absorption,scattering),geometry)
+        if back_empty && back_intensity == color(0.0);
+
+    // A successful finalization must produce the renderer-facing material
+    // envelope around the fixed scattering tree. The backface is either a
+    // second fixed tree, emission-only, or completely empty.
+    postcond
+        match(material(_,
+            material_surface(
+                custom_curve_layer(_,_,_,_,_,_,_,_),
+                material_emission(diffuse_edf(),_,_)),
+            material_surface(
+                custom_curve_layer(_,_,_,_,_,_,_,_),
+                material_emission(diffuse_edf(),_,_)),
+            _,material_volume(vdf(),_,_),_))
+        || match(material(_,
+            material_surface(
+                custom_curve_layer(_,_,_,_,_,_,_,_),
+                material_emission(diffuse_edf(),_,_)),
+            material_surface(
+                bsdf(),material_emission(diffuse_edf(),_,_)),
+            _,material_volume(vdf(),_,_),_))
+        || match(material(_,
+            material_surface(
+                custom_curve_layer(_,_,_,_,_,_,_,_),
+                material_emission(diffuse_edf(),_,_)),
+            material_surface(),
+            _,material_volume(vdf(),_,_),_));
+}
+
+rules Use_microflake_sheen_for_ovrtx2 topdown {
+    sheen_bsdf(roughness,tint,multiscatter_tint,multiscatter,handle)
+        --> microflake_sheen_bsdf(
+            roughness,tint,multiscatter_tint,multiscatter,handle);
+
+    postcond nonode(sheen_bsdf);
+}
+

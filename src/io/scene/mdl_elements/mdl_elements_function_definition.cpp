@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -78,7 +54,7 @@ Mdl_function_definition::Mdl_function_definition()
     m_since_version( mi::neuraylib::MDL_VERSION_INVALID),
     m_removed_version( mi::neuraylib::MDL_VERSION_INVALID),
     m_function_hash(),
-    m_resolve_resources( true)
+    m_mode( DEFAULT)
 {
 }
 
@@ -92,7 +68,7 @@ Mdl_function_definition::Mdl_function_definition(
     mi::Size index,
     const char* module_filename,
     const char* module_mdl_name,
-    bool resolve_resources)
+    Resource_mode mode)
   : m_tf( get_type_factory()),
     m_vf( get_value_factory()),
     m_ef( get_expression_factory()),
@@ -101,7 +77,7 @@ Mdl_function_definition::Mdl_function_definition(
     m_function_ident( function_ident),
     m_is_material( is_material),
     m_function_hash(),
-    m_resolve_resources( resolve_resources)
+    m_mode( mode)
 {
     m_module_mdl_name = module_mdl_name;
     m_module_db_name  = get_db_name( m_module_mdl_name);
@@ -144,7 +120,7 @@ Mdl_function_definition::Mdl_function_definition(
         /*create_direct_calls*/ false,
         m_module_mdl_name.c_str(),
         m_prototype_tag,
-        m_resolve_resources,
+        m_mode,
         /*user_modules_seen*/ nullptr);
 
     // return type
@@ -389,7 +365,7 @@ const IExpression* Mdl_function_definition::get_body( DB::Transaction* transacti
         /*create_direct_calls*/ true,
         /*module_mdl_name*/ nullptr,
         m_prototype_tag,
-        m_resolve_resources,
+        m_mode,
         /*user_modules_seen*/ nullptr);
 
     mi::base::Handle<const IExpression> body_int(
@@ -449,7 +425,7 @@ const IExpression* Mdl_function_definition::get_temporary(
         /*create_direct_calls*/ true,
         /*module_mdl_name*/ nullptr,
         m_prototype_tag,
-        m_resolve_resources,
+        m_mode,
         /*user_modules_seen*/ nullptr);
 
     return converter.core_dag_node_to_int_expr( temporary, nullptr);
@@ -491,6 +467,7 @@ std::string Mdl_function_definition::get_thumbnail() const
     return DETAIL::lookup_thumbnail(
         m_module_filename,
         m_module_mdl_name,
+        m_since_version,
         m_simple_name,
         m_annotations.get(),
         archive_tool.get());
@@ -1276,113 +1253,106 @@ bool Mdl_function_definition::is_valid(
     return true;
 }
 
-namespace
+namespace {
+
+bool is_compatible_annotation_block(
+    const IExpression_factory* ef,
+    const IAnnotation_block* rhs,
+    const IAnnotation_block* lhs)
 {
-    bool is_compatible_annotation_block(
-        const IExpression_factory* ef,
-        const IAnnotation_block* rhs,
-        const IAnnotation_block* lhs)
-    {
-        if (lhs->get_size() != rhs->get_size())
+    if( lhs->get_size() != rhs->get_size())
+        return false;
+
+    for( mi::Size i = 0, n = rhs->get_size(); i < n; ++i) {
+
+        mi::base::Handle<const IAnnotation> lhs_anno( lhs->get_annotation( i));
+        mi::base::Handle<const IAnnotation> rhs_anno( rhs->get_annotation( i));
+
+        const char* lhs_anno_name = lhs_anno->get_name();
+        const char* rhs_anno_name = rhs_anno->get_name();
+        if( strcmp( lhs_anno_name, rhs_anno_name) != 0)
             return false;
 
-        // for now, annotations must match. this implies, that all annotations
-        // used by this definition that are part of the module the definition
-        // comes from, also still exist.
-        for (mi::Size i = 0, n = rhs->get_size(); i < n; ++i) {
+        mi::base::Handle<const IExpression_list> lhs_anno_args( lhs_anno->get_arguments());
+        mi::base::Handle<const IExpression_list> rhs_anno_args( rhs_anno->get_arguments());
 
-            mi::base::Handle<const IAnnotation> lhs_anno(lhs->get_annotation(i));
-            mi::base::Handle<const IAnnotation> rhs_anno(rhs->get_annotation(i));
-
-            const char* lhs_anno_name = lhs_anno->get_name();
-            const char* rhs_anno_name = rhs_anno->get_name();
-            if (strcmp(lhs_anno_name, rhs_anno_name) != 0)
-                return false;
-
-            mi::base::Handle<const IExpression_list> lhs_anno_args(lhs_anno->get_arguments());
-            mi::base::Handle<const IExpression_list> rhs_anno_args(rhs_anno->get_arguments());
-
-            if (ef->compare(lhs_anno_args.get(), rhs_anno_args.get()) != 0)
-                return false;
-        }
-
-        return true;
+        if( ef->compare( lhs_anno_args.get(), rhs_anno_args.get()) != 0)
+            return false;
     }
+
+    return true;
+}
+
 } // anonymous
 
-bool Mdl_function_definition::is_compatible(const Mdl_function_definition& other) const
+bool Mdl_function_definition::is_compatible( const Mdl_function_definition& other) const
 {
-    if (m_semantic != other.m_semantic)
+    if( m_semantic != other.m_semantic)
         return false;
 
-    if (m_is_exported != other.m_is_exported)
+    if( m_is_exported != other.m_is_exported)
         return false;
 
-    if (m_is_declarative != other.m_is_declarative)
+    if( m_is_declarative != other.m_is_declarative)
         return false;
 
-    if (m_original_name != other.m_original_name)
+    if( m_original_name != other.m_original_name)
         return false;
 
-    if (m_tf->compare(m_return_type.get(), other.m_return_type.get()) != 0)
+    if( m_tf->compare( m_return_type.get(), other.m_return_type.get()) != 0)
         return false;
 
-    if (m_tf->compare(m_parameter_types.get(), other.m_parameter_types.get()) != 0)
+    if( m_tf->compare( m_parameter_types.get(), other.m_parameter_types.get()) != 0)
         return false;
 
-    if (m_ef->compare(m_defaults.get(), other.m_defaults.get()) != 0)
+    if( m_ef->compare( m_defaults.get(), other.m_defaults.get()) != 0)
         return false;
 
     // check annotations
-    if (!!m_annotations != !!other.m_annotations)
+    if( !!m_annotations != !!other.m_annotations)
         return false;
 
-    if (m_annotations) {
-        if (!is_compatible_annotation_block(
-            m_ef.get(), m_annotations.get(), other.m_annotations.get())) {
-            return false;
-        }
-    }
+    if( m_annotations && !is_compatible_annotation_block(
+            m_ef.get(), m_annotations.get(), other.m_annotations.get()))
+        return false;
 
     // check parameter annotations
-    if (!!m_parameter_annotations != !!other.m_parameter_annotations) {
+    if( !!m_parameter_annotations != !!other.m_parameter_annotations) {
         return false;
     }
 
-    if (m_parameter_annotations) {
-        if (m_parameter_annotations->get_size() != other.m_parameter_annotations->get_size())
+    if( m_parameter_annotations) {
+        if( m_parameter_annotations->get_size() != other.m_parameter_annotations->get_size())
             return false;
 
-        for (mi::Size i = 0, n = m_parameter_annotations->get_size(); i < n; ++i) {
-            const char* block_name = m_parameter_annotations->get_name(i);
-            if (!block_name)
+        for( mi::Size i = 0, n = m_parameter_annotations->get_size(); i < n; ++i) {
+            const char* block_name = m_parameter_annotations->get_name( i);
+            if( !block_name)
                 return false;
 
             mi::base::Handle<const IAnnotation_block> param_block_anno(
-                m_parameter_annotations->get_annotation_block(block_name));
+                m_parameter_annotations->get_annotation_block( block_name));
 
             mi::base::Handle<const IAnnotation_block> other_param_block_anno(
-                other.m_parameter_annotations->get_annotation_block(block_name));
-            if (!other_param_block_anno)
+                other.m_parameter_annotations->get_annotation_block( block_name));
+            if( !other_param_block_anno)
                 return false; // no block with matching name
 
-            if (!is_compatible_annotation_block(
-                m_ef.get(), param_block_anno.get(), other_param_block_anno.get())) {
+            if( !is_compatible_annotation_block(
+                    m_ef.get(), param_block_anno.get(), other_param_block_anno.get())) {
                 return false;
             }
         }
     }
 
     // check return annotations
-    if (!!m_return_annotations != !!other.m_return_annotations)
+    if( !!m_return_annotations != !!other.m_return_annotations)
         return false;
 
-    if (m_return_annotations) {
-        if (!is_compatible_annotation_block(
-            m_ef.get(), m_return_annotations.get(), other.m_return_annotations.get())) {
-            return false;
-        }
-    }
+    if( m_return_annotations && !is_compatible_annotation_block(
+            m_ef.get(), m_return_annotations.get(), other.m_return_annotations.get()))
+        return false;
+
     return true;
 }
 
@@ -1467,11 +1437,11 @@ const SERIAL::Serializable* Mdl_function_definition::serialize(
     m_ef->serialize_annotation_block( serializer, m_annotations.get());
     m_ef->serialize_annotation_list( serializer, m_parameter_annotations.get());
     m_ef->serialize_annotation_block( serializer, m_return_annotations.get());
-    m_ef->serialize_list(serializer, m_enable_if_conditions.get());
+    m_ef->serialize_list( serializer, m_enable_if_conditions.get());
 
     SERIAL::write( serializer, m_enable_if_users);
     write( serializer, m_function_hash);
-    SERIAL::write( serializer, m_resolve_resources);
+    SERIAL::write( serializer, m_mode);
 
     return this + 1;
 }
@@ -1482,8 +1452,11 @@ SERIAL::Serializable* Mdl_function_definition::deserialize( SERIAL::Deserializer
 
     SERIAL::read( deserializer, &m_module_filename);
     m_module_filename = DISK::to_string( fs::u8path( m_module_filename));
+    // Container member names are not OS file system paths. Check the container itself.
+    std::string filename = is_container_member( m_module_filename.c_str())
+        ? get_container_filename( m_module_filename.c_str()) : m_module_filename;
     std::error_code ec;
-    if( !m_module_filename.empty() && !fs::exists( fs::u8path( m_module_filename), ec))
+    if( !filename.empty() && !fs::exists( fs::u8path( filename), ec))
         m_module_filename.clear();
 
     SERIAL::read( deserializer, &m_module_mdl_name);
@@ -1515,7 +1488,7 @@ SERIAL::Serializable* Mdl_function_definition::deserialize( SERIAL::Deserializer
 
     SERIAL::read( deserializer, &m_enable_if_users);
     read( deserializer, &m_function_hash);
-    SERIAL::read( deserializer, &m_resolve_resources);
+    SERIAL::read( deserializer, &m_mode);
 
     return this + 1;
 }

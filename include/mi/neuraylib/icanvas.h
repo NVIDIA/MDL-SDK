@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief Abstract interface for canvases
@@ -38,6 +14,7 @@ namespace mi {
 
 namespace neuraylib {
 
+class IColor_space;
 class ITile;
 
 /** \if IRAY_API \addtogroup mi_neuray_rendering
@@ -65,27 +42,31 @@ public:
 
     /// Returns the pixel type used by the canvas.
     ///
+    /// Never returns \c nullptr.
+    ///
     /// \see \ref mi_neuray_types for a list of supported pixel types
     virtual const char* get_type() const = 0;
 
     /// Returns the number of layers this canvas has.
     virtual Uint32 get_layers_size() const = 0;
 
-    /// Returns the gamma value.
+    /// Sets the color space.
     ///
-    /// The gamma value should be a positive number. Typical values are 2.2 for LDR pixel types, and
-    /// 1.0 for HDR pixel types.
+    /// This method just sets the color space. It does \em not change the pixel data itself.
     ///
-    /// The alpha channel (if present) is always linear.
-    virtual Float32 get_gamma() const = 0;
+    /// \return
+    ///           -  0: Success.
+    ///           - -1: Invalid parameters (\c nullptr).
+    ///
+    /// \see #get_color_space()
+    virtual Sint32 set_color_space( const IColor_space* color_space) = 0;
 
-    /// Sets the gamma value.
+    /// Returns the color space.
     ///
-    /// The alpha channel (if present) is always linear.
+    /// The returned color space is never \c nullptr.
     ///
-    /// \note This method just sets the gamma value. It does \em not change the pixel data itself.
-    virtual void set_gamma( Float32 gamma) = 0;
-
+    /// \see #set_color_space()
+    virtual const IColor_space* get_color_space() const = 0;
 };
 
 /// Abstract interface for a canvas represented by a rectangular array of tiles.

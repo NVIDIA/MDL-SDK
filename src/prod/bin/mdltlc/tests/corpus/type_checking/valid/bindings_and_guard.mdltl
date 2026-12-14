@@ -1,0 +1,7 @@
+// Copyright 2026 NVIDIA Corporation. All rights reserved.
+rules Bindings topdown {
+    import df;
+    diffuse_reflection_bsdf(tint, roughness) --> diffuse_reflection_bsdf(c, roughness)
+        if roughness >= 0.0
+        where c = tint * color(0.5);
+}

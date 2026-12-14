@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -36,14 +12,18 @@
 
 #include "image_image_api_impl.h"
 
+#include <sstream>
+
 #include <mi/base/handle.h>
 #include <mi/neuraylib/ibuffer.h>
 #include <mi/neuraylib/icanvas.h>
 #include <mi/neuraylib/iimage_plugin.h>
 #include <mi/neuraylib/imap.h>
+#include <mi/neuraylib/istring.h>
 #include <mi/neuraylib/version.h>
 
 #include <base/data/idata/i_idata_factory.h>
+#include <base/data/idata/idata_simple_impl.h>
 #include <base/hal/disk/disk_memory_reader_writer_impl.h>
 #include <base/lib/log/i_log_logger.h>
 #include <base/lib/log/i_log_utilities.h>
@@ -51,14 +31,133 @@
 
 #include "i_image.h"
 #include "i_image_access_canvas.h"
+#include "image_color_space_impl.h"
 
 namespace MI {
 
 namespace IMAGE {
 
+namespace {
+
+std::string get_prefix( mi::Size depth)
+{
+    return std::string( 4 * depth, ' ');
+}
+
+} // namespace
+
 Image_api_impl::Image_api_impl( IMAGE::Image_module* image_module)
   : m_image_module( image_module)
 {
+}
+
+mi::neuraylib::IColor_space* Image_api_impl::create_color_space(
+    const mi::Float32_2_struct& red_primary,
+    const mi::Float32_2_struct& green_primary,
+    const mi::Float32_2_struct& blue_primary,
+    const mi::Float32_2_struct& white_point,
+    mi::Float32 gamma,
+    mi::Float32 linear_bias,
+    const mi::Float32_2_struct& adaptation_white_point,
+    const char* origin_identifier) const
+{
+    return IMAGE::create_color_space(
+        red_primary,
+        green_primary,
+        blue_primary,
+        white_point,
+        gamma,
+        linear_bias,
+        adaptation_white_point,
+        origin_identifier);
+}
+
+mi::neuraylib::IColor_space* Image_api_impl::create_color_space(
+    const char* origin_identifier) const
+{
+    return IMAGE::create_color_space( origin_identifier);
+}
+
+mi::neuraylib::IColor_space* Image_api_impl::create_color_space( mi::Float32 gamma) const
+{
+    return IMAGE::create_color_space( gamma);
+}
+
+mi::Float32 Image_api_impl::project_to_gamma(
+    const mi::neuraylib::IColor_space* color_space) const
+{
+    return IMAGE::project_to_gamma( color_space);
+}
+
+mi::neuraylib::IColor_space* Image_api_impl::clone_color_space(
+    const mi::neuraylib::IColor_space* source) const
+{
+    return IMAGE::clone_color_space( source);
+}
+
+mi::Sint32 Image_api_impl::assign_color_space_from_to(
+    const mi::neuraylib::IColor_space* source, mi::neuraylib::IColor_space* target) const
+{
+    if( !source || !target)
+        return -1;
+
+    target->set_red_primary( source->get_red_primary());
+    target->set_green_primary( source->get_green_primary());
+    target->set_blue_primary( source->get_blue_primary());
+    target->set_white_point( source->get_white_point());
+    target->set_gamma( source->get_gamma());
+    target->set_linear_bias( source->get_linear_bias());
+    target->set_adaptation_white_point( source->get_adaptation_white_point());
+    target->set_origin_identifier( source->get_origin_identifier());
+    return 0;
+}
+
+mi::Sint32 Image_api_impl::compare_color_spaces(
+    const mi::neuraylib::IColor_space* lhs,
+    const mi::neuraylib::IColor_space* rhs,
+    mi::Float32 epsilon) const
+{
+    return IMAGE::compare_color_spaces( lhs, rhs, epsilon);
+}
+
+const mi::IString* Image_api_impl::dump_color_space(
+    const mi::neuraylib::IColor_space* color_space, const char* name, mi::Size depth) const
+{
+    if( !color_space)
+        return nullptr;
+
+    std::ostringstream s;
+    if( name)
+        s << "Color_space " << name << " = ";
+    s << "{\n";
+
+    std::string prefix = get_prefix( depth + 1);
+    mi::Float32_2_struct red_primary = color_space->get_red_primary();
+    mi::Float32_2_struct green_primary = color_space->get_green_primary();
+    mi::Float32_2_struct blue_primary = color_space->get_blue_primary();
+    mi::Float32_2_struct white_point = color_space->get_white_point();
+    mi::Float32_2_struct adaptation_white_point = color_space->get_adaptation_white_point();
+
+    s << prefix << "Float32<2> red_primary = ("
+      << red_primary.x << ", " << red_primary.y << ");\n";
+    s << prefix << "Float32<2> green_primary = ("
+      << green_primary.x << ", " << green_primary.y << ");\n";
+    s << prefix << "Float32<2> blue_primary = ("
+      << blue_primary.x << ", " << blue_primary.y << ");\n";
+    s << prefix << "Float32<2> white_point = ("
+      << white_point.x << ", " << white_point.y << ");\n";
+    s << prefix << "Float32 gamma = " << color_space->get_gamma() << ";\n";
+    s << prefix << "Float32 linear_bias = " << color_space->get_linear_bias() << ";\n";
+    s << prefix << "Float32<2> adaptation_white_point = ("
+      << adaptation_white_point.x << ", " << adaptation_white_point.y << ");\n";
+    s << prefix << "String origin_identifier = ";
+    if( const char* origin_identifier = color_space->get_origin_identifier())
+        s << '"' << origin_identifier << '"';
+    else
+        s << "(unset)";
+    s << ";\n" << get_prefix( depth) << '}';
+
+    return new IDATA::String_impl( s.str().c_str());
 }
 
 mi::neuraylib::ITile* Image_api_impl::create_tile(
@@ -73,47 +172,28 @@ mi::neuraylib::ITile* Image_api_impl::create_tile(
     return m_image_module->create_tile( pixel_type_enum, width, height);
 }
 
+mi::neuraylib::ITile* Image_api_impl::clone_tile( const mi::neuraylib::ITile* tile) const
+{
+    if( !tile)
+        return nullptr;
+
+    return m_image_module->clone_tile( tile);
+}
+
 mi::neuraylib::ICanvas* Image_api_impl::create_canvas(
     const char* pixel_type,
     mi::Uint32 width,
     mi::Uint32 height,
     mi::Uint32 layers,
     bool is_cubemap,
-    mi::Float32 gamma) const
+    const mi::neuraylib::IColor_space* color_space) const
 {
-    const IMAGE::Pixel_type pixel_type_enum = IMAGE::convert_pixel_type_string_to_enum( pixel_type);
+    IMAGE::Pixel_type pixel_type_enum = IMAGE::convert_pixel_type_string_to_enum( pixel_type);
     if( pixel_type_enum == IMAGE::PT_UNDEF)
         return nullptr;
 
     return m_image_module->create_canvas(
-        pixel_type_enum, width, height, layers, is_cubemap, gamma);
-}
-
-mi::neuraylib::ICanvas_cuda* Image_api_impl::create_canvas_cuda(
-    mi::Sint32 cuda_device_id,
-    const char* pixel_type,
-    mi::Uint32 width,
-    mi::Uint32 height,
-    mi::Uint32 layers,
-    mi::Float32 gamma) const
-{
-    ASSERT( M_IMAGE, !"not implemented by this implementation");
-    return nullptr;
-}
-
-mi::IArray* Image_api_impl::create_mipmap(
-    const mi::neuraylib::ICanvas* canvas, mi::Float32 gamma) const
-{
-    ASSERT( M_IMAGE, !"not implemented by this implementation");
-    return nullptr;
-}
-
-mi::neuraylib::ITile* Image_api_impl::clone_tile( const mi::neuraylib::ITile* tile) const
-{
-    if( !tile)
-        return nullptr;
-
-    return m_image_module->copy_tile( tile);
+        pixel_type_enum, width, height, layers, is_cubemap, color_space);
 }
 
 mi::neuraylib::ICanvas* Image_api_impl::clone_canvas( const mi::neuraylib::ICanvas* canvas) const
@@ -121,7 +201,14 @@ mi::neuraylib::ICanvas* Image_api_impl::clone_canvas( const mi::neuraylib::ICanv
     if( !canvas)
         return nullptr;
 
-    return m_image_module->copy_canvas( canvas);
+    return m_image_module->clone_canvas( canvas);
+}
+
+mi::IArray* Image_api_impl::create_mipmap(
+    const mi::neuraylib::ICanvas* canvas, mi::Float32 gamma_override) const
+{
+    ASSERT( M_IMAGE, !"not implemented by this implementation");
+    return nullptr;
 }
 
 mi::Sint32 Image_api_impl::read_raw_pixels(
@@ -249,18 +336,7 @@ bool Image_api_impl::supports_format_for_encoding( const char* image_format) con
     return plugin != nullptr;
 }
 
-void Image_api_impl::adjust_gamma(
-    mi::neuraylib::ITile* tile, mi::Float32 old_gamma, mi::Float32 new_gamma) const
-{
-    m_image_module->adjust_gamma( tile, old_gamma, new_gamma);
-}
-
-void Image_api_impl::adjust_gamma( mi::neuraylib::ICanvas* canvas, mi::Float32 new_gamma) const
-{
-    m_image_module->adjust_gamma( canvas, new_gamma);
-}
-
-mi::neuraylib::ITile* Image_api_impl::convert(
+mi::neuraylib::ITile* Image_api_impl::convert_pixel_type(
     const mi::neuraylib::ITile* tile, const char* pixel_type) const
 {
     const IMAGE::Pixel_type pixel_type_enum = IMAGE::convert_pixel_type_string_to_enum( pixel_type);
@@ -270,7 +346,7 @@ mi::neuraylib::ITile* Image_api_impl::convert(
     return m_image_module->convert_tile( tile, pixel_type_enum);
 }
 
-mi::neuraylib::ICanvas* Image_api_impl::convert(
+mi::neuraylib::ICanvas* Image_api_impl::convert_pixel_type(
     const mi::neuraylib::ICanvas* canvas, const char* pixel_type) const
 {
     const IMAGE::Pixel_type pixel_type_enum = IMAGE::convert_pixel_type_string_to_enum( pixel_type);
@@ -278,6 +354,47 @@ mi::neuraylib::ICanvas* Image_api_impl::convert(
         return nullptr;
 
     return m_image_module->convert_canvas( canvas, pixel_type_enum);
+}
+
+mi::Sint32 Image_api_impl::convert_color_space(
+    mi::neuraylib::ITile* tile,
+    const mi::neuraylib::IColor_space* old_color_space,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    return m_image_module->convert_color_space(
+        tile, old_color_space, new_color_space, adapt_white_point);
+}
+
+mi::Sint32 Image_api_impl::convert_color_space(
+    mi::neuraylib::ICanvas* canvas,
+    const mi::neuraylib::IColor_space* old_color_space,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    return m_image_module->convert_color_space(
+        canvas, old_color_space, new_color_space, adapt_white_point);
+}
+
+mi::Sint32 Image_api_impl::convert_color_space(
+    mi::neuraylib::ICanvas* canvas,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    return m_image_module->convert_color_space( canvas, new_color_space, adapt_white_point);
+}
+
+mi::Sint32 Image_api_impl::convert_color_space(
+    mi::Float32* data,
+    mi::Size count,
+    mi::Size channels,
+    mi::Size stride,
+    const mi::neuraylib::IColor_space* old_color_space,
+    const mi::neuraylib::IColor_space* new_color_space,
+    bool adapt_white_point) const
+{
+    return m_image_module->convert_color_space(
+        data, count, channels, stride, old_color_space, new_color_space, adapt_white_point);
 }
 
 mi::Uint32 Image_api_impl::get_components_per_pixel( const char* pixel_type) const
@@ -310,6 +427,46 @@ mi::neuraylib::ITile* Image_api_impl::extract_channel(
     const mi::neuraylib::ITile* tile, const char* selector) const
 {
     return m_image_module->extract_channel( tile, selector);
+}
+
+mi::neuraylib::ICanvas_cuda* Image_api_impl::create_canvas_cuda(
+    mi::Sint32 cuda_device_id,
+    const char* pixel_type,
+    mi::Uint32 width,
+    mi::Uint32 height,
+    mi::Uint32 layers,
+    mi::Float32 gamma) const
+{
+    ASSERT( M_IMAGE, !"not implemented by this implementation");
+    return nullptr;
+}
+
+mi::neuraylib::ICanvas* Image_api_impl::deprecated_create_canvas(
+    const char* pixel_type,
+    mi::Uint32 width,
+    mi::Uint32 height,
+    mi::Uint32 layers,
+    bool is_cubemap,
+    mi::Float32 gamma) const
+{
+    const IMAGE::Pixel_type pixel_type_enum = IMAGE::convert_pixel_type_string_to_enum( pixel_type);
+    if( pixel_type_enum == IMAGE::PT_UNDEF)
+        return nullptr;
+
+    return m_image_module->create_canvas(
+        pixel_type_enum, width, height, layers, is_cubemap, gamma);
+}
+
+void Image_api_impl::deprecated_adjust_gamma(
+    mi::neuraylib::ITile* tile, mi::Float32 old_gamma, mi::Float32 new_gamma) const
+{
+    m_image_module->adjust_gamma( tile, old_gamma, new_gamma);
+}
+
+void Image_api_impl::deprecated_adjust_gamma(
+    mi::neuraylib::ICanvas* canvas, mi::Float32 new_gamma) const
+{
+    m_image_module->adjust_gamma( canvas, new_gamma);
 }
 
 mi::Sint32 Image_api_impl::start()

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -82,6 +58,11 @@ static void fill_default_cg_options(
         "true",
         "Enables unsafe math optimizations of the JIT code generator");
     options.add_option(
+        MDL_JIT_OPTION_ALLOW_FUSED_FP_OPS,
+        "true",
+        "Enables fused float point operations in the JIT code generator "
+        "if unsafe math optimizations are enabled");
+    options.add_option(
         MDL_JIT_OPTION_INLINE_AGGRESSIVELY,
         "false",
         "Instructs the JIT code generator to aggressively inline functions");
@@ -93,6 +74,15 @@ static void fill_default_cg_options(
         MDL_JIT_OPTION_DISABLE_EXCEPTIONS,
         "true",
         "Disable exception handling in the generated code");
+    options.add_option(
+        MDL_JIT_OPTION_FULL_DEBUG,
+        "false",
+        "Emit full debug information (Using DWARF, including debug info for libBSDF)");
+    options.add_option(
+        MDL_JIT_OPTION_TRAP_FP_EXCEPTIONS,
+        "false",
+        "Tag the generated module as built for FP-exception trapping "
+        "(emits a marker note in the object file)");
     options.add_option(
         MDL_JIT_OPTION_ENABLE_RO_SEGMENT,
         "false",
@@ -682,7 +672,7 @@ public:
                 tex->get_kind(),
                 tex->get_string_value(),
                 tex->get_selector(),
-                tex->get_gamma_mode(),
+                tex->get_color_space(),
                 tex->get_bsdf_data_kind(),
                 shape,
                 tag_value,
@@ -696,7 +686,7 @@ public:
                 v->get_kind(),
                 /*res_url=*/NULL,
                 /*res_sel=*/NULL,
-                IValue_texture::gamma_default,
+                /*color_space=*/m_lambda.get_value_factory()->get_cs_lin_rec709(),
                 IValue_texture::BDK_NONE,
                 IType_texture::TS_2D,
                 0,
@@ -837,12 +827,13 @@ IGenerated_code_lambda_function *Code_generator_jit::compile_into_const_function
     IAllocator        *alloc = get_allocator();
     Allocator_builder builder(alloc);
 
+    mi::base::Handle<MDL> compiler(lambda->get_compiler());
+
     mi::base::Handle<Generated_code_lambda_function> code(
-        builder.create<Generated_code_lambda_function>(m_jitted_code.get()));
+        builder.create<Generated_code_lambda_function>(
+            m_jitted_code.get(), compiler.get()));
 
     Generated_code_lambda_function::Lambda_res_manag res_manag(*code, /*resource_map=*/NULL);
-
-    mi::base::Handle<MDL> compiler(lambda->get_compiler());
 
     unsigned state_mapping = get_state_mapping(options);
 
@@ -938,14 +929,15 @@ IGenerated_code_lambda_function *Code_generator_jit::compile_into_switch_functio
     IAllocator        *alloc = get_allocator();
     Allocator_builder builder(alloc);
 
+    mi::base::Handle<MDL> compiler(lambda->get_compiler());
+
     Generated_code_lambda_function *code =
-        builder.create<Generated_code_lambda_function>(m_jitted_code.get());
+        builder.create<Generated_code_lambda_function>(
+            m_jitted_code.get(), compiler.get());
 
     Resource_attr_map map(lambda->get_resource_attribute_map());
     Generated_code_lambda_function::Lambda_res_manag res_manag(
         *code, &map);
-
-    mi::base::Handle<MDL> compiler(lambda->get_compiler());
 
     // switch functions are used in the core and for displacement, only in the later case
     // a texture handler is available
@@ -1195,15 +1187,16 @@ IGenerated_code_lambda_function *Code_generator_jit::compile_into_generic_functi
     IAllocator        *alloc = get_allocator();
     Allocator_builder builder(alloc);
 
+    mi::base::Handle<MDL> compiler(lambda->get_compiler());
+
     mi::base::Handle<Generated_code_lambda_function> code(
-        builder.create<Generated_code_lambda_function>(m_jitted_code.get()));
+        builder.create<Generated_code_lambda_function>(
+            m_jitted_code.get(), compiler.get()));
 
     Generated_code_lambda_function::Lambda_res_manag res_manag(*code, /*resource_map=*/NULL);
 
     // make sure, all registered resources are also known to the Lambda_res_manag
     res_manag.import_from_resource_attribute_map(&lambda->get_resource_attribute_map());
-
-    mi::base::Handle<MDL> compiler(lambda->get_compiler());
 
     // generic functions are for CPU only
     LLVM_code_generator code_gen(
@@ -1423,15 +1416,16 @@ IGenerated_code_executable *Code_generator_jit::compile_distribution_function_cp
     IAllocator        *alloc = get_allocator();
     Allocator_builder builder(alloc);
 
+    mi::base::Handle<MDL> compiler(dist_func->get_compiler());
+
     mi::base::Handle<Generated_code_lambda_function> code(
-        builder.create<Generated_code_lambda_function>(m_jitted_code.get()));
+        builder.create<Generated_code_lambda_function>(
+            m_jitted_code.get(), compiler.get()));
 
     Generated_code_lambda_function::Lambda_res_manag res_manag(*code, /*resource_map=*/NULL);
 
     // make sure, all registered resources are also known to the Lambda_res_manag
     res_manag.import_from_resource_attribute_map(&dist_func->get_resource_attribute_map());
-
-    mi::base::Handle<MDL> compiler(dist_func->get_compiler());
 
     LLVM_code_generator code_gen(
         m_jitted_code.get(),
@@ -2347,7 +2341,7 @@ Link_unit_jit::Link_unit_jit(
 , m_target_lang(target_language)
 , m_opt_pass_gate()
 , m_source_only_llvm_context()
-, m_code(create_code_object(jitted_code))
+, m_code(create_code_object(jitted_code, compiler))
 , m_code_gen(
     jitted_code,
     compiler,
@@ -2431,12 +2425,13 @@ Link_unit_jit::~Link_unit_jit()
 
 // Creates the code object to be used with this link unit.
 IGenerated_code_executable *Link_unit_jit::create_code_object(
-    Jitted_code *jitted_code)
+    Jitted_code *jitted_code,
+    MDL         *compiler)
 {
     Allocator_builder builder(get_allocator());
     switch (m_target_lang) {
     case ICode_generator::TL_NATIVE:
-        return builder.create<Generated_code_lambda_function>(jitted_code);
+        return builder.create<Generated_code_lambda_function>(jitted_code, compiler);
     case ICode_generator::TL_PTX:
         return builder.create<Generated_code_source>(
             get_allocator(), IGenerated_code_executable::CK_PTX);
@@ -2522,9 +2517,11 @@ void Link_unit_jit::update_resource_tag_map(
     for (size_t i = 0, n = lambda->get_resource_entries_count(); i < n; ++i) {
         Resource_tag_tuple const *e = lambda->get_resource_entry(i);
 
-        int old_tag = find_resource_tag(e->m_kind, e->m_url, e->m_selector);
+        int old_tag = find_resource_tag(
+            e->m_kind, e->m_url, e->m_selector, e->m_tex_shape, e->m_color_space);
         if (old_tag == 0) {
-            add_resource_tag_mapping(e->m_kind, e->m_url, e->m_selector, e->m_tag);
+            add_resource_tag_mapping(
+                e->m_kind, e->m_url, e->m_selector, e->m_tex_shape, e->m_color_space, e->m_tag);
         } else {
             MDL_ASSERT(old_tag == e->m_tag && "Tag mismatch in resource table");
         }
@@ -2535,13 +2532,18 @@ void Link_unit_jit::update_resource_tag_map(
 int Link_unit_jit::find_resource_tag(
     Resource_tag_tuple::Kind kind,
     char const               *url,
-    char const               *sel) const
+    char const               *sel,
+    IType_texture::Shape      tex_shape,
+    Resource_texture_color_space const &color_space) const
 {
     // linear search
     for (size_t i = 0, n = m_resource_tag_map.size(); i < n; ++i) {
         Resource_tag_tuple const &e = m_resource_tag_map[i];
 
-        if (e.m_kind== kind && strcmp(e.m_url, url) == 0 && strcmp(e.m_selector, sel) == 0) {
+        if (e.m_kind == kind &&
+            (kind != Resource_tag_tuple::RK_TEXTURE || e.m_tex_shape == tex_shape) &&
+            e.m_color_space == color_space &&
+            strcmp(e.m_url, url) == 0 && strcmp(e.m_selector, sel) == 0) {
             return e.m_tag;
         }
     }
@@ -2553,12 +2555,16 @@ void Link_unit_jit::add_resource_tag_mapping(
     Resource_tag_tuple::Kind kind,
     char const               *url,
     char const               *sel,
+    IType_texture::Shape      tex_shape,
+    Resource_texture_color_space const &color_space,
     int                      tag)
 {
     url = url != NULL ? Arena_strdup(m_arena, url) : NULL;
     sel = sel != NULL ? Arena_strdup(m_arena, sel) : NULL;
+    Resource_texture_color_space owned_color_space(m_arena, color_space);
 
-    m_resource_tag_map.push_back(Resource_tag_tuple(kind, url, sel, tag));
+    m_resource_tag_map.push_back(
+        Resource_tag_tuple(kind, url, sel, tag, owned_color_space, tex_shape));
 }
 
 // Access messages.

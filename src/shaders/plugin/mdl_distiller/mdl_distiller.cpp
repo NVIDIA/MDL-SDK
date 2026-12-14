@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -44,6 +20,7 @@
 #include "dist_rules_ue.h"
 #include "dist_rules_transmissive_pbr.h"
 #include "dist_rules_ovrtx.h"
+#include "dist_rules_ovrtx2.h"
 
 namespace MI {
 namespace DIST {
@@ -56,7 +33,8 @@ static const char* s_targets[] = {
     "specular_glossy",
     "ue4",
     "transmissive_pbr",
-    "ovrtx"
+    "ovrtx",
+    "ovrtx2"
 };
 
 /// Returns the dimension of an array.
@@ -563,14 +541,67 @@ const mi::mdl::IMaterial_instance* Mdl_distiller::distill(
         }
         break;
     }
+    case 6: // "ovrtx2"
+    {
+        log( mi::base::MESSAGE_SEVERITY_INFO, "Distilling to target 'ovrtx2'.");
+
+        // Preserve source order only for the temporary sheen-kind selector.
+        api.set_normalize_mixers(false);
+        Select_sheen_for_ovrtx2 select_sheen;
+        mi::base::Handle<const mi::mdl::IMaterial_instance> selected_sheen(
+            api.apply_rules(material_instance, select_sheen, event_handler, options, error));
+        CHECK_RESULT;
+        const bool use_microflake_sheen = selected_microflake_sheen(selected_sheen.get());
+
+        api.set_normalize_mixers(true);
+
+        Prepare_for_ovrtx2 prepare;
+        res = api.apply_rules(material_instance, prepare, event_handler, options, error);
+        CHECK_RESULT;
+
+        Collect_for_ovrtx2 collect;
+        res = api.apply_rules(res.get(), collect, event_handler, options, error);
+        CHECK_RESULT;
+
+        Wrap_carrier_for_ovrtx2 wrap_carrier;
+        res = api.apply_rules(res.get(), wrap_carrier, event_handler, options, error);
+        CHECK_RESULT;
+
+        if (use_microflake_sheen) {
+            Enable_microflake_base_for_ovrtx2 enable_microflake_base;
+            res = api.apply_rules(
+                res.get(), enable_microflake_base, event_handler, options, error);
+            CHECK_RESULT;
+        } else {
+            Disable_microflake_base_for_ovrtx2 disable_microflake_base;
+            res = api.apply_rules(
+                res.get(), disable_microflake_base, event_handler, options, error);
+            CHECK_RESULT;
+        }
+
+        Build_scattering_for_ovrtx2 build_scattering;
+        res = api.apply_rules(res.get(), build_scattering, event_handler, options, error);
+        CHECK_RESULT;
+
+        Finalize_material_for_ovrtx2 finalize_material;
+        res = api.apply_rules(res.get(), finalize_material, event_handler, options, error);
+        CHECK_RESULT;
+
+        if (use_microflake_sheen) {
+            Use_microflake_sheen_for_ovrtx2 use_microflake_sheen_rules;
+            res = api.apply_rules(
+                res.get(), use_microflake_sheen_rules, event_handler, options, error);
+            CHECK_RESULT;
+        }
+        break;
+    }
 
     } // end switch
 
 #undef CHECK_RESULT
 
     if (res.is_valid_interface()) {
-        res->retain();
-        return res.get();
+        return res.extract();
     }
 
     error = -3;

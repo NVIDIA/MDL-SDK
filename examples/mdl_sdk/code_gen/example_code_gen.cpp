@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/code_gen/example_code_gen.cpp
@@ -38,6 +14,7 @@
 
 #include "example_shared.h"
 
+using mi::examples::io::parse_number;
 using TD = mi::neuraylib::Target_function_description;  // only for readability
 
 /// The options parsed from the command-line.
@@ -81,6 +58,7 @@ public:
     bool m_use_derivatives = false;
     std::string m_num_texture_results = "16";
     bool m_dump_metadata = false;
+    bool m_enable_full_debug = false;
     bool m_adapt_normal = false;
     bool m_adapt_microfacet_roughness = false;
     bool m_export_requested_functions = false;
@@ -429,6 +407,8 @@ void code_gen(mi::neuraylib::INeuray* neuray, Options& options)
                 backend = mdl_backend_api->get_backend(mi::neuraylib::IMdl_backend_api::MB_CUDA_PTX);
             else if (options.m_backend == "llvm")
                 backend = mdl_backend_api->get_backend(mi::neuraylib::IMdl_backend_api::MB_LLVM_IR);
+            else if (options.m_backend == "native")
+                backend = mdl_backend_api->get_backend(mi::neuraylib::IMdl_backend_api::MB_NATIVE);
             else
                 exit_failure("Selected back-end '%s' is invalid or not supported.",
                     options.m_backend.c_str());
@@ -456,6 +436,11 @@ void code_gen(mi::neuraylib::INeuray* neuray, Options& options)
                 options.m_enable_spectral ? "on" : "off");
             backend->set_option("inline_aggressively",
                 options.m_inline_aggressively ? "on" : "off");
+            // Enables emission of full DWARF debug info. The HLSL/GLSL/PTX translators don't yet
+            // forward the debug info into their target text; on those back-ends
+            // the option is currently a no-op at the output level.
+            backend->set_option("enable_full_debug",
+                options.m_enable_full_debug ? "on" : "off");
             if (options.m_tex_direct_call) {
                 backend->set_option("tex_lookup_call_mode", "direct_call");
             }
@@ -560,7 +545,7 @@ void code_gen(mi::neuraylib::INeuray* neuray, Options& options)
             }
 
             // Serialization is not supported by the LLVM-IR backend.
-            if (options.m_backend != "llvm") {
+            if (options.m_backend != "llvm" && options.m_backend != "native") {
                 // If disabled, instance specific data is discarded. this makes sense for applications
                 // that use class compilation and reuse materials that only differ in their parameter
                 // set, meaning that they have the same hash and thereby the same generated code but
@@ -711,13 +696,16 @@ options:
                                 path(s) to the MDL search path.
   -o|--output <file>            Export the module to this file. Default: stdout
   -b|--backend <backend>        Select the back-end to generate code for. One of
-                                {DAG, GLSL, HLSL, PTX, LLVM}. Default: HLSL
+                                {DAG, GLSL, HLSL, PTX, LLVM, NATIVE}. Default: HLSL
   -e|--expr_path <path>         Add an MDL expression path to generate, like "surface.scattering".
                                 Defaults to a set of expression paths.
   -d|--derivatives              Generate code with derivative support.
   -i|--instance_compilation     Use instance compilation instead of class compilation.
   -t|--text_results <num>       Number of float4 texture result slots in the state. Default: 16
-  -M|--dump-meta-data           Print all generated meta data tables and state usages.
+  -M|--dump_meta_data           Print all generated meta data tables and state usages.
+  -g|--enable_full_debug        Emit full DWARF debug info into the JIT-compiled module.
+                                With --backend=native this causes the native
+                                disassembly to be interleaved with source-file:line comments.
   --ft                          Fold ternary operators when used on distribution functions.
   --fb                          Fold boolean parameters.
   --fe                          Fold enum parameters.
@@ -803,7 +791,8 @@ bool Options::parse(int argc, char* argv[])
                     std::cerr << "error: Argument for --max_const_data missing." << std::endl;
                     return false;
                 }
-                m_max_const_data = argv[++i];
+                m_max_const_data = std::to_string(
+                    parse_number<int>(argv[++i], "--max_const_data", 0));
             }
             else if (arg == "--lambda_return_mode")
             {
@@ -881,10 +870,13 @@ bool Options::parse(int argc, char* argv[])
                     std::cerr << "error: Argument for -t|--text_results missing." << std::endl;
                     return false;
                 }
-                m_num_texture_results = argv[++i];
+                m_num_texture_results = std::to_string(
+                    parse_number<unsigned>(argv[++i], "--text_results", 0));
             }
             else if (arg == "-M" || arg == "--dump_meta_data")
                 m_dump_metadata = true;
+            else if (arg == "-g" || arg == "--enable_full_debug")
+                m_enable_full_debug = true;
             else if (arg == "--distill")
             {
                 if (i == argc - 1)
@@ -920,9 +912,9 @@ bool Options::parse(int argc, char* argv[])
         }
 
         if (m_backend != "dag" && m_backend != "glsl" && m_backend != "hlsl" &&
-            m_backend != "ptx" && m_backend != "llvm")
+            m_backend != "ptx" && m_backend != "llvm" && m_backend != "native")
         {
-            std::cerr << "error: Back-end is missing or invalid." << std::endl;
+            std::cerr << "error: Invalid backend selected: '" << m_backend << "'." << std::endl;
             return false;
         }
 

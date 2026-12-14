@@ -1,0 +1,14 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Scanner_identifier_edges topdown {
+    import ::scanner::Keywordish;
+    import ::A:B::C;
+
+    ::scanner::Keywordish::match_rule(imported, where_value, option_name)
+        --> ::scanner::Keywordish::replacement(imported, where_value, option_name)
+        where
+            rules_token = importish + true_value + false_value + bottomupish + topdownish
+            coloned = ::A:B::C::value;
+}

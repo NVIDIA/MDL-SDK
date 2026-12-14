@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_JIT_LLVM_H
@@ -41,6 +17,7 @@
 #include <mdl/compiler/compilercore/compilercore_cstring_hash.h>
 #include <mdl/compiler/compilercore/compilercore_function_instance.h>
 #include <mdl/compiler/compilercore/compilercore_memory_arena.h>
+#include <mdl/compiler/compilercore/compilercore_promotion.h>
 #include <mdl/codegenerators/generator_code/generator_code_tools.h>
 #include <mdl/codegenerators/generator_code/generator_code_state_usage.h>
 
@@ -87,6 +64,7 @@ class Lambda_function;
 class LLVM_code_generator;
 class Distribution_function;
 class MDL;
+class Dwarf_helper;
 class MDL_runtime_creator;
 class MDL_JIT;
 
@@ -150,13 +128,21 @@ public:
     /// Returns true if optimization remarks are enabled.
     bool opt_remarks_enabled() const { return m_enable_opt_remarks; }
 
+    /// Returns the Dwarf_helper that indexes every JIT-loaded object
+    /// (symbol entries, DWARFContext, MDL marker flags). Used by the
+    /// native disassembler printer to resolve runtime addresses back to
+    /// their containing JIT object.
+    Dwarf_helper *get_dwarf_helper() const;
+
 private:
     /// Constructor.
     ///
     /// \param alloc               the allocator
+    /// \param enable_exceptions   True, if exception handling is enabled
     /// \param enable_opt_remarks  True, if optimization remarks are enabled
     explicit Jitted_code(
         mi::mdl::IAllocator *alloc,
+        bool                enable_exceptions,
         bool                enable_opt_remarks);
 
     /// Destructor.
@@ -763,8 +749,8 @@ public:
         return Expression_result(
             other.m_content,
             other.m_res_kind,
-            other.m_offs_kind, 
-            other.m_offset_res_llvm_type, 
+            other.m_offs_kind,
+            other.m_offset_res_llvm_type,
             other.m_offset_res_mdl_type);
     }
 
@@ -2270,42 +2256,63 @@ public:
     /// \returns the function suffix to use for this function, like "_2d"
     char const *get_sl_tex_type_func_suffix(IDefinition const *tex_func_def);
 
-    /// Possible promotion rules.
-    enum Promote_rules {
-        PR_NONE           = 0x0,  ///< Do nothing.
-        PR_ADD_ZERO_INT2  = 0x1,  ///< Add int2(0, 0).
-        PR_ADD_ZERO_FLOAT = 0x2,  ///< Add 0.0f.
-    };
-
-    /// If the given definition has the since flags set, find the latest MDL version.
+    /// If the given definition has the since flags set, find the latest, still valid overload
+    /// and compute the parameter transforms needed to call it with the arguments of \p idef.
+    ///
+    /// This reuses the parameter promotion rule table of the MDL core compiler itself.
+    ///
+    /// note that the JIT backend does not call BSDF/EDF/VDF distribution functions directly.
+    /// Any promotion that would require one of those, or a semantic change of the called function
+    /// (e.g. fresnel_layer() -> color_fresnel_layer()), is safely ignored: \p idef is returned
+    /// unchanged with an empty \p xforms in that case.
     ///
     /// \param[in]  idef     a function definition
-    /// \param[out] promote  bitset of promote rules if any
+    /// \param[out] xforms   the parameter transforms to apply if idef gets promoted;
+    ///                      empty if no (supported) promotion is necessary
     ///
-    /// \return idef if no promotion is necessary
+    /// \return idef, or the definition of the latest overload if a supported promotion
+    ///         was found
     static IDefinition const *promote_to_highest_version(
-        IDefinition const *idef,
-        unsigned          &promote);
+        IDefinition const    *idef,
+        Param_transform_vec  &xforms);
 
-    /// Add necessary default arguments depending on a promotion bitset.
+    /// Add the default-valued arguments requested by a set of parameter transforms.
     ///
-    /// \param ctx      current function context
-    /// \param promote  bitset of promote rules if any
-    /// \param args     arguments of the function call to create
+    /// promote_to_highest_version() only ever produces transforms that insert a constant
+    /// default value at the end of the parameter list (inserting at other positions, removing
+    /// parameters, or wrapping/unwrapping argument expressions is only needed for BSDF/EDF/VDF
+    /// related promotions, which are filtered out by promote_to_highest_version() already), so
+    /// this is all that needs to be supported here.
+    ///
+    /// \param xforms  the parameter transforms as computed by promote_to_highest_version()
+    /// \param args    arguments of the function call to create
     template<unsigned N>
     void add_promoted_arguments(
-        unsigned                            promote,
+        Param_transform_vec const           &xforms,
         llvm::SmallVector<llvm::Value *, N> &args)
     {
         Function_context &ctx = *this->m_ctx;
 
-        if (promote & PR_ADD_ZERO_INT2) {
-            // add a int2(0)
-            args.push_back(ctx.get_constant(m_type_mapper.get_int2_type(), 0));
-        }
-        if (promote & PR_ADD_ZERO_FLOAT) {
-            // add a 0.0f
-            args.push_back(ctx.get_constant(0.0f));
+        for (size_t i = 0, n = xforms.size(); i < n; ++i) {
+            switch (xforms[i].get_action()) {
+            case PA_INS_UV_TILE:
+                // insert int2 uv_tile = int2(0, 0)
+                args.push_back(ctx.get_constant(m_type_mapper.get_int2_type(), 0));
+                break;
+            case PA_INS_FRAME:
+                // insert float frame = 0.0
+                args.push_back(ctx.get_constant(0.0f));
+                break;
+            case PS_INS_ROUNDNESS:
+                // insert float roundness = 1.0
+                args.push_back(ctx.get_constant(1.0f));
+                break;
+            default:
+                // all other actions are BSDF/EDF/VDF related and must have already been
+                // filtered out by promote_to_highest_version()
+                MDL_ASSERT(!"unsupported parameter transform in JIT backend");
+                break;
+            }
         }
     }
 
@@ -2313,7 +2320,7 @@ public:
     ///
     /// \returns  true if function call arguments for the next call to be translated
     ///           are already available, false otherwise
-    /// 
+    ///
     bool has_argument_overrides() const;
 
     /// Determine number of overridden function call arguments.
@@ -2324,12 +2331,12 @@ public:
     /// Return the pre-computed argument value for a parameter index.
     ///
     /// \param index  index of the argument to return the parameter override for
-    /// 
+    ///
     /// \returns      the expression result for the argument for the given index
     Expression_result *argument_override(size_t index) const;
 
     /// Set the argument override for the next call to be translated.
-    /// 
+    ///
     /// This is required to correctly translate calls to expensive function when
     /// the mdl_init function is compiled to a loop to avoid excessive inlining. In
     /// that case, arguments to expensive function calls are prepared before the
@@ -4021,7 +4028,7 @@ private:
         llvm::BasicBlock::iterator &ii);
 
     /// Transitively walk over the uses of the given argument and mark any calls as DF calls,
-    /// storing the provided parameter index as "libbsdf.bsdf_param" or "libbsdf.edf_param" 
+    /// storing the provided parameter index as "libbsdf.bsdf_param" or "libbsdf.edf_param"
     /// or ... metadata.
     ///
     /// \param arg             the argument to be followed
@@ -4097,8 +4104,11 @@ private:
 
     /// Returns true if full debug information should be enabled.
     ///
-    /// \param enable_debug  Whether to enable full debug info. Can be overwritten.
-    static bool get_enable_full_debug(bool enable_debug);
+    /// \param options       The JIT options to consult.
+    /// \param enable_debug  Caller-supplied default; overridden by option / env if either is set.
+    static bool get_enable_full_debug(
+        Options_impl const &options,
+        bool               enable_debug);
 
     /// Get the optimization level from the options and environment.
     static unsigned get_opt_level_from_options(
@@ -4107,10 +4117,18 @@ private:
 
     /// Get the math options from the options and environment, returning the fast math option
     /// and setting the finite and reciprocal math in the given buffers.
+    ///
+    /// \param options             the options
+    /// \param finite_math         the finite math option to be set
+    /// \param reciprocal_math     the reciprocal math option to be set
+    /// \param allow_fused_fp_ops  the allow fused float point operations option to be set
+    ///
+    /// \returns the fast math option
     static bool get_math_options_from_options(
         Options_impl const &options,
-        bool *finite_math,
-        bool *reciprocal_math);
+        bool               &finite_math,
+        bool               &reciprocal_math,
+        bool               &allow_fused_fp_ops);
 
 private:
     /// The memory arena used to allocate context data on.
@@ -4221,6 +4239,9 @@ private:
     /// If true, reciprocal math transformations are enabled (i.e. a/b = a * 1/b).
     bool m_reciprocal_math;
 
+    /// If true, allow fused float point operations.
+    bool m_allow_fused_fp_ops;
+
     /// If true, fast-math transformations are enabled.
     bool m_fast_math;
 
@@ -4319,6 +4340,10 @@ private:
 
     /// If true, generate debug info for types only.
     bool m_enable_type_debug;
+
+    /// If true, the module is intended to be executed with FP exception
+    /// trapping enabled; emit a marker into the produced object file.
+    bool m_trap_fp_exceptions;
 
     /// If PTX mode is enabled, the SM_version we compile for.
     unsigned m_sm_version;

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Module-internal low-level utilities related to MDL scene
@@ -34,6 +10,7 @@
 
 #include "i_mdl_elements_type.h"
 #include "i_mdl_elements_utilities.h"
+#include "i_mdl_elements_resource_tag_tuple.h"
 
 #include <mi/mdl/mdl_types.h>
 #include <mi/mdl/mdl_values.h>
@@ -52,7 +29,7 @@
 #include <io/image/image/i_image.h>
 #include <io/scene/dbimage/i_dbimage.h>
 
-namespace mi { namespace mdl { class IArchive_tool; class IMDL_resource_reader; } }
+namespace mi { namespace mdl { class IArchive_tool; class IMDL_resource_element; class IMDL_resource_reader; } }
 
 namespace MI {
 
@@ -69,6 +46,7 @@ namespace DETAIL {
 ///
 /// \param module_filename      resolved module file name
 /// \param module_name          MDL name of the module
+/// \param module_version       MDL version of the module
 /// \param def_simple_name      MDL simple name of the definition
 /// \param annotations          annotations of the mdl definition
 /// \param archive_tool         to resolve thumbnails in archives
@@ -76,6 +54,7 @@ namespace DETAIL {
 std::string lookup_thumbnail(
     const std::string& module_filename,
     const std::string& module_name,
+    mi::neuraylib::Mdl_version module_version,
     const std::string& def_simple_name,
     const IAnnotation_block* annotations,
     mi::mdl::IArchive_tool* archive_tool);
@@ -128,7 +107,7 @@ DB::Tag core_texture_to_tag(
     const char* module_name,
     bool errors_are_warnings,
     mi::mdl::IType_texture::Shape shape,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const char* selector,
     bool shared,
     Execution_context* context);
@@ -142,6 +121,7 @@ DB::Tag core_volume_texture_to_tag(
     const char* module_filename,
     const char* module_name,
     bool errors_are_warnings,
+    const TEXTURE::Color_space& color_space,
     const char* selector,
     bool shared,
     Execution_context* context);
@@ -296,6 +276,11 @@ inline IType_struct::Predefined_id core_struct_id_to_int_struct_id(
             return IType_struct::SID_MATERIAL_GEOMETRY;
         case mi::mdl::IType_struct::SID_MATERIAL:
             return IType_struct::SID_MATERIAL;
+        case mi::mdl::IType_struct::SID_COLOR_SPACE:
+            return IType_struct::SID_COLOR_SPACE;
+        default:
+            ASSERT( M_SCENE, false);
+            return IType_struct::SID_USER;
     }
 
     ASSERT( M_SCENE, false);
@@ -319,6 +304,8 @@ inline mi::mdl::IType_struct::Predefined_id int_struct_id_to_core_struct_id(
             return mi::mdl::IType_struct::SID_MATERIAL_GEOMETRY;
         case IType_struct::SID_MATERIAL:
             return mi::mdl::IType_struct::SID_MATERIAL;
+        case IType_struct::SID_COLOR_SPACE:
+            return mi::mdl::IType_struct::SID_COLOR_SPACE;
     }
 
     ASSERT( M_SCENE, false);
@@ -497,7 +484,13 @@ private:
 class Resource_reader_impl : public mi::base::Interface_implement<mi::neuraylib::IReader>
 {
 public:
+    /// Constructor that accepts a reader.
     Resource_reader_impl( mi::mdl::IMDL_resource_reader* reader);
+
+    /// Constructor that accepts a resource element.
+    ///
+    /// The reader of the resource element is obtained lazily to avoid unnecessary I/O traffic.
+    Resource_reader_impl( const mi::mdl::IMDL_resource_element* element);
 
     // public API methods
 
@@ -542,7 +535,11 @@ public:
     mi::Sint64 lookahead( mi::Sint64 size, const char** buffer) const { return 0; }
 
 private:
-    mi::base::Handle<mi::mdl::IMDL_resource_reader> m_reader;
+    mi::mdl::IMDL_resource_reader* get_reader() const;
+
+    mutable mi::base::Handle<mi::mdl::IMDL_resource_reader> m_reader;
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> m_element;
+    mutable bool m_reader_opened = false;
 };
 
 /// Adapts mi::neuraylib::IReader to mi::mdl::Input_stream.

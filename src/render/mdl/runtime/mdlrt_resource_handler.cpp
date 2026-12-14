@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 ///
 /// \file
@@ -42,6 +18,28 @@
 namespace MI {
 namespace MDLRT {
 
+namespace {
+
+TEXTURE::Color_space convert_color_space(
+    mi::mdl::Resource_texture_color_space const& color_space)
+{
+    TEXTURE::Color_space result;
+    result.origin_identifier.clear();
+    result.red_primary = { color_space.red_primary[0], color_space.red_primary[1] };
+    result.green_primary = { color_space.green_primary[0], color_space.green_primary[1] };
+    result.blue_primary = { color_space.blue_primary[0], color_space.blue_primary[1] };
+    result.white_point = { color_space.white_point[0], color_space.white_point[1] };
+    result.gamma = color_space.gamma;
+    result.linear_bias = color_space.linear_bias;
+    result.adaptation_white_point = {
+        color_space.adaptation_white_point[0], color_space.adaptation_white_point[1] };
+    if (color_space.origin_identifier)
+        result.origin_identifier = color_space.origin_identifier;
+    return result;
+}
+
+} // anonymous namespace
+
 size_t Resource_handler::get_data_size() const
 {
     size_t size = sizeof(Texture_2d);
@@ -59,31 +57,32 @@ size_t Resource_handler::get_data_size() const
 }
 
 void Resource_handler::tex_init(
-    void                                *data,
-    mi::mdl::IType_texture::Shape       shape,
-    unsigned                            tag_v,
-    mi::mdl::IValue_texture::gamma_mode gamma,
-    void                               *ctx)
+    void                                         *data,
+    mi::mdl::IType_texture::Shape                shape,
+    unsigned                                     tag_v,
+    mi::mdl::Resource_texture_color_space const &source_color_space,
+    void                                        *ctx)
 {
     DB::Tag                         tag(tag_v);
     DB::Typed_tag<TEXTURE::Texture> typed_tag(tag);
+    TEXTURE::Color_space source = convert_color_space(source_color_space);
 
     switch (shape) {
     case mi::mdl::IType_texture::TS_2D:
-        new (data) Texture_2d(typed_tag, m_use_derivatives, (DB::Transaction *)ctx);
+        new (data) Texture_2d(typed_tag, m_use_derivatives, source, (DB::Transaction *)ctx);
         break;
     case mi::mdl::IType_texture::TS_3D:
-        new (data) Texture_3d(typed_tag, (DB::Transaction *)ctx);
+        new (data) Texture_3d(typed_tag, source, (DB::Transaction *)ctx);
         break;
     case mi::mdl::IType_texture::TS_CUBE:
-        new (data) Texture_cube(typed_tag, (DB::Transaction *)ctx);
+        new (data) Texture_cube(typed_tag, source, (DB::Transaction *)ctx);
         break;
     case mi::mdl::IType_texture::TS_PTEX:
         new (data) Texture_ptex(typed_tag, (DB::Transaction *)ctx);
         break;
     case mi::mdl::IType_texture::TS_BSDF_DATA:
         // handle like 3D texture
-        new (data) Texture_3d(typed_tag, (DB::Transaction *)ctx);
+        new (data) Texture_3d(typed_tag, source, (DB::Transaction *)ctx);
         break;
     }
 }
@@ -1043,13 +1042,14 @@ static inline mi::mdl::tct_spectral_sample rgb_to_spectral_ior(
     for (unsigned int i = 0; i < MDL_DF_SPECTRAL_SAMPLES; ++i)
     {
         // piecewise-linear spectrum for IOR assuming point samples at 435, 546, and 700 nm for blue, green, and red
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         const float lambda = lambdas.values[i];
         if (lambda > 546.0f) {
             const float t = std::min((lambda - 546.0f) *  float(1.0 / (700.0 - 546.0)), 1.0f);
-            s.values[i] = t * rgb[0] + (1.0f - t) * rgb[1];
+            s.values[i] = rgb[1] + t * (rgb[0] - rgb[1]);
         } else {
             const float t = std::max((lambda - 435.0f) *  float(1.0 / (546.0 - 435.0)), 0.0f);
-            s.values[i] = t * rgb[1] + (1.0f - t) * rgb[2];
+            s.values[i] = rgb[2] + t * (rgb[1] - rgb[2]);
         }
     }
     return s;

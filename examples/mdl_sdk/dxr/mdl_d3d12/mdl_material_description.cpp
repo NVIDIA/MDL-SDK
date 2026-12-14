@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "mdl_material_description.h"
@@ -350,8 +326,7 @@ namespace // anonymous
                 module_db_name->get_c_str());
         }
         db_name = module_db_name->get_c_str();
-        module->retain();
-        return module.get();
+        return module.extract();
     };
 
     struct function_call_data
@@ -667,8 +642,7 @@ namespace // anonymous
             }
         }
 
-        type->retain();
-        return type.get();
+        return type.extract();
     }
 
     mi::neuraylib::IValue* create_value_from_gltf(
@@ -830,8 +804,7 @@ namespace // anonymous
             break;
         }
 
-        value->retain();
-        return value.get();
+        return value.extract();
     }
 }
 
@@ -1031,7 +1004,11 @@ std::string Mdl_material_description::build_material_graph_NV_materials_mdl(
                         mi::base::Handle<mi::neuraylib::ITexture> new_texture(
                             sdk.get_transaction().create<mi::neuraylib::ITexture>("Texture"));
                         new_texture->set_image(resource_db_name.c_str());
-                        new_texture->set_gamma(gamma);
+                        // The legacy gamma value maps to cs_legacy (0.0), cs_lin_rec709
+                        // (1.0) or cs_g22_rec709 (2.2).
+                        mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+                            sdk.get_image_api().create_color_space(gamma));
+                        new_texture->set_color_space(color_space.get());
                         sdk.get_transaction().store(new_texture.get(), texture_db_name.c_str());
                     }
 
@@ -1660,7 +1637,11 @@ void Mdl_material_description::parameterize_gltf_support_material(
                 mi::base::Handle<mi::neuraylib::ITexture> new_texture(
                     t->create<mi::neuraylib::ITexture>("Texture"));
                 new_texture->set_image(image_name.c_str());
-                new_texture->set_gamma(gamma);
+                // The legacy gamma value maps to cs_legacy (0.0), cs_lin_rec709 (1.0)
+                // or cs_g22_rec709 (2.2).
+                mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+                    sdk.get_image_api().create_color_space(gamma));
+                new_texture->set_color_space(color_space.get());
                 t->store(new_texture.get(), texture_name.c_str());
             }
 
@@ -1949,6 +1930,15 @@ void Mdl_material_description::parameterize_gltf_support_material(
             add_texture(m_parameter_list.get(), "anisotropy_texture", anisotropy.anisotropy_texture, 1.0f);
         };
 
+        auto add_retroreflection = [&](
+            const mdl_d3d12::IScene_loader::Material::Model_data_materials_retroreflection& retroreflection)
+        {
+            add_float(m_parameter_list.get(), "retroreflection_factor",
+                retroreflection.retroreflection_factor);
+            add_texture(m_parameter_list.get(), "retroreflection_texture",
+                retroreflection.retroreflection_texture, 1.0f);
+        };
+
         // add the actual parameters to the parameter list
         add_texture(m_parameter_list.get(), "normal_texture",
             m_scene_material.normal_texture, 1.0f, true, m_scene_material.normal_scale_factor);
@@ -2030,6 +2020,7 @@ void Mdl_material_description::parameterize_gltf_support_material(
                 add_volume(m_scene_material.metallic_roughness.volume);
                 add_iridescence(m_scene_material.metallic_roughness.iridescence);
                 add_anisotropy(m_scene_material.metallic_roughness.anisotropy);
+                add_retroreflection(m_scene_material.metallic_roughness.retroreflection);
                 return;
             }
         }

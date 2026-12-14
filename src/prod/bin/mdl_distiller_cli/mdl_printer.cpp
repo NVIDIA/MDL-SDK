@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include <iostream>
@@ -51,6 +27,7 @@ using mi::neuraylib::IExpression_parameter;
 
 using mi::neuraylib::IFunction_definition;
 using mi::neuraylib::IMdl_configuration;
+using mi::neuraylib::IModule;
 
 using mi::neuraylib::IValue;
 using mi::neuraylib::IValue_compound;
@@ -359,6 +336,100 @@ static std::string drop_module_prefix(std::string qualified_name)
     return std::string(qualified_name, last_scope + 2);
 }
 
+bool Mdl_printer::use_color_space_syntax() const
+{
+    return m_options != NULL &&
+        (m_options->export_spec == mdl_spec_auto ||
+         m_options->export_spec >= mdl_spec_1_12);
+}
+
+bool Mdl_printer::is_color_space_value(IValue_struct const *value) const
+{
+    Handle<IType_struct const> type(value->get_type());
+    return type->get_predefined_id() == IType_struct::SID_COLOR_SPACE;
+}
+
+bool Mdl_printer::is_usable_color_space_origin(char const *origin) const
+{
+    if (origin == NULL || origin[0] != ':' || origin[1] != ':')
+        return false;
+
+    std::string const module_name = get_module_from_qualified_name(origin);
+    if (module_name.empty())
+        return false;
+
+    // Standard color-space constants are always exported by the built-in module.
+    if (module_name == "::color_space")
+        return true;
+
+    // The generated module can only refer to constants exported by other modules.
+    if (m_mdl_factory == NULL || m_transaction == NULL)
+        return false;
+
+    Handle<IString const> db_module_name(m_mdl_factory->get_db_module_name(module_name.c_str()));
+    if (!db_module_name)
+        return false;
+
+    Handle<IModule const> module(
+        m_transaction->access<IModule>(db_module_name->get_c_str()));
+    if (!module)
+        return false;
+
+    Handle<mi::neuraylib::IValue_list const> constants(module->get_constants());
+    if (!constants)
+        return false;
+    Handle<IValue const> constant(constants->get_value(origin));
+    if (!constant)
+        return false;
+
+    Handle<IValue_struct const> color_space(constant->get_interface<IValue_struct>());
+    return color_space && is_color_space_value(color_space.get());
+}
+
+void Mdl_printer::print_struct_value(
+    IValue_struct const *value, std::string const &path_prefix)
+{
+    Handle<IType_struct const> struct_type(value->get_type());
+    if (is_color_space_value(value)) {
+        char const *origin = value->get_origin_identifier();
+        if (is_usable_color_space_origin(origin)) {
+            m_out << origin;
+            return;
+        }
+    }
+
+    m_out << struct_type->get_symbol() << '(';
+    mi::Size const n = value->get_size();
+    for (mi::Size i = 0; i < n; ++i) {
+        Handle<IValue const> element(value->get_value(i));
+        if (i > 0)
+            m_out << ',';
+        print_value(element.get(), dot_sep(path_prefix, struct_type->get_field_name(i)));
+    }
+    m_out << ')';
+}
+
+void Mdl_printer::analyze_struct_value(
+    IValue_struct const *value, std::string const &path_prefix)
+{
+    Handle<IType_struct const> struct_type(value->get_type());
+    if (is_color_space_value(value)) {
+        set_min_mdl_version(mdl_spec_1_12);
+        char const *origin = value->get_origin_identifier();
+        if (is_usable_color_space_origin(origin)) {
+            add_identifier(origin);
+            return;
+        }
+    }
+
+    add_identifier(struct_type->get_symbol());
+    mi::Size const n = value->get_size();
+    for (mi::Size i = 0; i < n; ++i) {
+        Handle<IValue const> element(value->get_value(i));
+        analyze_value(element.get(), path_prefix);
+    }
+}
+
 /// Mdl_printer Constructor.
 Mdl_printer::Mdl_printer(
     INeuray* neuray,
@@ -376,6 +447,7 @@ Mdl_printer::Mdl_printer(
     : m_neuray(neuray)
     , m_mdl_factory(mdl_factory)
     , m_expr_factory(expr_factory)
+    , m_value_factory(expr_factory ? expr_factory->get_value_factory() : nullptr)
     , m_out(out)
     , m_options(options)
     , m_target(target)
@@ -836,12 +908,18 @@ void Mdl_printer::print_value(IValue const *value, std::string const &path_prefi
             if (is_normal_map_path(path_prefix))
             {
                 m_out << type << "(::base::tangent_space_normal_texture("
-                    << "texture: texture_2d(\"" << texname << "\", tex::gamma_linear)))";
+                    << "texture: texture_2d(\"" << texname << "\", "
+                    << (use_color_space_syntax()
+                        ? "::color_space::cs_lin_rec709" : "::tex::gamma_linear")
+                    << ")))";
             }
             else
             {
                 m_out << type << "(::base::file_texture("
-                    << "texture: texture_2d(\"" << texname << "\", tex::gamma_linear), "
+                    << "texture: texture_2d(\"" << texname << "\", "
+                    << (use_color_space_syntax()
+                        ? "::color_space::cs_lin_rec709" : "::tex::gamma_linear")
+                    << "), "
                     << "mono_source: ::base::mono_average)."
                     << (type == "float" ? "mono" : "tint") << ")";
             }
@@ -1042,21 +1120,7 @@ void Mdl_printer::print_value(IValue const *value, std::string const &path_prefi
     {
         Handle<IValue_struct const> s(value->get_interface<IValue_struct const>());
         mdl_assert(s.is_valid_interface());
-
-        Handle<const IType_struct> struct_type(s->get_type());
-        const char* struct_name = struct_type->get_symbol();
-        m_out << struct_name << '(';
-        mi::Size n = s->get_size();
-        for (mi::Size i = 0; i < n; ++i) {
-            Handle<const IValue> elem(s->get_value(i));
-            char const *sel_name = struct_type->get_field_name(i);
-            if ( i > 0) {
-                m_out << ',';
-            }
-            print_value(elem.get(), dot_sep(path_prefix, sel_name)); // FIXME: Is path creation 
-                                                                     //        correct?
-        }
-        m_out << ')';
+        print_struct_value(s.get(), path_prefix);
         break;
     }
 
@@ -1080,24 +1144,44 @@ void Mdl_printer::print_value(IValue const *value, std::string const &path_prefi
         Handle<const IType_texture> texture_type(val_texture->get_type());
         print_type(texture_type.get());
         m_out << '(';
-        Handle<const mi::neuraylib::ITexture> tex(
-            m_transaction->access<mi::neuraylib::ITexture>(val_texture->get_value()));
-        if (tex.is_valid_interface()) {
-            const char *url = val_texture->get_file_path();
-            if (url != NULL) {
-                m_out << '\"' << url << '\"';
-            } else {
+        bool has_resource = false;
+        char const *url = val_texture->get_file_path();
+        if (url != NULL) {
+            m_out << '\"' << url << '\"';
+            has_resource = true;
+        } else if (m_transaction != NULL) {
+            Handle<mi::neuraylib::ITexture const> tex(
+                m_transaction->access<mi::neuraylib::ITexture>(val_texture->get_value()));
+            if (tex) {
                 Handle<const mi::neuraylib::IImage> img(
                     m_transaction->access<mi::neuraylib::IImage>(tex->get_image()));
                 // TODO add uvtile/animated texture support
                 m_out << '\"' << strip_path(m_neuray, img->get_filename(0, 0)) << '\"';
+                has_resource = true;
             }
-            float gamma = tex->get_gamma();
-            if (gamma == 1.0) {
-                m_out << ", gamma: ::tex::gamma_linear";
+        }
+        if (has_resource) {
+            if (use_color_space_syntax()) {
+                Handle<IValue_struct const> color_space(val_texture->get_color_space());
+                m_out << ", color_space: ";
+                print_struct_value(color_space.get(), dot_sep(path_prefix, "color_space"));
+            } else {
+                Handle<IValue_struct const> color_space(val_texture->get_color_space());
+                mdl_assert(m_value_factory);
+                mi::Float32 gamma = m_value_factory->project_to_gamma(color_space.get());
+                if (gamma == 1.0f) {
+                    m_out << ", gamma: ::tex::gamma_linear";
+                }
+                if (gamma == 2.2f) {
+                    m_out << ", gamma: ::tex::gamma_srgb";
+                }
             }
-            if ( gamma == 2.2) {
-                m_out << ", gamma: ::tex::gamma_srgb";
+            char const *selector = val_texture->get_selector();
+            IType_texture::Shape const shape = texture_type->get_shape();
+            if (selector != NULL && selector[0] != '\0' &&
+                (shape == IType_texture::TS_2D || shape == IType_texture::TS_3D))
+            {
+                m_out << ", selector: \"" << selector << '\"';
             }
         }
         m_out << ')';
@@ -1486,6 +1570,14 @@ void Mdl_printer::analyze_value(IValue const *value, std::string const &path_pre
             for (auto &r : m_temporary_stack) {
                 m_baked_temporaries.insert(r);
             }
+            if (bakable_type(vt.get())) {
+                if (use_color_space_syntax()) {
+                    set_min_mdl_version(mdl_spec_1_12);
+                    add_identifier("::color_space::cs_lin_rec709");
+                } else {
+                    add_identifier("::tex::gamma_linear");
+                }
+            }
         }
     }
 
@@ -1577,16 +1669,7 @@ void Mdl_printer::analyze_value(IValue const *value, std::string const &path_pre
         Handle<IValue_struct const> s(value->get_interface<IValue_struct const>());
         mdl_assert(s.is_valid_interface());
 
-        Handle<const IType_struct> struct_type(s->get_type());
-
-        const char* struct_name = struct_type->get_symbol();
-        add_identifier(struct_name);
-
-        mi::Size n = s->get_size();
-        for (mi::Size i = 0; i < n; ++i) {
-            Handle<const IValue> elem(s->get_value(i));
-            analyze_value(elem.get(), path_prefix);
-        }
+        analyze_struct_value(s.get(), path_prefix);
         break;
     }
 
@@ -1595,11 +1678,21 @@ void Mdl_printer::analyze_value(IValue const *value, std::string const &path_pre
         Handle<const IValue_texture> val_texture(value->get_interface<const IValue_texture>());
         mdl_assert(val_texture.is_valid_interface());
 
-        Handle<const mi::neuraylib::ITexture> tex(
-            m_transaction->access<mi::neuraylib::ITexture>(val_texture->get_value()));
-        if (tex.is_valid_interface()) {
-            // Force ::tex module to be imported.
-            add_identifier( "::tex::gamma_linear");
+        bool has_resource = val_texture->get_file_path() != NULL;
+        if (!has_resource && m_transaction != NULL) {
+            char const *db_name = val_texture->get_value();
+            if (db_name != NULL) {
+                Handle<mi::neuraylib::ITexture const> texture(
+                    m_transaction->access<mi::neuraylib::ITexture>(db_name));
+                has_resource = texture.is_valid_interface();
+            }
+        }
+
+        if (has_resource && use_color_space_syntax()) {
+            Handle<IValue_struct const> color_space(val_texture->get_color_space());
+            analyze_struct_value(color_space.get(), dot_sep(path_prefix, "color_space"));
+        } else if (has_resource) {
+            add_identifier("::tex::gamma_linear");
         }
         break;
     }
@@ -1882,6 +1975,10 @@ void Mdl_printer::print_prolog()
 
     case mdl_spec_1_11:
         m_out << "mdl 1.11;\n";
+        break;
+
+    case mdl_spec_1_12:
+        m_out << "mdl 1.12;\n";
         break;
 
     default:

@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 macro(CUDA_MESSAGE HEADER)
@@ -102,8 +78,8 @@ function(FIND_CUDA_EXT)
             cuda_message("The dependency 'CUDA' could not be resolved (libraries).")
         endif()
 
-        list(APPEND _CUDA_LIBS ${_CUDA_LIB})
-        list(APPEND _CUDA_LIBS ${_CUDART_LIB})
+        set(_CUDA_DRIVER_LIBS ${_CUDA_LIB})
+        set(_CUDART_STATIC_LIBS ${_CUDART_LIB})
 
     else()
 
@@ -133,19 +109,21 @@ function(FIND_CUDA_EXT)
             cuda_message("The dependency 'CUDA' could not be resolved (libraries).")
         endif()
 
-        list(APPEND _CUDA_LIBS ${_CUDA_SO})
-        list(APPEND _CUDA_LIBS ${_CUDART_A})
-        list(APPEND _CUDA_LIBS -lrt)
+        set(_CUDA_DRIVER_LIBS ${_CUDA_SO})
+        set(_CUDART_STATIC_LIBS ${_CUDART_A} -lrt)
 
         if(MACOSX)
-            list(APPEND _CUDA_LIBS "-F${_CUDA_SDK_DIR}/lib/stubs -Xlinker -framework -Xlinker CUDA")
+            list(APPEND _CUDA_DRIVER_LIBS "-F${_CUDA_SDK_DIR}/lib/stubs -Xlinker -framework -Xlinker CUDA")
         endif()
 
     endif()
 
     # store paths that are later used in add_cuda.cmake
     set(MDL_DEPENDENCY_CUDA_INCLUDE ${_CUDA_INCLUDE} CACHE INTERNAL "cuda headers")
-    set(MDL_DEPENDENCY_CUDA_LIBS ${_CUDA_LIBS} CACHE INTERNAL "cuda libs")
+    set(MDL_DEPENDENCY_CUDART_STATIC_LIBS ${_CUDART_STATIC_LIBS}
+        CACHE INTERNAL "static cuda runtime libs")
+    set(MDL_DEPENDENCY_CUDA_LIBS ${_CUDART_STATIC_LIBS} ${_CUDA_DRIVER_LIBS}
+        CACHE INTERNAL "cuda driver and runtime libs")
 
     if(MDL_LOG_DEPENDENCIES)
         message(STATUS "[INFO] MDL_DEPENDENCY_CUDA_INCLUDE:              ${MDL_DEPENDENCY_CUDA_INCLUDE}")

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -1144,11 +1120,11 @@ public:
         case IType::TK_TEXTURE:
             {
                 IType_texture const *res_tp = cast<IType_texture>(dst_tp);
-                // convert to texture with default gamma and selector ""
+                // Convert to a texture with the legacy color space and selector "".
                 return factory->create_texture(
                     res_tp,
                     m_value,
-                    IValue_texture::gamma_default,
+                    create_texture_color_space(*factory, IValue_texture::gamma_default),
                     /*selector=*/"",
                     /*tag_value=*/0,
                     /*tag_version=*/0);
@@ -1202,8 +1178,8 @@ public:
     /// Get the string value.
     char const *get_string_value() const MDL_FINAL { return m_string_value; }
 
-    /// Get the gamma mode.
-    gamma_mode get_gamma_mode() const MDL_FINAL { return m_gamma_mode; }
+    /// Get the color space.
+    IValue_struct const *get_color_space() const MDL_FINAL { return m_color_space; }
 
     /// Get the channel selector value of this texture.
     char const *get_selector() const MDL_FINAL { return m_selector; }
@@ -1222,7 +1198,7 @@ public:
     /// \param arena        the memory arena to store strings on
     /// \param type         the type of the texture
     /// \param value        the (string) value of the texture
-    /// \param gamma        the gamma value of the texture
+    /// \param color_space  the color space of the texture
     /// \param selector     the channel selector of the texture if any or ""
     /// \param tag_value    the tag value of the texture
     /// \param tag_version  the version of the tag
@@ -1230,13 +1206,13 @@ public:
         Memory_arena        *arena,
         IType_texture const *type,
         char const          *value,
-        gamma_mode          gamma,
+        IValue_struct const *color_space,
         char const          *selector,
         int                 tag_value,
         unsigned            tag_version)
     : Base(type)
     , m_string_value(Arena_strdup(*arena, value))
-    , m_gamma_mode(gamma)
+    , m_color_space(color_space)
     , m_tag_value(tag_value)
     , m_tag_version(tag_version)
     , m_bsdf_data_kind(BDK_NONE)
@@ -1248,16 +1224,18 @@ public:
     ///
     /// \param type         the type of the texture
     /// \param kind         the BSDF kind of the texture
+    /// \param color_space  the cached linear Rec. 709 color space of the texture
     /// \param tag_value    the tag value of the texture
     /// \param tag_version  the version of the tag
     explicit Value_texture(
         IType_texture const *type,
         Bsdf_data_kind      kind,
+        IValue_struct const *color_space,
         int                 tag_value,
         unsigned            tag_version)
     : Base(type)
     , m_string_value("")
-    , m_gamma_mode(gamma_linear)
+    , m_color_space(color_space)
     , m_tag_value(tag_value)
     , m_tag_version(tag_version)
     , m_bsdf_data_kind(kind)
@@ -1268,8 +1246,8 @@ public:
 private:
     /// The string value.
     char const *const m_string_value;
-    /// The gamma mode.
-    gamma_mode m_gamma_mode;
+    /// The color space.
+    IValue_struct const *const m_color_space;
     /// The tag value.
     int const m_tag_value;
     /// The tag version.
@@ -2908,6 +2886,9 @@ public:
         return NULL;
     }
 
+    /// Get the origin identifier of this struct value.
+    char const *get_origin_identifier() const MDL_FINAL { return m_origin_identifier; }
+
     /// Convert a value.
     IValue const *convert(
         IValue_factory *factory,
@@ -2942,11 +2923,18 @@ public:
         Memory_arena         *arena,
         IType_struct const   *type,
         IValue const * const values[],
-        size_t               size)
+        size_t               size,
+        char const           *origin_identifier)
     : Base(arena, type, values, size)
+    , m_origin_identifier(
+        origin_identifier != NULL ? Arena_strdup(*arena, origin_identifier) : NULL)
     {
         MDL_ASSERT(size == type->get_field_count());
     }
+
+private:
+    /// The fully-qualified name of the color-space constant represented, or NULL.
+    char const * const m_origin_identifier;
 };
 
 // ---------------------------------- value factory ----------------------------------
@@ -3180,10 +3168,17 @@ IValue const *Value_factory::create_color(
 IValue_struct const *Value_factory::create_struct(
     IType_struct const   *type,
     IValue const * const values[],
-    size_t               size)
+    size_t               size,
+    char const           *origin_identifier)
 {
     MDL_ASSERT(m_tf.is_owner(type) && "Type is not associated which this value factory");
-    IValue_struct *v = m_builder.create<Value_struct>(m_builder.get_arena(), type, values, size);
+    if (origin_identifier == NULL &&
+        type->get_predefined_id() == IType_struct::SID_COLOR_SPACE)
+    {
+        origin_identifier = m_color_space_origin_identifier;
+    }
+    IValue_struct *v = m_builder.create<Value_struct>(
+        m_builder.get_arena(), type, values, size, origin_identifier);
     std::pair<Value_table::iterator, bool> res = m_vt.insert(v);
     if (! res.second) {
         m_builder.get_arena()->drop(v);
@@ -3194,16 +3189,19 @@ IValue_struct const *Value_factory::create_struct(
 
 // Create a new texture value.
 IValue_texture const *Value_factory::create_texture(
-    IType_texture const            *type,
-    char const                     *value,
-    IValue_texture::gamma_mode     gamma,
-    char const                     *selector,
-    int                            tag_value,
-    unsigned                       tag_version)
+    IType_texture const *type,
+    char const          *value,
+    IValue_struct const *color_space,
+    char const          *selector,
+    int                 tag_value,
+    unsigned            tag_version)
 {
     MDL_ASSERT(value != NULL && "<NULL> textures are not allowed");
+    MDL_ASSERT(color_space != NULL && "textures must have a color space");
+    MDL_ASSERT(color_space->get_type()->get_predefined_id() == IType_struct::SID_COLOR_SPACE);
+    MDL_ASSERT(m_tf.is_owner(color_space->get_type()));
     IValue_texture *v = m_builder.create<Value_texture>(
-        m_builder.get_arena(), type, value, gamma, selector, tag_value, tag_version);
+        m_builder.get_arena(), type, value, color_space, selector, tag_value, tag_version);
     std::pair<Value_table::iterator, bool> res = m_vt.insert(v);
     if (!res.second) {
         m_builder.get_arena()->drop(v);
@@ -3212,16 +3210,17 @@ IValue_texture const *Value_factory::create_texture(
     return v;
 }
 
-// Create a new bsdf_data texture value.
+// Create a new bsdf_data texture value with the factory's cached linear Rec. 709 color space.
 IValue_texture const *Value_factory::create_bsdf_data_texture(
     IValue_texture::Bsdf_data_kind bsdf_data_kind,
     int                            tag_value,
     unsigned                       tag_version)
 {
     MDL_ASSERT(bsdf_data_kind != IValue_texture::BDK_NONE && "NONE kind is not allowed");
+    MDL_ASSERT(m_cs_lin_rec709 != NULL);
     IType_texture const *type = m_tf.create_texture(IType_texture::TS_BSDF_DATA);
     IValue_texture *v = m_builder.create<Value_texture>(
-        type, bsdf_data_kind, tag_value, tag_version);
+        type, bsdf_data_kind, m_cs_lin_rec709, tag_value, tag_version);
     std::pair<Value_table::iterator, bool> res = m_vt.insert(v);
     if (!res.second) {
         m_builder.get_arena()->drop(v);
@@ -3504,7 +3503,6 @@ IValue const *Value_factory::import(IValue const *value)
     case IValue::VK_ARRAY:
     case IValue::VK_RGB_COLOR:
     case IValue::VK_SPECTRUM:
-    case IValue::VK_STRUCT:
         {
             IValue_compound const *v = cast<IValue_compound>(value);
             IType_compound const *tp = cast<IType_compound>(m_tf.import(v->get_type()));
@@ -3515,6 +3513,19 @@ IValue const *Value_factory::import(IValue const *value)
                 values[i] = import(v->get_value(i));
             }
             return create_compound(tp, values.data(), count);
+        }
+    case IValue::VK_STRUCT:
+        {
+            IValue_struct const *v = cast<IValue_struct>(value);
+            IType_struct const  *tp = cast<IType_struct>(m_tf.import(v->get_type()));
+
+            size_t count = v->get_component_count();
+            Small_VLA<IValue const *, 8> values(get_allocator(), count);
+            for (size_t i = 0; i < count; ++i) {
+                values[i] = import(v->get_value(i));
+            }
+            // preserve the origin identifier across value factories
+            return create_struct(tp, values.data(), count, v->get_origin_identifier());
         }
     case IValue::VK_SPECTRAL_SAMPLE:
         {
@@ -3536,13 +3547,23 @@ IValue const *Value_factory::import(IValue const *value)
             IValue_texture const *v  = cast<IValue_texture>(value);
             IType_texture const  *tp =
                 static_cast<IType_texture const *>(m_tf.import(v->get_type()));
+            IValue_struct const *source_color_space = v->get_color_space();
+            MDL_ASSERT(source_color_space != NULL);
             if (tp->get_shape() == IType_texture::TS_BSDF_DATA) {
+                // The factory assigns its cached linear Rec. 709 color space.
                 return create_bsdf_data_texture(
-                    v->get_bsdf_data_kind(), v->get_tag_value(), v->get_tag_version());
+                    v->get_bsdf_data_kind(),
+                    v->get_tag_value(),
+                    v->get_tag_version());
 
             }
+            IValue_struct const *color_space =
+                cast<IValue_struct>(import(source_color_space));
             return create_texture(
-                tp, v->get_string_value(), v->get_gamma_mode(), v->get_selector(),
+                tp,
+                v->get_string_value(),
+                color_space,
+                v->get_selector(),
                 v->get_tag_value(), v->get_tag_version());
         }
     case IValue::VK_LIGHT_PROFILE:
@@ -3722,6 +3743,7 @@ Value_factory::Value_factory(Memory_arena &arena, Type_factory &tf)
 , m_builder(arena)
 , m_tf(tf)
 , m_vt(0, IValue_hash(), IValue_equal(), arena.get_allocator())
+, m_color_space_origin_identifier(NULL)
 // Note: the following values are allocated on an arena, no free is needed
 , m_bad_value(m_builder.create<Value_bad>(tf.create_error()))
 , m_true_value(m_builder.create<Value_bool>(tf.create_bool(), true))
@@ -3730,7 +3752,10 @@ Value_factory::Value_factory(Memory_arena &arena, Type_factory &tf)
     &arena, tf.create_spectral_sample(), create_float(0.0f)))
 , m_one_spectral_sample_value(m_builder.create<Value_spectral_sample>(
     &arena, tf.create_spectral_sample(), create_float(1.0f)))
+, m_cs_lin_rec709(NULL)
 {
+    // BSDF data tables are stored in linear Rec. 709. Keep one canonical value per factory.
+    m_cs_lin_rec709 = create_texture_color_space(*this, IValue_texture::gamma_linear);
 }
 
 static size_t hash_string(char const *s)
@@ -3769,8 +3794,11 @@ size_t Value_factory::IValue_hash::operator() (IValue const *value) const
             IValue_texture const *texture = cast<IValue_texture>(value);
             char const *s = texture->get_string_value();
             char const *c = texture->get_selector();
+            IValue_struct const *color_space = texture->get_color_space();
+            MDL_ASSERT(color_space != NULL);
             return
-                h + hash_string(s) + size_t(kind) * 3 + texture->get_gamma_mode() * 17391 +
+                h + hash_string(s) + size_t(kind) * 3 +
+                operator()(color_space) * 17391 +
                 hash_string(c) * 13 +
                 size_t(texture->get_tag_value()) * 9 + size_t(texture->get_tag_version()) * 5 +
                 texture->get_bsdf_data_kind() * 7;
@@ -3790,12 +3818,20 @@ size_t Value_factory::IValue_hash::operator() (IValue const *value) const
     case IValue::VK_RGB_COLOR:
     case IValue::VK_SPECTRUM:
     case IValue::VK_SPECTRAL_SAMPLE:
-    case IValue::VK_STRUCT:
         {
             IValue_compound const *c = cast<IValue_compound>(value);
             size_t ch = 0;
             for (size_t i = 0, size = c->get_component_count(); i < size; ++i) {
                 ch = ch * 5 + operator()(c->get_value(i));
+            }
+            return ch ^ h;
+        }
+    case IValue::VK_STRUCT:
+        {
+            IValue_struct const *s = cast<IValue_struct>(value);
+            size_t ch = 0;
+            for (size_t i = 0, size = s->get_component_count(); i < size; ++i) {
+                ch = ch * 5 + operator()(s->get_value(i));
             }
             return ch ^ h;
         }
@@ -3839,7 +3875,7 @@ bool Value_factory::IValue_equal::operator()(IValue const *a, IValue const *b) c
             IValue_texture const *rb = cast<IValue_texture>(b);
             if (ra->get_bsdf_data_kind() != rb->get_bsdf_data_kind())
                 return false;
-            if (ra->get_gamma_mode() != rb->get_gamma_mode())
+            if (ra->get_color_space() != rb->get_color_space())
                 return false;
             if (strcmp(ra->get_string_value(), rb->get_string_value()) != 0)
                 return false;
@@ -3870,7 +3906,6 @@ bool Value_factory::IValue_equal::operator()(IValue const *a, IValue const *b) c
     case IValue::VK_RGB_COLOR:
     case IValue::VK_SPECTRUM:
     case IValue::VK_SPECTRAL_SAMPLE:
-    case IValue::VK_STRUCT:
         {
             IValue_compound const *ca = cast<IValue_compound>(a);
             IValue_compound const *cb = cast<IValue_compound>(b);
@@ -3879,6 +3914,19 @@ bool Value_factory::IValue_equal::operator()(IValue const *a, IValue const *b) c
                 return false;
             for (size_t i = 0; i < size; ++i) {
                 if (! operator()(ca->get_value(i), cb->get_value(i)))
+                    return false;
+            }
+            return true;
+        }
+    case IValue::VK_STRUCT:
+        {
+            IValue_struct const *sa = cast<IValue_struct>(a);
+            IValue_struct const *sb = cast<IValue_struct>(b);
+            size_t size = sa->get_component_count();
+            if (size != sb->get_component_count())
+                return false;
+            for (size_t i = 0; i < size; ++i) {
+                if (! operator()(sa->get_value(i), sb->get_value(i)))
                     return false;
             }
             return true;

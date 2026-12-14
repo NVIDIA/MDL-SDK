@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Values of the MDL type system
@@ -37,7 +13,8 @@
 #include <mi/math/spectrum.h>
 #include <mi/math/vector.h>
 #include <mi/neuraylib/itype.h>
-#include <mi/neuraylib/version.h> // for MI_NEURAYLIB_DEPRECATED_ENUM_VALUE
+#include <mi/neuraylib/vector_typedefs.h>
+#include <mi/neuraylib/version.h>
 
 namespace mi {
 
@@ -49,6 +26,7 @@ namespace neuraylib {
 
 class IAnnotation;
 class IAnnotation_block;
+class IColor_space;
 
 /// The interface to MDL values.
 ///
@@ -190,6 +168,8 @@ public:
     virtual Sint32 set_index( Size index) = 0;
 
     /// Returns the string representation of this enum value.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_name() const = 0;
 
     /// Sets the enum value by string representation in linear time.
@@ -249,6 +229,8 @@ public:
     virtual const IType_string* get_type() const = 0;
 
     /// Returns the value.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_value() const = 0;
 
     /// Sets the value.
@@ -264,6 +246,8 @@ class IValue_string_localized : public
 public:
     /// Returns the original value of a localized string.
     /// While IValue_string::value() returns the translated string.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_original_value() const = 0;
 };
 
@@ -474,11 +458,15 @@ public:
 
     /// Returns a field by name in linear time.
     ///
+    /// \note This method clears a possibly set origin identifier.
+    ///
     /// \param name    The name of the field.
     /// \return        The value of the field, or \c nullptr if there is no such field.
     virtual IValue* get_field( const char* name) = 0;
 
     /// Returns a field by name in linear time.
+    ///
+    /// \note This method clears a possibly set origin identifier.
     ///
     /// \param name    The name of the field.
     /// \return        The value of the field, or \c nullptr if there is no such field.
@@ -503,6 +491,14 @@ public:
     ///                - -2: There is no such field of the given name.
     ///                - -3: Incorrect type of \p value.
     virtual Sint32 set_field( const char* name, IValue* value) = 0;
+
+    /// Returns the origin identifier of this struct value.
+    ///
+    /// For a color space struct value that is the initializer of a top-level constant declaration,
+    /// this is the fully-qualified name of that constant. Standard color spaces produced by
+    /// converting legacy texture gamma modes also return the corresponding constant name. Returns
+    /// \c nullptr for anonymous color spaces and all other struct values.
+    virtual const char* get_origin_identifier() const = 0;
 };
 
 /// Base class for resource values.
@@ -552,14 +548,23 @@ public:
     /// Returns the type of this value.
     virtual const IType_texture* get_type() const = 0;
 
-    /// Returns the gamma value of this texture.
+    /// Returns the color space of this texture.
     ///
-    /// \note: A gamma value of 0 corresponds to the default gamma value for the given texture
-    ///        kind.
-    virtual Float32 get_gamma() const = 0;
+    /// The returned value is never \c nullptr and its type has the predefined ID
+    /// #mi::neuraylib::IType_struct::SID_COLOR_SPACE.
+    ///
+    /// \see #mi::neuraylib::IColor_space
+    virtual const IValue_struct* get_color_space() const = 0;
 
     /// Returns the selector of this texture, or \c nullptr.
     virtual const char* get_selector() const = 0;
+
+    virtual bool is_loaded() const = 0;
+
+    // This method projects the color space returned by #get_color_space() onto a
+    // gamma-only representation as described by
+    // #mi::neuraylib::IImage_api::project_to_gamma().
+    virtual Float32 MI_NEURAYLIB_DEPRECATED_METHOD_17_1(get_gamma)() const = 0;
 };
 
 /// A light profile value.
@@ -573,6 +578,8 @@ public:
 
     /// Returns the type of this value.
     virtual const IType_light_profile* get_type() const = 0;
+
+    virtual bool is_loaded() const = 0;
 };
 
 /// A BSDF measurement value.
@@ -586,6 +593,8 @@ public:
 
     /// Returns the type of this value.
     virtual const IType_bsdf_measurement* get_type() const = 0;
+
+    virtual bool is_loaded() const = 0;
 };
 
 /// An invalid distribution function value.
@@ -910,6 +919,104 @@ public:
     ///       \em not base application logic on it.
     virtual const IString* dump(
         const IValue_list* list, const char* name, Size depth = 0) const = 0;
+
+    //@}
+    /// \name Functionality related to color spaces
+    //@{
+
+    /// Creates a color space value with the given properties.
+    ///
+    /// If the optional origin identifier is provided, then its module needs to be loaded in the
+    /// transaction associated with this factory, and needs to contain a matching color space
+    /// constant. Matching requires exact equality of all properties.
+    ///
+    /// \note This method is provided for convenience. The same result can be achieved by using
+    ///       #create_struct() and filling the fields and origin identifier manually.
+    ///
+    /// \param red_primary             The red primary chromaticity.
+    /// \param green_primary           The green primary chromaticity.
+    /// \param blue_primary            The blue primary chromaticity.
+    /// \param white_point             The normalization white point chromaticity.
+    /// \param gamma                   The gamma value.
+    /// \param linear_bias             The additive bias of the non-linear transfer-curve section.
+    /// \param adaptation_white_point  The white point chromaticity for chromatic adaptation.
+    /// \param origin_identifier       The optional fully-qualified MDL name of the color space
+    ///                                constant.
+    /// \return                        The requested color space value, or \c nullptr if
+    ///                                - \p origin_identifier is invalid,
+    ///                                - the corresponding module is not loaded,
+    ///                                - the constant does not exist or is not a color space, or
+    ///                                - the constant does not match the supplied properties.
+    virtual IValue_struct* create_color_space(
+        const Float32_2_struct& red_primary,
+        const Float32_2_struct& green_primary,
+        const Float32_2_struct& blue_primary,
+        const Float32_2_struct& white_point,
+        Float32 gamma,
+        Float32 linear_bias,
+        const Float32_2_struct& adaptation_white_point,
+        const char* origin_identifier = nullptr) const = 0;
+
+    /// Creates a color space value from a fully-qualified MDL color space name.
+    ///
+    /// The constant's module needs to be loaded in the transaction associated with this factory.
+    ///
+    /// \note This method is provided for convenience. The same result can be achieved by looking
+    ///       up the constant and cloning it.
+    ///
+    /// \param origin_identifier  The fully-qualified MDL name of the color space constant.
+    /// \return                   The requested color space value, or \c nullptr if
+    ///                           - \p origin_identifier is \c nullptr, empty, or invalid,
+    ///                           - the corresponding module is not loaded,
+    ///                           - the constant does not exist, or
+    ///                           - the constant is not of the predefined color space type.
+    virtual IValue_struct* create_color_space( const char* origin_identifier) const = 0;
+
+    /// Creates a color space value corresponding to a gamma-only representation.
+    ///
+    /// The gamma-only representation is converted as follows:
+    /// - 0.0f is mapped to \c cs_legacy,
+    /// - 1.0f is mapped to \c cs_lin_rec709,
+    /// - 2.2f is mapped to \c cs_g22_rec709, and
+    /// - any other value is mapped to a color space with that gamma value and the same
+    ///   primaries/whitepoint as \c cs_lin_rec709, without any linear bias.
+    ///
+    /// \param gamma   The gamma-only representation.
+    /// \return        The requested color space value.
+    ///
+    /// \see #project_to_gamma()
+    virtual IValue_struct* create_color_space( Float32 gamma) const = 0;
+
+    /// Converts a color space into a color space value.
+    ///
+    /// If the color space has an origin identifier, then its module needs to be loaded in the
+    /// transaction associated with this factory and needs to contain a matching color space
+    /// constant. Matching requires exact equality of all properties.
+    ///
+    /// \param color_space  The color space to convert.
+    /// \return             The converted color space value, or \c nullptr if \p color_space is
+    ///                     \c nullptr or its origin identifier cannot be validated.
+    virtual IValue_struct* convert_color_space( const IColor_space* color_space) const = 0;
+
+    /// Converts a color space value into a color space.
+    ///
+    /// \param color_space  The color space value to convert.
+    /// \return             The converted color space, or \c nullptr if \p color_space is
+    ///                     \c nullptr, malformed, or not of the predefined color space type.
+    virtual IColor_space* convert_color_space( const IValue_struct* color_space) const = 0;
+
+    /// Projects a color space value onto a gamma-only representation.
+    ///
+    /// The color space is projected as follows:
+    /// - \c nullptr, \c cs_metadata, and \c cs_legacy are mapped to 0.0f,
+    /// - color spaces with a non-zero linear bias are mapped to 2.2f, and
+    /// - any other color space is mapped to its embedded gamma value.
+    ///
+    /// \param color_space  The color space value to project. May be \c nullptr.
+    /// \return             The gamma-only representation.
+    ///
+    /// \see #create_color_space(mi::Float32)const
+    virtual Float32 project_to_gamma( const IValue_struct* color_space) const = 0;
 
     //@}
 };

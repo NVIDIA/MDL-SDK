@@ -1,0 +1,11 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Node_forms topdown {
+    material_surface(cond ? diffuse_reflection_bsdf(_, _) : diffuse_transmission_bsdf(_))
+        --> material_surface(diffuse_reflection_bsdf(color(1.0), 0.0));
+
+    lhs_alias ~ layer(base@bsdf, top(_))
+        --> lhs_alias.base[0].roughness;
+}

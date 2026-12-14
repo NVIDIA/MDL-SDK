@@ -1,0 +1,20 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Operators_and_literals bottomup {
+    value() --> result(
+        0,
+        077,
+        0x10,
+        .5,
+        1.,
+        2.0e+3,
+        "text\n")
+        if (a <= b) && (c >= d) || (e == f) || (g != h)
+        where
+            s0 = (1 << 2) + (4 >> 1) + (8 >>> 1)
+            s1 = pre++ + post-- + ++prefix + --legacy_prefix
+            s2 = (+u) + (-v) + (~w) + (!flag)
+            s3 = a & b ^ c | d;
+}

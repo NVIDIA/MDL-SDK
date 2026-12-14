@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_core/shared/example_shared.h
@@ -33,6 +9,14 @@
 #ifndef EXAMPLE_SHARED_H
 #define EXAMPLE_SHARED_H
 
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <locale>
+#include <sstream>
+#include <string>
+#include <type_traits>
 #include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
@@ -72,6 +56,56 @@ namespace mi
     typedef math::Vector<Float32, 4> Float32_4;
     typedef math::Vector_struct<Float32, 4> Float32_4_struct;
 }
+
+/// Parse a complete numeric command-line operand and enforce inclusive bounds.
+/// Report invalid input on stderr and exit with failure.
+template<class T>
+T parse_number(
+    const char* text,
+    const char* option,
+    T minimum = (std::numeric_limits<T>::lowest)(),
+    T maximum = (std::numeric_limits<T>::max)())
+{
+    static_assert(std::is_arithmetic<T>::value, "A numeric type is required");
+
+    std::istringstream input(text ? text : "");
+    input.imbue(std::locale::classic());
+    T value = T();
+
+    // Unsigned stream extraction would otherwise accept and wrap negative values.
+    bool valid = text && !(std::is_unsigned<T>::value && *text == '-')
+        && (input >> std::noskipws >> value)
+        && input.eof()
+        && value >= minimum
+        && value <= maximum;
+    // Avoid calling std::isfinite on integral types. Older Windows SDKs fail with an ambiguous
+    // overload (see https://github.com/microsoft/STL/pull/4537).
+    if constexpr (std::is_floating_point<T>::value)
+        valid = valid && std::isfinite(value);
+    if (valid)
+        return value;
+
+    std::cerr << "Invalid value '" << (text ? text : "") << "' for " << option
+              << ": expected " << (std::is_integral<T>::value ? "an integer" : "a finite number")
+              << " in [" << minimum << ", " << maximum << "].\n";
+    std::exit(EXIT_FAILURE);
+}
+
+/// Windows command lines use wide characters; numeric operands are ASCII.
+template<class T>
+T parse_number(
+    const wchar_t* text,
+    const char* option,
+    T minimum = (std::numeric_limits<T>::lowest)(),
+    T maximum = (std::numeric_limits<T>::max)())
+{
+    std::string narrow;
+    if (text)
+        for (; *text; ++text)
+            narrow += *text > 0 && *text <= 127 ? static_cast<char>(*text) : '?';
+    return parse_number<T>(narrow.c_str(), option, minimum, maximum);
+}
+
 
 /// Returns the value of the given environment variable.
 ///
@@ -1060,6 +1094,14 @@ public:
     Module_manager &get_module_manager()
     {
         return m_module_manager;
+    }
+
+    /// Load a module by name and return its IModule interface (refcount increased).
+    ///
+    /// \param module_name  the absolute name of the module to load
+    mi::mdl::IModule const *load_module(char const *module_name)
+    {
+        return m_mdl_compiler->load_module(m_msg_context, module_name, &m_module_manager);
     }
 
     /// Load some requires modules to make distilling work.

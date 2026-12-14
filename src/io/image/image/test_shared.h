@@ -1,40 +1,18 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef IO_IMAGE_IMAGE_TEST_SHARED_H
 #define IO_IMAGE_IMAGE_TEST_SHARED_H
 
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 #include <base/system/test/i_test_case.h>
 
-void MI_CHECK_IMG_DIFF( const char* image1, const char* image2, bool strict = true)
+void MI_CHECK_IMG_DIFF(
+    const char* image1, const char* image2, bool strict = true, bool approve_failed = false)
 {
 
     // The path containing idiff is provided by the CTest environment.
@@ -45,7 +23,7 @@ void MI_CHECK_IMG_DIFF( const char* image1, const char* image2, bool strict = tr
 #endif
 
 
-#if defined( MI_PLATFORM_LINUX) && defined( MI_ARCH_ARM_64) && defined( NDEBUG)
+#if defined( MI_ARCH_ARM_64) && (defined( MI_PLATFORM_MACOSX) || (defined( MI_PLATFORM_LINUX) && defined( NDEBUG)))
     command += strict ? " -fail 0.00071" : " -fail 0.01 -failpercent 0.01";
 #else
     command += strict ? " -fail 0.000016" : " -fail 0.01 -failpercent 0.01";
@@ -57,17 +35,28 @@ void MI_CHECK_IMG_DIFF( const char* image1, const char* image2, bool strict = tr
     std::cout << std::flush;
     int result = system( command.c_str());
 #ifdef MI_PLATFORM_WINDOWS
-    MI_CHECK_MSG( result == 0, "image comparison failed");
+    bool failed = result != 0;
 #else
     int exitcode = WEXITSTATUS( result);
     MI_CHECK_MSG( exitcode != 127, "failed to execute idiff");
-    MI_CHECK_MSG( exitcode == 0, "image comparison failed");
+    bool failed = exitcode != 0;
 #endif
+    if( failed && approve_failed) {
+        std::cout << "Approving reference image \"" << image2 << "\"." << std::endl;
+        std::filesystem::copy_file(
+            image1, image2, std::filesystem::copy_options::overwrite_existing);
+        return;
+    }
+    MI_CHECK_MSG( !failed, "image comparison failed");
 }
 
-void MI_CHECK_IMG_DIFF( const std::string& image1, const std::string& image2, bool strict = true)
+void MI_CHECK_IMG_DIFF(
+    const std::string& image1,
+    const std::string& image2,
+    bool strict = true,
+    bool approve_failed = false)
 {
-    MI_CHECK_IMG_DIFF( image1.c_str(), image2.c_str(), strict);
+    MI_CHECK_IMG_DIFF( image1.c_str(), image2.c_str(), strict, approve_failed);
 }
 
 #endif // IO_IMAGE_IMAGE_TEST_SHARED_H

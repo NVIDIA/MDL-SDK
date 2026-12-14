@@ -32,6 +32,86 @@ class MainDistillAndBake(UnittestBase):
         self.sdk = None
         print(f"\nFinished tests in {__file__}\n")
 
+    def test_convert_color_space_array(self):
+        image_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        source = image_api.create_color_space(2.0)
+        target = image_api.create_color_space(1.0)
+        for channels in (1, 2, 3):
+            with self.subTest(channels=channels):
+                pixels = numpy.array([[0.5, 0.25, 0.75, 0.8],
+                                      [0.25, 0.5, 1.0, 0.6],
+                                      [0.75, 1.0, 0.5, 0.4],
+                                      [1.0, 0.75, 0.25, 0.2]], dtype=numpy.float32)
+                expected = pixels.copy()
+                expected[:, :channels] **= 2
+                self.assertZero(image_api.convert_color_space_array(
+                    pixels, 4, channels, 4, source, target))
+                # The SDK uses approximate power functions for transfer conversion.
+                numpy.testing.assert_allclose(pixels[:, :channels], expected[:, :channels],
+                                              rtol=1e-3)
+                numpy.testing.assert_array_equal(pixels[:, channels:], expected[:, channels:])
+
+        pixels = numpy.array([0.5, 0.25, 0.75], dtype=numpy.float32)
+        self.assertZero(image_api.convert_color_space_array(pixels, 0, 3, 3, source, target))
+        numpy.testing.assert_array_equal(pixels, [0.5, 0.25, 0.75])
+        for count, channels, stride in ((2, 3, 3), (1, 3, 4), (-1, 3, 3), (1, 0, 3), (1, 4, 4),
+                                        (1, 3, 2)):
+            with self.assertRaises(ValueError):
+                image_api.convert_color_space_array(pixels, count, channels, stride, source, target)
+        for invalid in (pixels.astype(numpy.float64), pixels.astype(numpy.dtype("f4").newbyteorder()),
+                        pixels.tolist()):
+            with self.assertRaises(TypeError):
+                image_api.convert_color_space_array(invalid, 1, 3, 3, source, target)
+        with self.assertRaises(ValueError):
+            image_api.convert_color_space_array(pixels[::2], 1, 1, 1, source, target)
+        pixels.flags.writeable = False
+        with self.assertRaises(ValueError):
+            image_api.convert_color_space_array(pixels, 1, 3, 3, source, target)
+
+    def test_convert_color_space_without_white_point_adaptation(self):
+        image_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        target = image_api.create_color_space("::color_space::cs_lin_ciexyzd65")
+        source = image_api.clone_color_space(target)
+        d60 = source.get_adaptation_white_point()
+        d60.x = 0.32168
+        d60.y = 0.33767
+        source.set_adaptation_white_point(d60)
+
+        original = numpy.array([0.2, 0.4, 0.6, 0.8], dtype=numpy.float32)
+        unadapted = original.copy()
+        adapted = original.copy()
+        self.assertZero(image_api.convert_color_space_array(
+            unadapted, 1, 3, 4, source, target, adapt_white_point=False))
+        self.assertZero(image_api.convert_color_space_array(
+            adapted, 1, 3, 4, source, target))
+        numpy.testing.assert_array_equal(unadapted, original)
+        self.assertGreater(numpy.max(numpy.abs(adapted[:3] - original[:3])), 0.001)
+        self.assertEqual(adapted[3], original[3])
+
+        pixel = pymdlsdk.Color_struct()
+        pixel.r, pixel.g, pixel.b, pixel.a = [float(value) for value in original]
+        tile = image_api.create_tile("Color", 1, 1)
+        tile.set_pixel(0, 0, pixel)
+        self.assertZero(image_api.convert_color_space(tile, source, target, False))
+        result = tile.get_pixel(0, 0)
+        numpy.testing.assert_array_equal(
+            [result.r, result.g, result.b, result.a], original)
+
+        canvas = image_api.create_canvas("Color", 1, 1)
+        canvas_tile = canvas.get_tile(0)
+        canvas_tile.set_pixel(0, 0, pixel)
+        self.assertZero(image_api.convert_color_space(canvas, source, target, False))
+        result = canvas_tile.get_pixel(0, 0)
+        numpy.testing.assert_array_equal(
+            [result.r, result.g, result.b, result.a], original)
+
+        canvas_tile.set_pixel(0, 0, pixel)
+        self.assertZero(canvas.set_color_space(source))
+        self.assertZero(image_api.convert_color_space(canvas, target, False))
+        result = canvas_tile.get_pixel(0, 0)
+        numpy.testing.assert_array_equal(
+            [result.r, result.g, result.b, result.a], original)
+
     def compileMaterialInstance(self, functionCall: pymdlsdk.IFunction_call, classCompilation: bool) -> pymdlsdk.ICompiled_material:
         context: pymdlsdk.IMdl_execution_context = self.sdk.mdlFactory.create_execution_context()
         if classCompilation:
@@ -65,6 +145,12 @@ class MainDistillAndBake(UnittestBase):
             lambda: distillingApi.distill_material_with_ret(compiledMaterial, targetModel))
 
         return distilledMaterial
+
+    def assertPixelAlmostEqual(self, actual: float, expected: float):
+        # The expected values of the texture lookup include the error of the approximate transfer
+        # function used for the color space conversion (mi::math::fast_pow instead of std::pow,
+        # up to about 0.4% here). Use a relative tolerance since the values are scaled below.
+        self.assertAlmostEqual(actual, expected, delta=abs(expected) * 1e-4)
 
     def bakeMaterial(self, compiledMaterial: pymdlsdk.ICompiled_material, functionNameWithSignature: str):
         # not baking for now but at least create the bakers
@@ -144,9 +230,9 @@ class MainDistillAndBake(UnittestBase):
             tile: pymdlsdk.ITile = canvas.get_tile()
             self.assertIsValidInterface(tile)
             pixelValue: pymdlsdk.Color_struct = tile.get_pixel(2, 3)
-            self.assertAlmostEqual(pixelValue.r, 0.2821650803089142, places=6)
-            self.assertAlmostEqual(pixelValue.g, 0.27917537093162537, places=6)
-            self.assertAlmostEqual(pixelValue.b, 0.2613004148006439, places=6)
+            self.assertPixelAlmostEqual(pixelValue.r, 0.2832014262676239)
+            self.assertPixelAlmostEqual(pixelValue.g, 0.2800678014755249)
+            self.assertPixelAlmostEqual(pixelValue.b, 0.26156675815582275)
             self.assertEqual(pixelValue.a, 1)
 
             # test the native data pointer access
@@ -168,9 +254,9 @@ class MainDistillAndBake(UnittestBase):
             floatBuffer = None  # (optional)
 
             pixelValue: pymdlsdk.Color_struct = tile.get_pixel(2, 3)
-            self.assertAlmostEqual(pixelValue.r, 2.282165050506592, places=6)
-            self.assertAlmostEqual(pixelValue.g, 2.279175281524658, places=6)
-            self.assertAlmostEqual(pixelValue.b, 2.261300563812256, places=6)
+            self.assertPixelAlmostEqual(pixelValue.r, 2.2832014560699463)
+            self.assertPixelAlmostEqual(pixelValue.g, 2.2800679206848145)
+            self.assertPixelAlmostEqual(pixelValue.b, 2.2615666389465332)
 
             # try the same with the additional numpy
             imageData: numpy.ndarray = tile.get_data_numpy()
@@ -185,9 +271,9 @@ class MainDistillAndBake(UnittestBase):
             imageData *= 10
 
             pixelValue: pymdlsdk.Color_struct = tile.get_pixel(2, 3)
-            self.assertAlmostEqual(pixelValue.r, 22.821651458740234, places=6)
-            self.assertAlmostEqual(pixelValue.g, 22.791751861572266, places=6)
-            self.assertAlmostEqual(pixelValue.b, 22.613006591796875, places=6)
+            self.assertPixelAlmostEqual(pixelValue.r, 22.832014083862305)
+            self.assertPixelAlmostEqual(pixelValue.g, 22.800678253173828)
+            self.assertPixelAlmostEqual(pixelValue.b, 22.615665435791016)
 
             # test the expected error if numpy is not available
             pymdlsdk._numpyAvailable = False  # DO NOT CHANGE in normal usage
@@ -303,6 +389,20 @@ class MainDistillAndBake(UnittestBase):
         pixelValue3: pymdlsdk.Color_struct = tile.get_pixel(1337, 1338)
         self.assertIsNotNone(pixelValue3)  # returns garbage, but not None
 
+        dataTile: pymdlsdk.ITile = imageApi.create_tile("Float32<3>", 2, 3)
+        self.assertIsNotNone(dataTile.get_data())
+        imageData: numpy.ndarray = dataTile.get_data_numpy()
+        self.assertIsInstance(imageData, numpy.ndarray)
+        self.assertEqual(imageData.shape, (3, 2, 3))
+
+        numpyAvailable: bool = pymdlsdk._numpyAvailable
+        try:
+            pymdlsdk._numpyAvailable = False
+            with self.assertWarns(RuntimeWarning):
+                self.assertIsNone(dataTile.get_data_numpy())
+        finally:
+            pymdlsdk._numpyAvailable = numpyAvailable
+
         canvas: pymdlsdk.ICanvas = imageApi.create_canvas("Rgba", 16, 16)
         self.assertIsValidInterface(canvas)
         mdlImpExpApi: pymdlsdk.IMdl_impexp_api = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_impexp_api)
@@ -324,9 +424,9 @@ class MainDistillAndBake(UnittestBase):
         quality: pymdlsdk.IUint32 = self.sdk.transaction.create_as(pymdlsdk.IUint32, "Uint32")
         quality.set_value(100)
         export_options.insert('jpg:quality', quality)
-        force_default_gamma: pymdlsdk.IBoolean = self.sdk.transaction.create_as(pymdlsdk.IBoolean, "Boolean")
-        force_default_gamma.set_value(True)
-        export_options.insert('force_default_gamma', force_default_gamma)
+        force_default_color_space: pymdlsdk.IBoolean = self.sdk.transaction.create_as(pymdlsdk.IBoolean, "Boolean")
+        force_default_color_space.set_value(True)
+        export_options.insert('force_default_color_space', force_default_color_space)
 
         # current, correct signatures
         self.assertZero(mdlImpExpApi.export_canvas("canvas_test.png", canvas, export_options))
@@ -337,10 +437,10 @@ class MainDistillAndBake(UnittestBase):
         self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test3.png", canvas, 99)), 0)
         self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test4.png", canvas, quality=96)), 0)
         self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test5.png", canvas, 98, True)), 0)
-        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test6.png", canvas, 97, force_default_gamma=True)), 0)
-        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test7.png", canvas, force_default_gamma=True)), 0)
-        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test8.png", canvas, force_default_gamma=True, quality=95)), 0)
-        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test9.png", quality=94, force_default_gamma=True, canvas=canvas)), 0)
+        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test6.png", canvas, 97, force_default_color_space=True)), 0)
+        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test7.png", canvas, force_default_color_space=True)), 0)
+        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test8.png", canvas, force_default_color_space=True, quality=95)), 0)
+        self.assertEqual(self.assertDeprecationWarning(lambda: mdlImpExpApi.export_canvas("canvas_test9.png", quality=94, force_default_color_space=True, canvas=canvas)), 0)
 
         canvas: pymdlsdk.ICanvas = imageApi.create_canvas("Rgba", 16, 16)
         self.assertIsValidInterface(canvas)
@@ -367,12 +467,88 @@ class MainDistillAndBake(UnittestBase):
         self.assertIsValidInterface(canvas2)
         pass
 
+    def encode_and_decode_png(self, canvas: pymdlsdk.ICanvas, pixel_type: str,
+                              force_default_color_space: bool) -> pymdlsdk.ICanvas:
+        # Encodes the canvas as PNG with the given export option, and decodes it again.
+        imageApi: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        export_options: pymdlsdk.IMap = self.sdk.transaction.create_as(pymdlsdk.IMap, "Map<Interface>")
+        force: pymdlsdk.IBoolean = self.sdk.transaction.create_as(pymdlsdk.IBoolean, "Boolean")
+        force.set_value(force_default_color_space)
+        export_options.insert('force_default_color_space', force)
+        buffer: pymdlsdk.IBuffer = imageApi.create_buffer_from_canvas(
+            canvas, "png", pixel_type, export_options)
+        self.assertIsValidInterface(buffer)
+        decoded: pymdlsdk.ICanvas = imageApi.create_canvas_from_buffer(buffer, "png")
+        self.assertIsValidInterface(decoded)
+        self.assertEqual(decoded.get_type(), pixel_type)
+        return decoded
+
+    def assertColorSpace(self, canvas: pymdlsdk.ICanvas, origin_identifier: str):
+        imageApi: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        expected: pymdlsdk.IColor_space = imageApi.create_color_space(origin_identifier)
+        actual: pymdlsdk.IColor_space = canvas.get_color_space()
+        self.assertZero(imageApi.compare_color_spaces(actual, expected),
+                        f"expected {origin_identifier}, got {actual.get_origin_identifier()}")
+
+    def test_export_force_default_color_space(self):
+        # Baked colors are linear (cs_lin_rec709, the default for float canvases). With
+        # "force_default_color_space", LDR exports encode RGB into cs_srgb_rec709, while alpha
+        # and canvases tagged as cs_data are exported unchanged. This is what the baking
+        # examples rely on.
+        imageApi: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        tolerance: float = 1.0 / 255.0  # one 8-bit quantization step
+
+        color_canvas: pymdlsdk.ICanvas = imageApi.create_canvas("Color", 1, 1)
+        self.assertColorSpace(color_canvas, "::color_space::cs_lin_rec709")
+        pixel = pymdlsdk.Color_struct()
+        pixel.r, pixel.g, pixel.b, pixel.a = 0.18, 0.5, 1.0, 0.5
+        color_canvas.get_tile().set_pixel(0, 0, pixel)
+
+        # Color, forced: RGB is sRGB-encoded (0.18 -> 118, 0.5 -> 188), alpha is not.
+        with self.subTest("color, forced"):
+            decoded = self.encode_and_decode_png(color_canvas, "Rgba", True)
+            self.assertColorSpace(decoded, "::color_space::cs_srgb_rec709")
+            result = decoded.get_tile().get_pixel(0, 0)
+            numpy.testing.assert_allclose(
+                [result.r, result.g, result.b, result.a],
+                [118.0 / 255.0, 188.0 / 255.0, 1.0, 128.0 / 255.0], atol=tolerance)
+
+        # Color, not forced: the values are written unchanged, and so is the color space.
+        with self.subTest("color, not forced"):
+            decoded = self.encode_and_decode_png(color_canvas, "Rgba", False)
+            self.assertColorSpace(decoded, "::color_space::cs_lin_rec709")
+            result = decoded.get_tile().get_pixel(0, 0)
+            numpy.testing.assert_allclose(
+                [result.r, result.g, result.b, result.a],
+                [46.0 / 255.0, 128.0 / 255.0, 1.0, 128.0 / 255.0], atol=tolerance)
+
+        # Data, forced: the values are written unchanged. PNG cannot represent cs_data, so the
+        # decoded canvas gets the import default for LDR pixel types, not cs_data: the color
+        # space of an exported file does not necessarily match the one of the canvas.
+        with self.subTest("data, forced"):
+            data_canvas: pymdlsdk.ICanvas = imageApi.create_canvas("Float32<3>", 1, 1)
+            self.assertZero(data_canvas.set_color_space(
+                imageApi.create_color_space("::color_space::cs_data")))
+            pixel.r, pixel.g, pixel.b, pixel.a = 0.18, 0.5, 1.0, 1.0
+            data_canvas.get_tile().set_pixel(0, 0, pixel)
+            decoded = self.encode_and_decode_png(data_canvas, "Rgb", True)
+            result = decoded.get_tile().get_pixel(0, 0)
+            numpy.testing.assert_allclose(
+                [result.r, result.g, result.b], [0.18, 0.5, 1.0], atol=tolerance)
+
     def test_image_api(self):
         imageApi: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
         self.assertIsValidInterface(imageApi)
 
         canvas: pymdlsdk.ICanvas = imageApi.create_canvas("Rgba", 16, 16)
         self.assertIsValidInterface(canvas)
+
+        # Explicit Python compatibility overload for the deprecated gamma parameter.
+        gamma_canvas: pymdlsdk.ICanvas = imageApi.create_canvas(
+            "Color", 1, 1, 1, False, 1.8)
+        self.assertIsValidInterface(gamma_canvas)
+        self.assertAlmostEqual(
+            imageApi.project_to_gamma(gamma_canvas.get_color_space()), 1.8)
 
         self.assertEqual(imageApi.get_components_per_pixel("Rgba"), 4)
         self.assertEqual(imageApi.get_bytes_per_component("Rgba"), 1)
@@ -401,7 +577,7 @@ class MainDistillAndBake(UnittestBase):
         imageApi.adjust_gamma(canvas2, 1.0)
         self.assertAlmostEqual(canvas2.get_gamma(), 1.0)
 
-        canvas3: pymdlsdk.ICanvas = imageApi.convert(canvas, "Rgb")
+        canvas3: pymdlsdk.ICanvas = imageApi.convert_pixel_type(canvas, "Rgb")
         self.assertIsValidInterface(canvas3)
 
         tile: pymdlsdk.ITile = imageApi.create_tile("Float32", 16, 16)
@@ -409,11 +585,218 @@ class MainDistillAndBake(UnittestBase):
         tile2: pymdlsdk.ITile = imageApi.clone_tile(tile)
         self.assertIsValidInterface(tile)
 
+        gamma_tile: pymdlsdk.ITile = imageApi.create_tile("Color", 1, 1)
+        pixel: pymdlsdk.Color_struct = gamma_tile.get_pixel(0, 0)
+        pixel.r = 0.25
+        pixel.g = 0.25
+        pixel.b = 0.25
+        pixel.a = 1.0
+        gamma_tile.set_pixel(0, 0, pixel)
+        self.assertIsNone(imageApi.adjust_gamma(gamma_tile, 1.0, 2.0))
+        adjusted_pixel: pymdlsdk.Color_struct = gamma_tile.get_pixel(0, 0)
+        self.assertAlmostEqual(adjusted_pixel.r, 0.5)
+        self.assertAlmostEqual(adjusted_pixel.g, 0.5)
+        self.assertAlmostEqual(adjusted_pixel.b, 0.5)
+        self.assertAlmostEqual(adjusted_pixel.a, 1.0)
+
         self.assertTrue(imageApi.supports_format_for_decoding("jpg"))
         self.assertFalse(imageApi.supports_format_for_decoding("fantasy"))
 
         self.assertTrue(imageApi.supports_format_for_encoding("jpg"))
         self.assertFalse(imageApi.supports_format_for_encoding("fantasy"))
+
+    def test_convert_pixel_type_compatibility(self):
+        image_api: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        canvas: pymdlsdk.ICanvas = image_api.create_canvas("Color", 1, 1)
+        tile: pymdlsdk.ITile = canvas.get_tile()
+        pixel: pymdlsdk.Color_struct = tile.get_pixel(0, 0)
+        pixel.r, pixel.g, pixel.b, pixel.a = 0.25, 0.5, 0.75, 1.0
+        tile.set_pixel(0, 0, pixel)
+
+        for source in (tile, canvas):
+            for method in (image_api.convert_pixel_type, image_api.convert):
+                with self.subTest(source=type(source).__name__, method=method.__name__):
+                    converted = method(source, "Rgb_fp")
+                    self.assertIsValidInterface(converted)
+                    self.assertEqual(converted.get_type(), "Rgb_fp")
+                    if isinstance(source, pymdlsdk.ICanvas):
+                        self.assertIsInstance(converted, pymdlsdk.ICanvas)
+                        converted_tile = converted.get_tile()
+                    else:
+                        self.assertIsInstance(converted, pymdlsdk.ITile)
+                        converted_tile = converted
+                    result = converted_tile.get_pixel(0, 0)
+                    self.assertAlmostEqual(result.r, pixel.r)
+                    self.assertAlmostEqual(result.g, pixel.g)
+                    self.assertAlmostEqual(result.b, pixel.b)
+                    self.assertAlmostEqual(result.a, 1.0)
+
+    def test_color_space_binding(self):
+        imageApi: pymdlsdk.IImage_api = self.sdk.neuray.get_api_component(pymdlsdk.IImage_api)
+        self.assertIsValidInterface(imageApi)
+
+        color_space: pymdlsdk.IColor_space = imageApi.create_color_space(2.2)
+        self.assertIsValidInterface(color_space)
+
+        red_primary: pymdlsdk.Float32_2_struct = color_space.get_red_primary()
+        green_primary: pymdlsdk.Float32_2_struct = color_space.get_green_primary()
+        blue_primary: pymdlsdk.Float32_2_struct = color_space.get_blue_primary()
+        white_point: pymdlsdk.Float32_2_struct = color_space.get_white_point()
+        self.assertIsNone(color_space.set_red_primary(red_primary))
+        self.assertIsNone(color_space.set_green_primary(green_primary))
+        self.assertIsNone(color_space.set_blue_primary(blue_primary))
+        self.assertIsNone(color_space.set_white_point(white_point))
+        adaptation_white_point = pymdlsdk.Float32_2_struct()
+        adaptation_white_point.x = 0.3457
+        adaptation_white_point.y = 0.3585
+        self.assertIsNone(color_space.set_adaptation_white_point(adaptation_white_point))
+        self.assertAlmostEqual(color_space.get_adaptation_white_point().x, 0.3457)
+        self.assertAlmostEqual(color_space.get_adaptation_white_point().y, 0.3585)
+        self.assertAlmostEqual(color_space.get_white_point().x, white_point.x)
+        self.assertAlmostEqual(color_space.get_white_point().y, white_point.y)
+        self.assertIsNone(color_space.set_gamma(color_space.get_gamma()))
+        self.assertIsNone(color_space.set_linear_bias(color_space.get_linear_bias()))
+        self.assertIsNone(color_space.set_origin_identifier("::color_space::test"))
+        self.assertIsInstance(color_space.get_origin_identifier(), str)
+        self.assertIsNone(color_space.set_origin_identifier(None))
+
+        explicit_color_space: pymdlsdk.IColor_space = imageApi.create_color_space(
+            red_primary,
+            green_primary,
+            blue_primary,
+            white_point,
+            color_space.get_gamma(),
+            color_space.get_linear_bias(),
+            color_space.get_adaptation_white_point(),
+            None)
+        self.assertIsValidInterface(explicit_color_space)
+        self.assertZero(imageApi.compare_color_spaces(color_space, explicit_color_space))
+        self.assertIsInstance(imageApi.project_to_gamma(explicit_color_space), float)
+
+        target: pymdlsdk.IColor_space = imageApi.create_color_space(1.0)
+        self.assertZero(imageApi.assign_color_space_from_to(color_space, target))
+        self.assertZero(imageApi.compare_color_spaces(color_space, target))
+        clone: pymdlsdk.IColor_space = imageApi.clone_color_space(color_space)
+        self.assertIsValidInterface(clone)
+        self.assertZero(imageApi.compare_color_spaces(color_space, clone))
+        self.assertAlmostEqual(clone.get_adaptation_white_point().x, 0.3457)
+        self.assertAlmostEqual(clone.get_adaptation_white_point().y, 0.3585)
+        dump: pymdlsdk.IString = imageApi.dump_color_space(color_space, "test", 1)
+        self.assertIsValidInterface(dump)
+        self.assertIn("adaptation_white_point = (0.3457, 0.3585)", dump.get_c_str())
+
+        tile: pymdlsdk.ITile = imageApi.create_tile("Color", 1, 1)
+        canvas: pymdlsdk.ICanvas = imageApi.create_canvas("Color", 1, 1)
+        self.assertIsInstance(imageApi.convert_color_space(tile, color_space, clone), int)
+        self.assertIsInstance(
+            imageApi.convert_color_space(canvas, color_space, clone), int)
+        self.assertIsInstance(imageApi.convert_color_space(canvas, clone), int)
+
+        canvas_color_space: pymdlsdk.IColor_space = imageApi.create_color_space(1.8)
+        self.assertZero(canvas.set_color_space(canvas_color_space))
+        self.assertAlmostEqual(imageApi.project_to_gamma(canvas.get_color_space()), 1.8)
+
+        canvas_base: pymdlsdk.ICanvas_base = canvas.get_interface(pymdlsdk.ICanvas_base)
+        self.assertIsValidInterface(canvas_base)
+        self.assertAlmostEqual(imageApi.project_to_gamma(canvas_base.get_color_space()), 1.8)
+        linear_color_space: pymdlsdk.IColor_space = imageApi.create_color_space(1.0)
+        self.assertZero(canvas_base.set_color_space(linear_color_space))
+        self.assertAlmostEqual(imageApi.project_to_gamma(canvas_base.get_color_space()), 1.0)
+        self.assertAlmostEqual(imageApi.project_to_gamma(canvas.get_color_space()), 1.0)
+
+        texture: pymdlsdk.ITexture = self.sdk.transaction.create_as(pymdlsdk.ITexture, "Texture")
+        self.assertIsValidInterface(texture)
+        self.assertIsInstance(texture.set_color_space(color_space), int)
+        self.assertIsValidInterface(texture.get_color_space())
+        self.assertIsValidInterface(texture.get_effective_color_space(0, 0))
+
+        impexpApi: pymdlsdk.IMdl_impexp_api = self.sdk.neuray.get_api_component(
+            pymdlsdk.IMdl_impexp_api)
+        impexpApi.load_module(self.sdk.transaction, "::color_space")
+        valueFactory: pymdlsdk.IValue_factory = self.sdk.mdlFactory.create_value_factory(
+            self.sdk.transaction)
+        named_value: pymdlsdk.IValue_structure = valueFactory.create_color_space(
+            "::color_space::cs_lin_rec709")
+        self.assertIsValidInterface(named_value)
+        self.assertIsInstance(named_value.get_origin_identifier(), str)
+        converted_interface: pymdlsdk.IColor_space = valueFactory.convert_color_space(named_value)
+        self.assertIsValidInterface(converted_interface)
+        self.assertEqual(
+            converted_interface.get_origin_identifier(), "::color_space::cs_lin_rec709")
+        self.assertAlmostEqual(converted_interface.get_gamma(), 1.0)
+        converted_value: pymdlsdk.IValue_structure = valueFactory.convert_color_space(
+            converted_interface)
+        self.assertIsValidInterface(converted_value)
+        self.assertEqual(
+            converted_value.get_origin_identifier(), "::color_space::cs_lin_rec709")
+        self.assertAlmostEqual(valueFactory.project_to_gamma(converted_value), 1.0)
+        anonymous_value: pymdlsdk.IValue_structure = valueFactory.create_color_space(
+            red_primary,
+            green_primary,
+            blue_primary,
+            white_point,
+            color_space.get_gamma(),
+            color_space.get_linear_bias(),
+            color_space.get_adaptation_white_point())
+        self.assertIsValidInterface(anonymous_value)
+        anonymous_interface = valueFactory.convert_color_space(anonymous_value)
+        self.assertIsValidInterface(anonymous_interface)
+        self.assertZero(imageApi.compare_color_spaces(color_space, anonymous_interface))
+        roundtrip_value = valueFactory.convert_color_space(anonymous_interface)
+        self.assertIsValidInterface(roundtrip_value)
+        self.assertZero(valueFactory.compare(anonymous_value, roundtrip_value))
+        xyz_value = valueFactory.create_color_space("::color_space::cs_lin_ciexyzd65")
+        self.assertIsValidInterface(xyz_value)
+        xyz = valueFactory.convert_color_space(xyz_value)
+        self.assertIsValidInterface(xyz)
+        self.assertAlmostEqual(xyz.get_white_point().x, 1.0 / 3.0)
+        self.assertAlmostEqual(xyz.get_white_point().y, 1.0 / 3.0)
+        self.assertAlmostEqual(xyz.get_adaptation_white_point().x, 0.3127)
+        self.assertAlmostEqual(xyz.get_adaptation_white_point().y, 0.3290)
+        self.assertAlmostEqual(valueFactory.project_to_gamma(None), 0.0)
+        self.assertAlmostEqual(valueFactory.project_to_gamma(named_value), 1.0)
+        self.assertAlmostEqual(valueFactory.project_to_gamma(anonymous_value), 2.2)
+        legacy_value: pymdlsdk.IValue_structure = valueFactory.create_color_space(0.0)
+        self.assertIsValidInterface(legacy_value)
+        self.assertAlmostEqual(valueFactory.project_to_gamma(legacy_value), 0.0)
+
+        context: pymdlsdk.IMdl_execution_context = self.sdk.mdlFactory.create_execution_context()
+        texture_value: pymdlsdk.IValue_texture = self.sdk.mdlFactory.create_texture(
+            self.sdk.transaction,
+            "/nvidia/sdk_examples/resources/metal_cast_iron_roughness.png",
+            pymdlsdk.IType_texture.Shape.TS_2D,
+            color_space,
+            None,
+            False,
+            context)
+        self.assertIsValidInterface(texture_value)
+        self.assertIsValidInterface(texture_value.get_color_space())
+        self.assertNotNullOrEmpty(texture_value.get_value())
+        self.assertAlmostEqual(
+            valueFactory.project_to_gamma(texture_value.get_color_space()),
+            imageApi.project_to_gamma(color_space))
+        self.assertEqual(texture_value.get_file_path(),
+                         "/nvidia/sdk_examples/resources/metal_cast_iron_roughness.png")
+
+        gamma_texture_value: pymdlsdk.IValue_texture = self.sdk.mdlFactory.create_texture(
+            self.sdk.transaction,
+            "/nvidia/sdk_examples/resources/metal_cast_iron_roughness.png",
+            pymdlsdk.IType_texture.Shape.TS_2D,
+            1.8,
+            None,
+            False,
+            context)
+        self.assertIsValidInterface(gamma_texture_value)
+        self.assertAlmostEqual(gamma_texture_value.get_gamma(), 1.8)
+
+        gamma_texture: pymdlsdk.ITexture = self.sdk.transaction.edit_as(
+            pymdlsdk.ITexture, gamma_texture_value.get_value())
+        self.assertIsValidInterface(gamma_texture)
+        for source_gamma, expected_gamma in [(0.0, 0.0), (1.0, 1.0), (2.2, 2.2)]:
+            projected_color_space: pymdlsdk.IColor_space = imageApi.create_color_space(
+                source_gamma)
+            self.assertZero(gamma_texture.set_color_space(projected_color_space))
+            self.assertAlmostEqual(gamma_texture_value.get_gamma(), expected_gamma)
 
     def test_texture_image(self):
         context: pymdlsdk.IMdl_execution_context = self.sdk.mdlFactory.create_execution_context()
@@ -459,6 +842,7 @@ class MainDistillAndBake(UnittestBase):
         self.assertIsNone(image.get_selector())
         self.assertEqual(image.get_type(0, 0), "Rgb")
         self.assertEqual(image.get_levels(0, 0), 12)
+        self.assertAlmostEqual(image.get_legacy_gamma(0, 0), 2.2)
         self.assertEqual(image.resolution_x(0, 0, 0), 2048)
         self.assertEqual(image.resolution_y(0, 0, 0), 2048)
         self.assertEqual(image.resolution_z(0, 0, 0), 1)
@@ -478,7 +862,7 @@ class MainDistillAndBake(UnittestBase):
 
         config: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
         self.assertIsValidInterface(config)
-        er: pymdlsdk.IMdl_entity_resolver = config.get_entity_resolver()
+        er: pymdlsdk.IMdl_entity_resolver = config.get_builtin_entity_resolver()
         self.assertIsValidInterface(er)
 
         resource_path = "/nvidia/sdk_examples/resources/metal_cast_iron_mask.png"
@@ -554,7 +938,7 @@ class MainDistillAndBake(UnittestBase):
 
         config: pymdlsdk.IMdl_configuration = self.sdk.neuray.get_api_component(pymdlsdk.IMdl_configuration)
         self.assertIsValidInterface(config)
-        er: pymdlsdk.IMdl_entity_resolver = config.get_entity_resolver()
+        er: pymdlsdk.IMdl_entity_resolver = config.get_builtin_entity_resolver()
         self.assertIsValidInterface(er)
 
         resolved_resource: pymdlsdk.IMdl_resolved_resource = er.resolve_resource(

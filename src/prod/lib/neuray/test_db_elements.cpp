@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2010-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -75,6 +51,9 @@ void test_string( mi::neuraylib::IScope* scope)
 
 void test_field( mi::neuraylib::IScope* scope)
 {
+    constexpr auto compression_1 = mi::neuraylib::TEXTURE_NO_COMPRESSION;
+    constexpr auto compression_2 = mi::neuraylib::TEXTURE_MEDIUM_COMPRESSION;
+
     mi::base::Handle<mi::neuraylib::ITransaction> transaction( scope->create_transaction());
 
     // test create() and store()
@@ -82,7 +61,7 @@ void test_field( mi::neuraylib::IScope* scope)
     mi::base::Handle<mi::neuraylib::ITexture> texture(
         transaction->create<mi::neuraylib::ITexture>( "Texture"));
     MI_CHECK( texture);
-    texture->set_gamma( 1.0f);
+    texture->set_compression( compression_1);
     MI_CHECK_EQUAL( 0, transaction->store( texture.get(), "field_foo"));
     texture.reset();
 
@@ -91,7 +70,7 @@ void test_field( mi::neuraylib::IScope* scope)
     mi::base::Handle<const mi::neuraylib::ITexture> c_texture(
         transaction->access<mi::neuraylib::ITexture>( "field_foo"));
     MI_CHECK( c_texture);
-    MI_CHECK_EQUAL( 1.0f, c_texture->get_gamma());
+    MI_CHECK_EQUAL( compression_1, c_texture->get_compression());
     c_texture.reset();
 
     // test edit()
@@ -99,22 +78,22 @@ void test_field( mi::neuraylib::IScope* scope)
     mi::base::Handle<mi::neuraylib::ITexture> m_texture(
         transaction->edit<mi::neuraylib::ITexture>( "field_foo"));
     MI_CHECK( m_texture);
-    MI_CHECK_EQUAL( 1.0f, m_texture->get_gamma());
-    m_texture->set_gamma( 2.0f);
+    MI_CHECK_EQUAL( compression_1, m_texture->get_compression());
+    m_texture->set_compression( compression_2);
     m_texture.reset();
 
     // test access() on modified element
 
     c_texture = transaction->access<mi::neuraylib::ITexture>( "field_foo");
     MI_CHECK( c_texture);
-    MI_CHECK_EQUAL( 2.0f, c_texture->get_gamma());
+    MI_CHECK_EQUAL( compression_2, c_texture->get_compression());
     c_texture.reset();
 
     // test edit() on modified element
 
     m_texture = transaction->edit<mi::neuraylib::ITexture>( "field_foo");
     MI_CHECK( m_texture);
-    MI_CHECK_EQUAL( 2.0f, m_texture->get_gamma());
+    MI_CHECK_EQUAL( compression_2, m_texture->get_compression());
     m_texture.reset();
 
     // test concurrent access()'s and edit()'s
@@ -145,12 +124,12 @@ void test_field( mi::neuraylib::IScope* scope)
 
     c_texture = transaction->access<mi::neuraylib::ITexture>( "field_copy");
     MI_CHECK( c_texture);
-    MI_CHECK_EQUAL( 2.0f, c_texture->get_gamma());
+    MI_CHECK_EQUAL( compression_2, c_texture->get_compression());
     c_texture.reset();
 
     m_texture = transaction->edit<mi::neuraylib::ITexture>( "field_copy");
     MI_CHECK( m_texture);
-    MI_CHECK_EQUAL( 2.0f, m_texture->get_gamma());
+    MI_CHECK_EQUAL( compression_2, m_texture->get_compression());
     m_texture.reset();
 
     // test remove()

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "libbsdf_internal.h"
@@ -1105,7 +1081,10 @@ BSDF_INLINE void microfacet_sample(
     const bool refraction = !thin_walled && (data->event_type == BSDF_EVENT_GLOSSY_TRANSMISSION);
 
     const float nk2 = math::abs(math::dot(data->k2, g.n.shading_normal));
-    const float k2h = math::abs(math::dot(data->k2, h));
+    // the thin-walled pseudo-BTDF is the BRDF mirrored to the back side, so the microfacet terms
+    // must use the unmirrored reflection direction, for which dot(k2, h) == kh
+    const float k2h = (thin_walled && (data->event_type == BSDF_EVENT_GLOSSY_TRANSMISSION))
+        ? kh : math::abs(math::dot(data->k2, h));
 
     float G1, G2;
     const float G12 = ph.shadow_mask(
@@ -1200,7 +1179,13 @@ BSDF_INLINE color_sample microfacet_evaluate(
     // invalid for reflection / refraction?
     const float nh = math::dot(g.n.shading_normal, h);
     const float k1h = math::dot(k1, h);
-    const float k2h = math::dot(data->k2, h) * (backside_eval ? -1.0f : 1.0f);
+    // for the thin-walled pseudo-BTDF, h was computed from the reflection direction mirrored back
+    // to the front side, so use that direction here as well (as -dot(k2, h) would be
+    // 2 * nk2 * nh - k1h, which wrongly rejects valid directions and can be -0.0, making the
+    // v-cavities masking -inf)
+    const float k2h = (backside_eval && thin_walled)
+        ? math::dot(data->k2 + g.n.shading_normal * (nk2 + nk2), h)
+        : math::dot(data->k2, h) * (backside_eval ? -1.0f : 1.0f);
     if (nh < 0.0f || k1h < 0.0f || k2h < 0.0f) {
         absorb(data);
         return make<color_sample>(0.0f);
@@ -1359,7 +1344,8 @@ BSDF_INLINE void microfacet_sample(
             {
                 BSDF_pdf_data pdf_data = to_pdf_data(data);
                 multiscatter->pdf(&pdf_data, state, multiscatter_normal);
-                data->pdf = pdf_data.pdf * (1.0f - microfacet_prob) + data->pdf * microfacet_prob;
+                // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+                data->pdf = pdf_data.pdf + microfacet_prob * (data->pdf - pdf_data.pdf);
             }
         }
         else
@@ -1389,7 +1375,8 @@ BSDF_INLINE void microfacet_sample(
                 BSDF_pdf_data pdf_data = to_pdf_data(data);
                 microfacet_evaluate(
                     ph, fresnel_function, &pdf_data, state, g, thin_walled, mode, backscatter, nk1, nk2);
-                data->pdf = pdf_data.pdf * microfacet_prob + data->pdf * (1.0f - microfacet_prob);
+                // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+                data->pdf = data->pdf + microfacet_prob * (pdf_data.pdf - data->pdf);
             }
         }
 
@@ -2081,11 +2068,12 @@ BSDF_API void sheen_bsdf_evaluate(
         const float rho2 = state->tex_lookup_float3_3d(multiscatter_texture_id,
             coord, 0, 0, 0, clamp, clamp, clamp, 0.0f).x;
 
-        pdf_sample pdf = data->pdf * rho1;
+        const pdf_sample pdf = data->pdf;
         const color_sample weight =
             inherited_weight * saturate(multiscatter_tint) * (1.0f - math::max(rho1, rho2));
         multiscatter.evaluate(data, state, inherited_normal, weight);
-        data->pdf = pdf + data->pdf * (1.0f - rho1);
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+        data->pdf = data->pdf + rho1 * (pdf - data->pdf);
     }
 }
 
@@ -2127,9 +2115,10 @@ BSDF_API void sheen_bsdf_pdf(
         const float rho1 = state->tex_lookup_float3_3d(multiscatter_texture_id,
             coord, 0, 0, 0, clamp, clamp, clamp, 0.0f).x;
 
-        pdf_sample pdf = data->pdf * rho1;
+        const pdf_sample pdf = data->pdf;
         multiscatter.pdf(data, state, inherited_normal);
-        data->pdf = pdf + data->pdf * (1.0f - rho1);
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+        data->pdf = data->pdf + rho1 * (pdf - data->pdf);
     }
 }
 
@@ -4080,7 +4069,7 @@ BSDF_INLINE void measured_sample(
         outgoing_polar,
         selected_part);
 
-    data->bsdf_over_pdf = make_spectral_sample_reflectance(state, bsdf_eval) *
+    data->bsdf_over_pdf = make_spectral_sample_factor(state, bsdf_eval) *
         (scale * incoming_polar_cos.x / pdf);
 
     if (BSDF::calc_pdf_in_sample())
@@ -4138,10 +4127,13 @@ BSDF_INLINE bool measured_compute_polar(
     }
 
     // world to local (assuming an orthonormal base)
+    // for transmission the incoming direction is mirrored to the upper hemisphere (like in measured_sample),
+    // such that directions on the wrong side of the shading normal are filtered below
+    const float sign = out_backside_eval ? -1.0f : 1.0f;
     out_incoming = math::normalize(
         make_float3(
         math::dot(data->k2, x_axis),
-        math::abs(math::dot(data->k2, y_axis)),
+        sign * math::dot(data->k2, y_axis),
         math::dot(data->k2, z_axis)));
 
     const float3 outgoing = math::normalize(
@@ -4150,7 +4142,7 @@ BSDF_INLINE bool measured_compute_polar(
         math::dot(data->k1, y_axis),
         math::dot(data->k1, z_axis)));
 
-    // filter rays below the surface
+    // filter rays below the (shading) surface
     if (out_incoming.y < 0.0f || outgoing.y < 0.0f)
     {
         absorb(data);
@@ -4239,7 +4231,7 @@ BSDF_INLINE void measured_evaluate(
         selected_part);
 
     const color_sample bsdf_glossy = (scale * incoming.y) *
-        make_spectral_sample_reflectance(state, bsdf_eval);
+        make_spectral_sample_factor(state, bsdf_eval);
 
     add_elemental_bsdf_evaluate_contribution(
         data, handle, make<color_sample>(0.0f), bsdf_glossy * inherited_weight);
@@ -4546,7 +4538,8 @@ BSDF_API void microflake_sheen_bsdf_sample(
         {
             BSDF_pdf_data pdf_data = to_pdf_data(data);
             multiscatter.pdf(&pdf_data, state, inherited_normal);
-            data->pdf = pdf_data.pdf * (1.0f - rho1) + data->pdf * rho1;
+            // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+            data->pdf = pdf_data.pdf + rho1 * (data->pdf - pdf_data.pdf);
         }
     } else {
 
@@ -4571,7 +4564,8 @@ BSDF_API void microflake_sheen_bsdf_sample(
         if (BSDF::calc_pdf_in_sample() && sheen_prob > 0.0f) {
             const float3 k2_local = make_float3(math::dot(data->k2, t_x), math::dot(data->k2, t_y), nk2);
             const float pdf = sheen_ltc_pdf(ab_inv_c, k2_local);
-            data->pdf = make_pdf_sample(pdf * sheen_prob) + data->pdf * (1.0f - sheen_prob);
+            // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+            data->pdf = data->pdf + sheen_prob * (make_pdf_sample(pdf) - data->pdf);
         }
 
     }
@@ -4645,11 +4639,12 @@ BSDF_API void microflake_sheen_bsdf_evaluate(
         const float rho2 = state->tex_lookup_float3_3d(
             multiscatter_texture_id, coord, 0, 0, 0, clamp, clamp, clamp, 0.0f).x;
 
-        const pdf_sample pdf = data->pdf * rho1;
+        const pdf_sample pdf = data->pdf;
         const color_sample weight =
             inherited_weight * saturate(multiscatter_tint) * (1.0f - math::max(rho1, rho2));
         multiscatter.evaluate(data, state, inherited_normal, weight);
-        data->pdf = pdf + data->pdf * (1.0f - rho1);
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+        data->pdf = data->pdf + rho1 * (pdf - data->pdf);
     }
 }
 
@@ -4709,9 +4704,10 @@ BSDF_API void microflake_sheen_bsdf_pdf(
         const float rho1 = state->tex_lookup_float3_3d(
             multiscatter_texture_id, coord, 0, 0, 0, clamp, clamp, clamp, 0.0f).x;
 
-        const pdf_sample pdf = data->pdf * rho1;
+        const pdf_sample pdf = data->pdf;
         multiscatter.pdf(data, state, inherited_normal);
-        data->pdf = pdf + data->pdf * (1.0f - rho1);
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
+        data->pdf = data->pdf + rho1 * (pdf - data->pdf);
     }
 }
 
@@ -6037,7 +6033,7 @@ BSDF_INLINE color_sample measured_factor(
         state->tex_lookup_float3_2d(value_texture_index, coord, 0, 0, clamp, clamp, 0.0f),
         make_float3(0.0f, 0.0f, 0.0f));
 
-    return make_spectral_sample_reflectance(state, measured_value);
+    return make_spectral_sample_factor(state, measured_value);
 }
 
 BSDF_API void measured_factor_sample(
@@ -6308,10 +6304,11 @@ BSDF_API void weighted_layer_sample(
         BSDF::select_pdf(
             sample_layer, &pdf_data, state, base, inherited_normal, layer, adapted_normal);
 
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (sample_layer)
-            data->pdf = pdf_data.pdf * (1.0f - prob_layer) + data->pdf * prob_layer;
+            data->pdf = pdf_data.pdf + prob_layer * (data->pdf - pdf_data.pdf);
         else
-            data->pdf = pdf_data.pdf * prob_layer + data->pdf * (1.0f - prob_layer);
+            data->pdf = data->pdf + prob_layer * (pdf_data.pdf - data->pdf);
     }
 }
 
@@ -6451,10 +6448,11 @@ BSDF_API void color_weighted_layer_sample(
         BSDF::select_pdf(
             sample_layer, &pdf_data, state, base, inherited_normal, layer, adapted_normal);
 
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (sample_layer)
-            data->pdf = pdf_data.pdf * (make<pdf_sample>(1.0f) - prob_layer) + data->pdf * prob_layer;
+            data->pdf = pdf_data.pdf + prob_layer * (data->pdf - pdf_data.pdf);
         else
-            data->pdf = pdf_data.pdf * prob_layer + data->pdf * (make<pdf_sample>(1.0f) - prob_layer);
+            data->pdf = data->pdf + prob_layer * (pdf_data.pdf - data->pdf);
     }
 }
 
@@ -6625,10 +6623,11 @@ BSDF_INLINE void curve_layer_sample(
         BSDF::select_pdf(
             sample_layer, &pdf_data, state, base, base_normal, layer, layer_normal_unoriented);
 
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (sample_layer)
-            data->pdf = pdf_data.pdf * (1.0f - prob_layer) + data->pdf * prob_layer;
+            data->pdf = pdf_data.pdf + prob_layer * (data->pdf - pdf_data.pdf);
         else
-            data->pdf = pdf_data.pdf * prob_layer + data->pdf * (1.0f - prob_layer);
+            data->pdf = data->pdf + prob_layer * (pdf_data.pdf - data->pdf);
     }
 }
 
@@ -8039,10 +8038,11 @@ BSDF_API void measured_curve_layer_sample(
         // calculate the PDF of the BSDF which was not selected
         BSDF::select_pdf(sample_layer, &pdf_data, state, base, base_normal, layer, adapted_normal);
 
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (sample_layer)
-            data->pdf = pdf_data.pdf * (1.0f - prob_layer) + data->pdf * prob_layer;
+            data->pdf = pdf_data.pdf + prob_layer * (data->pdf - pdf_data.pdf);
         else
-            data->pdf = pdf_data.pdf * prob_layer + data->pdf * (1.0f - prob_layer);
+            data->pdf = data->pdf + prob_layer * (pdf_data.pdf - data->pdf);
     }
 }
 
@@ -8378,10 +8378,11 @@ BSDF_API void color_measured_curve_layer_sample(
         // calculate the PDF of the BSDF which was not selected
         BSDF::select_pdf(sample_layer, &pdf_data, state, base, base_normal, layer, adapted_normal);
 
+        // lerp(a, b, t) = a + t * (b - a), more stable than a * (1 - t) + b * t
         if (sample_layer)
-            data->pdf = pdf_data.pdf * (1.0f - prob_layer) + data->pdf * prob_layer;
+            data->pdf = pdf_data.pdf + prob_layer * (data->pdf - pdf_data.pdf);
         else
-            data->pdf = pdf_data.pdf * prob_layer + data->pdf * (1.0f - prob_layer);
+            data->pdf = data->pdf + prob_layer * (pdf_data.pdf - data->pdf);
     }
 }
 

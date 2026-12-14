@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // can be included more than once ...
@@ -165,6 +141,7 @@ PREDEF_SYM(sym_material_surface, SYM_TYPE_MATERIAL_SURFACE, "material_surface")
 PREDEF_SYM(sym_material_volume, SYM_TYPE_MATERIAL_VOLUME, "material_volume")
 PREDEF_SYM(sym_material_geometry, SYM_TYPE_MATERIAL_GEOMETRY, "material_geometry")
 PREDEF_SYM(sym_material, SYM_TYPE_MATERIAL, "material")
+PREDEF_SYM(sym_color_space, SYM_TYPE_COLOR_SPACE, "::color_space::color_space")
 PREDEF_SYM(sym_tex_gamma_mode, SYM_TYPE_TEX_GAMMA_MODE, "::tex::gamma_mode")
 PREDEF_SYM(sym_intensity_mode, SYM_TYPE_INTENSITY_MODE, "intensity_mode")
 PREDEF_SYM(sym_hair_bsdf, SYM_TYPE_HAIR_BSDF, "hair_bsdf")
@@ -204,6 +181,13 @@ PREDEF_SYM(sym_field_thin_walled, SYM_FIELD_THIN_WALLED, "thin_walled")
 PREDEF_SYM(sym_field_volume, SYM_FIELD_VOLUME, "volume")
 PREDEF_SYM(sym_field_mode, SYM_FIELD_MODE, "mode")
 PREDEF_SYM(sym_field_hair, SYM_FIELD_HAIR, "hair")
+PREDEF_SYM(sym_field_red_primary, SYM_FIELD_RED_PRIMARY, "red_primary")
+PREDEF_SYM(sym_field_green_primary, SYM_FIELD_GREEN_PRIMARY, "green_primary")
+PREDEF_SYM(sym_field_blue_primary, SYM_FIELD_BLUE_PRIMARY, "blue_primary")
+PREDEF_SYM(sym_field_white_point, SYM_FIELD_WHITE_POINT, "white_point")
+PREDEF_SYM(sym_field_gamma, SYM_FIELD_GAMMA, "gamma")
+PREDEF_SYM(sym_field_linear_bias, SYM_FIELD_LINEAR_BIAS, "linear_bias")
+PREDEF_SYM(sym_field_adaptation_white_point, SYM_FIELD_ADAPTATION_WHITE_POINT, "adaptation_white_point")
 
 // constants
 PREDEF_SYM(sym_cnst_true, SYM_CNST_TRUE, "true")
@@ -245,6 +229,7 @@ PREDEF_SYM(sym_param_col1, SYM_PARAM_COL1, "col1")
 PREDEF_SYM(sym_param_col2, SYM_PARAM_COL2, "col2")
 PREDEF_SYM(sym_param_col3, SYM_PARAM_COL3, "col3")
 PREDEF_SYM(sym_param_gamma_mode, SYM_PARAM_GAMMA, "gamma")
+PREDEF_SYM(sym_param_color_space, SYM_PARAM_COLOR_SPACE, "color_space")
 PREDEF_SYM(sym_param_selector, SYM_PARAM_SELECTOR, "selector")
 
 PREDEF_SYM(sym_param_big_n, SYM_PARAM_BIG_N, "N")

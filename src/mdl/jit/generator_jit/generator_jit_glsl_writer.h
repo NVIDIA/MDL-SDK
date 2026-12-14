@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_GENERATOR_JIT_GLSL_WRITER_H
@@ -651,6 +627,33 @@ protected:
     /// \param user   the user instruction
     bool must_be_materialized(
         llvm::Instruction *user);
+
+    /// Get the alignment of a GLSL type in bytes inside a std430 buffer.
+    ///
+    /// \param type  the type
+    ///
+    /// \note This deliberately differs from the natural layout computed by the type
+    ///       factory: std430 aligns vectors to two or four components and treats bool
+    ///       as a 32bit type. Only the SSBO holding the uniform initializers is laid
+    ///       out this way, everything else uses the natural layout.
+    size_t get_std430_alignment(
+        glsl::Type *type);
+
+    /// Get the size of a GLSL type in bytes inside a std430 buffer.
+    ///
+    /// \param type  the type
+    ///
+    /// \note This includes the padding at the end of arrays, matrices, and structs,
+    ///       so a vec3[2] occupies 32 bytes, not 24.
+    size_t get_std430_size(
+        glsl::Type *type);
+
+    /// Get the distance in bytes between two consecutive elements of the given type
+    /// inside a std430 buffer.
+    ///
+    /// \param type  the type of one element
+    size_t get_std430_stride(
+        glsl::Type *type);
 
     /// Convert a GLSL value into binary data.
     ///

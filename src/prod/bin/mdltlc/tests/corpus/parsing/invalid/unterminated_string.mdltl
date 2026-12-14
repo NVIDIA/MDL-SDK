@@ -1,0 +1,8 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Unterminated_string topdown {
+    // expect-error-next-line: unterminated string literal
+    node() --> result("unterminated);
+}

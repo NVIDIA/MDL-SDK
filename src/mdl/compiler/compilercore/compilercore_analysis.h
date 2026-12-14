@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILERCORE_ANALYSIS_H
@@ -542,6 +518,15 @@ protected:
         Definition const *def,
         int              param_idx) const;
 
+    /// Get the value of an expression.
+    ///
+    /// \param expr  the expression
+    ///
+    /// \returns The value of the expression or NULL if the expression does not represent
+    ///          a constant value.
+    IValue const *get_value(IExpression const *expr) const;
+
+protected:
     /// Constructor.
     ///
     /// \param compiler   the MDL compiler
@@ -631,6 +616,13 @@ protected:
 
     /// If true, resolve resources and generate errors if resources are missing.
     bool m_resolve_resources;
+
+    /// If true, we are in syntax only mode.
+    bool m_syntax_only_mode;
+
+    /// If true, the comments of the module were collected while parsing.
+    /// Copied from the module, the decision is made when the module is loaded.
+    bool m_collect_comments;
 
 
     typedef map<size_t, size_t>::Type Module_2_file_id_map;
@@ -1050,6 +1042,12 @@ public:
 
     /// Run the name and type analysis on this module.
     void run();
+
+    /// Returns true if we are in syntax-only mode.
+    bool is_syntax_only_mode() const { return m_syntax_only_mode; }
+
+    /// Returns true if the comments of the module were collected while parsing.
+    bool is_collecting_comments() const { return m_collect_comments; }
 
 private:
     /// Push a Definition on the function stack.
@@ -1872,8 +1870,11 @@ private:
 
     /// Update the call graph by a call to a function.
     ///
-    /// \param callee  the definition of the callee
-    void update_call_graph(Definition const *callee);
+    /// \param callee    the definition of the callee
+    /// \param position  the position of the call, NULL if the call does not come from the source
+    void update_call_graph(
+        Definition const *callee,
+        Position const   *position);
 
     /// Called for every called function in the semantic analysis.
     ///
@@ -1920,6 +1921,9 @@ private:
     ///
     /// \return the associated resource value
     IExpression *handle_resource_constructor(IExpression_call *call_expr);
+
+    /// Adds the defining constant of a named color space value to the auto-import set.
+    void register_color_space_origin_import(IValue const *value);
 
     /// Process a resource url.
     ///
@@ -2126,17 +2130,17 @@ private:
     ///
     /// \param ty    the type to check
     /// \param cat   the category to check for
-    /// 
+    ///
     /// \return true if \c type_def contains (directly or indirectly) a struct in
     ///         category \c cat
     bool has_member_in_category(
         IType const *ty,
         IStruct_category const *cat);
-    
-    /// Check whether the importing module is in a search path root and is attempting 
-    /// to import a standard library module with a weak relative name. Emit a warning 
+
+    /// Check whether the importing module is in a search path root and is attempting
+    /// to import a standard library module with a weak relative name. Emit a warning
     /// beween MDL 1.6 and 1.9, and an error for MDL 1.10.
-    /// 
+    ///
     /// \param position       position to use in diagnostic messages
     /// \param import_name    name of imported module in import declaration
     /// \param import_module  imported module
@@ -2345,6 +2349,9 @@ private:
 
     /// True, if tex::gamma_mode must be imported.
     bool m_need_tex_gamma;
+
+    /// True, if color_space::color_space must be imported.
+    bool m_need_color_space;
 
     /// List of definitions whose initializer must go through auto-import fix.
     vector<Definition *>::Type m_initializers_must_be_fixed;

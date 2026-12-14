@@ -1,0 +1,14 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// Generated constants must contain decoded values, without source delimiters.
+rules String_literal_values bottomup {
+    bsdf() --> bsdf() [[
+        plain = "hello",
+        empty = "",
+        escaped = "hello\nworld\t\"quoted\"\\\a\b\f\r\'",
+        unicode = "é7 €a 😀F",
+        unknown_escape = "unknown\q"
+    ]] debug_name "quoted \"é7 €a 😀F\"";
+}

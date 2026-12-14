@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/distilling_unity/example_distilling_unity.cpp
@@ -43,13 +19,16 @@
 #include <vector>
 
 #include "example_shared.h"
+#include "example_color_space_shared.h"
 #include "example_distilling_shared.h"
 #include "example_cuda_shared.h"
 #include "example_distilling_unity.h"
 
-// Lookup tables for baking oversampling
-float RADINV2[] = { 0, 0.5f, 0.25f, 0.75f, 0.125f, 0.625f, 0.375f, 0.875f, 0.0625f, 0.5625f, 0.3125f, 0.8125f, 0.1875f, 0.6875f, 0.4375f };
-float RADINV3[] = { 0, 0.333333f, 0.666667f, 0.111111f, 0.444444f, 0.777778f, 0.222222f, 0.555556f, 0.888889f, 0.037037f, 0.37037f, 0.703704f, 0.148148f, 0.481481f, 0.814815f };
+using mi::examples::io::parse_number;
+
+// Lookup tables for baking oversampling (up to 16 samples)
+float RADINV2[] = { 0, 0.5f, 0.25f, 0.75f, 0.125f, 0.625f, 0.375f, 0.875f, 0.0625f, 0.5625f, 0.3125f, 0.8125f, 0.1875f, 0.6875f, 0.4375f, 0.9375f };
+float RADINV3[] = { 0, 0.333333f, 0.666667f, 0.111111f, 0.444444f, 0.777778f, 0.222222f, 0.555556f, 0.888889f, 0.037037f, 0.37037f, 0.703704f, 0.148148f, 0.481481f, 0.814815f, 0.259259f };
 
 const mi::neuraylib::tct_float4_a16 identity[3] = {
     1.0f, 0.0f, 0.0f, 0.0f,
@@ -87,29 +66,20 @@ private:
 // of a material sub expression
 struct Material_parameter
 {
-    typedef void (Remap_func(mi::base::IInterface*));
-
     mi::base::Handle<mi::IData>                 value;
     mi::base::Handle<mi::neuraylib::ICanvas>    texture;
 
-    std::string                                 value_type;
+    std::string                                 pixel_type;
     std::string                                 bake_path;
 
-    Remap_func*                                 remap_func;
+    // True if the parameter holds a color, which is exported color-managed (encoded into
+    // the default color space of the file format). All other parameters are data and are
+    // exported unchanged. Defaults to true for color-typed parameters.
+    bool is_color = false;
 
-    Material_parameter() : remap_func(nullptr)
-    {
-
-    }
-
-    Material_parameter(
-        const std::string& value_type,
-        Remap_func* func = nullptr)
-        : value_type(value_type)
-        , remap_func(func)
-    {
-
-    }
+    Material_parameter() = default;
+    explicit Material_parameter(const std::string& type)
+        : pixel_type(type), is_color(type == "Rgb_fp" || type == "Color") {}
 };
 
 class Material : public std::map<std::string, Material_parameter>
@@ -118,6 +88,8 @@ public:
     // Base Map
     // - RGB: Stores the base color
     // - Alpha : Stores the opacity
+    // The canvas keeps its default cs_lin_rec709 color space: on export, RGB is encoded into
+    // the color space of the file format (sRGB for PNG), alpha is never encoded.
     mi::neuraylib::ICanvas * get_base_color_map(mi::neuraylib::IImage_api* image_api, mi::Uint32 resolution)
     {
         if (!m_base_color_map.is_valid_interface())
@@ -139,11 +111,13 @@ public:
     // - Green : Stores the ambient occlusion map
     // - Blue : Stores the detail Mask Map
     // - Alpha : Stores the smoothness map
+    // All channels are data, so the canvas is tagged as such and exported unchanged.
     mi::neuraylib::ICanvas * get_mask_map(mi::neuraylib::IImage_api* image_api, mi::Uint32 resolution)
     {
         if(! m_mask_map.is_valid_interface())
         {
             m_mask_map = mi::base::Handle<mi::neuraylib::ICanvas>(image_api->create_canvas("Color", resolution, resolution));
+            mi::examples::color_space::tag_as_data(image_api, m_mask_map.get());
         }
         m_mask_map->retain();
         return m_mask_map.get();
@@ -189,7 +163,12 @@ public:
             Material_parameter * p(find_parameter(param_name));
             if (p)
             {
-                return image_api->create_canvas(p->value_type.c_str(), resolution, resolution);
+                mi::neuraylib::ICanvas* canvas =
+                    image_api->create_canvas(p->pixel_type.c_str(), resolution, resolution);
+                // Non-color parameters are data and must be exported unchanged.
+                if (canvas && !p->is_color)
+                    mi::examples::color_space::tag_as_data(image_api, canvas);
+                return canvas;
             }
         }
         return NULL;
@@ -300,8 +279,7 @@ const mi::neuraylib::ICompiled_material* create_distilled_material(
         distiller_api->distill_material(compiled_material, target_model, nullptr, &result));
     check_success(result == 0);
 
-    distilled_material->retain();
-    return distilled_material.get();
+    return distilled_material.extract();
 }
 
 // remap normal
@@ -340,11 +318,11 @@ void setup_target_material(
     out_material["metallic"] = Material_parameter("Float32");
     out_material["specular"] = Material_parameter("Float32");
     out_material["roughness"] = Material_parameter("Float32");
-    out_material["normal"] = Material_parameter("Float32<3>", remap_normal);
+    out_material["normal"] = Material_parameter("Float32<3>");
 
     out_material["clearcoat_weight"] = Material_parameter("Float32");
     out_material["clearcoat_roughness"] = Material_parameter("Float32");
-    out_material["clearcoat_normal"] = Material_parameter("Float32<3>", remap_normal);
+    out_material["clearcoat_normal"] = Material_parameter("Float32<3>");
 
     out_material["opacity"] = Material_parameter("Float32");
 
@@ -360,6 +338,7 @@ void setup_target_material(
     out_material["attenuation_distance"] = Material_parameter("Float32");
     out_material["subsurface_color"] = Material_parameter("Rgb_fp");
     out_material["volume_ior"] = Material_parameter("Rgb_fp");
+    out_material["volume_ior"].is_color = false; // index of refraction, not a color
 
     // collect volume properties, they are guaranteed to exist
     out_material["attenuation_color"].bake_path = "volume.absorption_coefficient.s.v.attenuation";
@@ -723,11 +702,8 @@ private:
 
                     if (expr_type == EXT_BASE_COLOR)
                     {
-                        // Gamma correction
-                        const float gammainv(1 / 2.2f);
-                        pixel_data.x = powf(pixel_data.x, gammainv);
-                        pixel_data.y = powf(pixel_data.y, gammainv);
-                        pixel_data.z = powf(pixel_data.z, gammainv);
+                        // Keep the base color linear. It is encoded into the color space of
+                        // the exported file (sRGB for PNG) on export.
                         pixel_data.w = 1.0f;
                         tile->set_pixel(j, i, (mi::Float32*)&pixel_data.x);
                     }
@@ -781,7 +757,7 @@ private:
             Material_parameter* param = m_out_material.find_parameter("metallic");
             if (param && param->bake_path.empty())
             {
-                if (param->value_type == "Float32" && param->value)
+                if (param->value)
                 {
                     mi::base::Handle<mi::IFloat32> value(param->value->get_interface<mi::IFloat32>());
                     value->get_value(metallic);
@@ -843,7 +819,8 @@ private:
             const mi::Size num_fragments(tex_height);
             const mi::Size num_rows_per_frag(tex_height / (int)num_fragments);
             const mi::Size num_frags_with_extra_row(tex_height - num_rows_per_frag * (int)num_fragments);
-            const mi::Uint32 components_per_pixel(get_components_per_pixel(mi::base::make_handle(texture->get_tile())->get_type()));
+            const mi::Uint32 components_per_pixel(image_api->get_components_per_pixel(
+                mi::base::make_handle(texture->get_tile())->get_type()));
 
             std::vector<std::thread> threads;
             for (size_t index = 0; index < num_fragments; index++)
@@ -871,34 +848,13 @@ private:
                 t.join();
             }
 
-            if (param->remap_func)
-                param->remap_func(texture.get());
+            if (p.m_name == "normal" || p.m_name == "clearcoat_normal")
+                remap_normal(texture.get());
 
             param->texture = texture;
         }
 
         return true;
-    }
-
-    mi::Uint32 get_components_per_pixel(const std::string & pixel_type) const
-    {
-        if (pixel_type == "Rgb_fp")
-        {
-            return 3;
-        }
-        else if (pixel_type == "Float32")
-        {
-            return 1;
-        }
-        else if (pixel_type == "Float32<3>")
-        {
-            return 3;
-        }
-        else if (pixel_type == "Color")
-        {
-            return 4;
-        }
-        return 0;
     }
 
     bool bake_cuda_ptx(
@@ -927,6 +883,15 @@ private:
             size_t function_index(function_description.function_index);
             unsigned int cpp(components_per_pixel);
 
+            // Upload the current content of the canvas. The Base Map and the Mask Map are
+            // accumulated over several expressions that each write only some channels, so the
+            // kernel has to start from the canvas content, as the CPU path does, rather than
+            // from whatever the previous expression left in the shared output buffer.
+            mi::base::Handle<mi::neuraylib::ITile> tile(texture->get_tile());
+            float *data = static_cast<float *>(tile->get_data());
+            const size_t data_size = res_x * res_y * sizeof(float) * components_per_pixel;
+            check_cuda_success(cuMemcpyHtoD(device_outbuf, data, data_size));
+
             // Launch kernel for the whole image
             dim3 threads_per_block(16, 16);
             dim3 num_blocks((res_x + 15) / 16, (res_y + 15) / 16);
@@ -949,10 +914,7 @@ private:
                 threads_per_block.x, threads_per_block.y, threads_per_block.z,
                 0, nullptr, kernel_params, nullptr));
 
-            mi::base::Handle<mi::neuraylib::ITile> tile(texture->get_tile());
-            float *data = static_cast<float *>(tile->get_data());
-            check_cuda_success(cuMemcpyDtoH(
-                data, device_outbuf, res_x * res_y * sizeof(float) * components_per_pixel));
+            check_cuda_success(cuMemcpyDtoH(data, device_outbuf, data_size));
         };
 
         check_success(m_transaction.is_valid_interface());
@@ -1007,7 +969,7 @@ private:
                 Material_parameter * param = m_out_material.find_parameter("metallic");
                 if (param && param->bake_path.empty())
                 {
-                    if (param->value_type == "Float32" && param->value)
+                    if (param->value)
                     {
                         mi::base::Handle<mi::IFloat32> value(param->value->get_interface<mi::IFloat32>());
                         value->get_value(metallic);
@@ -1062,12 +1024,13 @@ private:
 
                 Expression_type expr_type(p.m_expr_type);
 
-                const mi::Uint32 components_per_pixel(get_components_per_pixel(mi::base::make_handle(texture->get_tile())->get_type()));
+                const mi::Uint32 components_per_pixel(image_api->get_components_per_pixel(
+                    mi::base::make_handle(texture->get_tile())->get_type()));
                 check_success(components_per_pixel > 0 && components_per_pixel <= 4);
 
                 bake_cuda_ptx_function(
                     texture.get()
-                    , baking_samples
+                    , samples
                     , components_per_pixel
                     , device_outbuf
                     , device_tc_data_list
@@ -1078,8 +1041,8 @@ private:
                     , metallic
                 );
 
-                if (param->remap_func)
-                    param->remap_func(texture.get());
+                if (p.m_name == "normal" || p.m_name == "clearcoat_normal")
+                    remap_normal(texture.get());
 
                 param->texture = texture;
             }
@@ -1248,11 +1211,15 @@ public:
         m_canvases[filename] = mi::base::make_handle_dup(canvas);
     }
 
-    void do_export(mi::neuraylib::IMdl_impexp_api * mdl_impexp_api)
+    void do_export(
+        mi::neuraylib::IMdl_impexp_api * mdl_impexp_api,
+        const mi::IMap* export_options)
     {
-        auto export_canvas = [mdl_impexp_api](const char* filename, const mi::neuraylib::ICanvas* canvas)
+        // The export options are only read, so they can be shared by all threads.
+        auto export_canvas = [mdl_impexp_api, export_options](
+            const char* filename, const mi::neuraylib::ICanvas* canvas)
         {
-            check_success(mdl_impexp_api->export_canvas(filename, canvas) == 0);
+            check_success(mdl_impexp_api->export_canvas(filename, canvas, export_options) == 0);
         };
         std::vector<std::thread> threads;
 
@@ -1278,6 +1245,16 @@ public:
     }
 };
 
+// Encodes a linear color component in [0, 1] with the sRGB transfer function and
+// quantizes it to 8 bits.
+int linear_to_srgb_8bit(mi::Float32 value)
+{
+    const mi::Float32 encoded = value <= 0.0031308f
+        ? 12.92f * value
+        : 1.055f * powf(value, 1.0f / 2.4f) - 0.055f;
+    return int(encoded * 255.0f + 0.5f);
+}
+
 // Print some information about baked material parameters to the console and
 // save the baked textures to disk
 void process_target_material(
@@ -1286,7 +1263,8 @@ void process_target_material(
     const Material& material,
     bool save_baked_textures,
     bool parallel,
-    mi::neuraylib::IMdl_impexp_api* impexp_api)
+    mi::neuraylib::IMdl_impexp_api* impexp_api,
+    const mi::IMap* export_options)
 {
     g_logger->message(mi::base::MESSAGE_SEVERITY_VERBOSE, "DIST", std::string("Material model: " + target_model).c_str());
 
@@ -1377,10 +1355,11 @@ void process_target_material(
                             pixel_data[1] >= 0 && pixel_data[1] <= 1 &&
                             pixel_data[2] >= 0 && pixel_data[2] <= 1)
                         {
-                            log_message << " (hexadecimal color: "
-                                << std::setfill('0') << std::setw(2) << std::hex << int(pixel_data[0] * 255)
-                                << std::setfill('0') << std::setw(2) << std::hex << int(pixel_data[1] * 255)
-                                << std::setfill('0') << std::setw(2) << std::hex << int(pixel_data[2] * 255) << ")";
+                            // The baked values are linear, hexadecimal colors are sRGB.
+                            log_message << " (hexadecimal sRGB color: "
+                                << std::setfill('0') << std::setw(2) << std::hex << linear_to_srgb_8bit(pixel_data[0])
+                                << std::setfill('0') << std::setw(2) << std::hex << linear_to_srgb_8bit(pixel_data[1])
+                                << std::setfill('0') << std::setw(2) << std::hex << linear_to_srgb_8bit(pixel_data[2]) << ")";
                         }
                     }
                 }
@@ -1422,28 +1401,29 @@ void process_target_material(
         }
     }
 
-    // Export canvases
-    canvas_exporter.do_export(impexp_api);
+    // Export canvases. Colors are encoded into the default color space of the file format,
+    // canvases tagged as data are written unchanged.
+    canvas_exporter.do_export(impexp_api, export_options);
 }
 
 // Prints program usage
-void usage(const char *name)
+void usage(const char *name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << name << " [options] [<material_name1> ...]\n"
-        << "-h                      print this text\n"
-        << "--baker_resource        baking device: gpu|cpu|gpu_with_cpu_fallback (default: cpu)\n"
-        << "--samples               baking samples (default: 4, max: 16)\n"
-        << "--resolution            baking resolution (default: 1024)\n"
+        << "-h|--help               print this text and exit\n"
+        << "--baker_resource <device> baking device: gpu|cpu|gpu_with_cpu_fallback (default: cpu)\n"
+        << "--samples <num>         baking samples per pixel (default: 4, max: 16)\n"
+        << "--resolution <num>      square baking resolution in pixels (default: 1024)\n"
         << "--material_file <file>  file containing fully qualified names of materials to distill\n"
         << "--do_not_save_textures  if set, avoid saving baked textures to file\n"
         << "--module <module_name>  distill all materials from the module, can occur multiple times\n"
         << "--no_parallel           do not save texture files in parallel threads\n"
-        << "--mdl_path <path>       mdl search path, can occur multiple times.\n"
+        << "-p|--mdl_path <path>    mdl search path, can occur multiple times.\n"
         << "--fatal, --error, --warning, --info, --verbose, --debug\n"
         << "                        sets the log level accordingly (default: verbose)\n";
 
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 void load_materials_from_file(const std::string & material_file, std::vector<std::string> & material_names)
@@ -1518,7 +1498,9 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const char *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "--mdl_path") == 0) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) {
                 if (i < argc - 1)
                     configure_options.additional_mdl_paths.push_back(argv[++i]);
                 else
@@ -1540,11 +1522,7 @@ int MAIN_UTF8(int argc, char* argv[])
             else if (strcmp(opt, "--samples") == 0) {
                 if (i < argc - 1)
                 {
-                    int val(atoi(argv[++i]));
-                    if (val > 0 && val <= 16)
-                        baking_samples = val;
-                    else
-                        std::cout << "Invalid number of samples ignored\n";
+                    baking_samples = parse_number<int>(argv[++i], "--samples", 1, 16);
                 }
                 else
                     usage(argv[0]);
@@ -1552,11 +1530,7 @@ int MAIN_UTF8(int argc, char* argv[])
             else if (strcmp(opt, "--resolution") == 0) {
                 if (i < argc - 1)
                 {
-                    int val(atoi(argv[++i]));
-                    if (val > 0)
-                        baking_resolution = val;
-                    else
-                        std::cout << "Invalid resolution ignored\n";
+                    baking_resolution = parse_number<int>(argv[++i], "--resolution", 1);
                 }
                 else
                     usage(argv[0]);
@@ -1722,6 +1696,14 @@ int MAIN_UTF8(int argc, char* argv[])
                 mdl_backend_api.get(),
                 parallel);
 
+            // Export options for baked textures: encode colors into the default color space
+            // of the file format; canvases tagged as data are written unchanged.
+            mi::base::Handle<mi::neuraylib::IFactory> factory(
+                neuray->get_api_component<mi::neuraylib::IFactory>());
+            mi::base::Handle<mi::IMap> export_options(
+                mi::examples::color_space::create_default_color_space_export_options(
+                    factory.get()));
+
             // Process resulting material, in this case we simply
             // print some information about the baked parameters
             // and save the textures to disk, if any
@@ -1731,7 +1713,8 @@ int MAIN_UTF8(int argc, char* argv[])
                 out_material,
                 save_baked_textures,
                 parallel,
-                mdl_impexp_api.get());
+                mdl_impexp_api.get(),
+                export_options.get());
 
             g_logger->message(mi::base::MESSAGE_SEVERITY_VERBOSE, "DIST", (std::string("Distilled material: ") + material_simple_name).c_str());
 

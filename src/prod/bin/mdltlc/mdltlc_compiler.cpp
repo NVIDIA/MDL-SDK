@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -91,7 +67,7 @@ void Compiler::run(unsigned& err_count) {
     // its definitions available to mdltl files.
     {
         // register nvidia/distilling_support.mdl
-        bool res = m_imdl->add_builtin_module(
+        [[maybe_unused]] bool res = m_imdl->add_builtin_module(
             "::nvidia::distilling_support",
             (char const *)mi::mdl::mdl_module_distilling_support,
             sizeof(mi::mdl::mdl_module_distilling_support),
@@ -99,7 +75,6 @@ void Compiler::run(unsigned& err_count) {
             /*is_native=*/false);
 
         MDL_ASSERT(res && "Registration of ::nvidia::distilling_support failed");
-        (void)res;
     }
 
     // Declare types built into the MDL compiler.
@@ -370,6 +345,8 @@ void Compiler::declare_builtins() {
     using mi::mdl::Version_flags::SINCE_1_5;
     using mi::mdl::Version_flags::REMOVED_1_7;
     using mi::mdl::Version_flags::SINCE_1_7;
+    using mi::mdl::Version_flags::REMOVED_1_12;
+    using mi::mdl::Version_flags::SINCE_1_12;
 
 #define BUILTIN_TYPE_BEGIN(typenam, flags)                               \
     {                                                                    \

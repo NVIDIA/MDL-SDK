@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2010-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -99,7 +75,8 @@ template <typename T>
 mi::IData* Attribute_set_impl<T>::create_attribute(
     const char* name, const char* type_name)
 {
-    ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::create_attribute(
         attribute_set, this, name, type_name, /*skip_type_check*/ false);
 }
@@ -107,35 +84,40 @@ mi::IData* Attribute_set_impl<T>::create_attribute(
 template <typename T>
 bool Attribute_set_impl<T>::destroy_attribute( const char* name)
 {
-    ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::destroy_attribute( attribute_set, this, name);
 }
 
 template <typename T>
 const mi::IData* Attribute_set_impl<T>::access_attribute( const char* name) const
 {
-    const ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    const ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::access_attribute( attribute_set, this, name);
 }
 
 template <typename T>
 mi::IData* Attribute_set_impl<T>::edit_attribute( const char* name)
 {
-    ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::edit_attribute( attribute_set, this, name);
 }
 
 template <typename T>
 bool Attribute_set_impl<T>::is_attribute( const char* name) const
 {
-    const ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    const ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::is_attribute( attribute_set, this, name);
 }
 
 template <typename T>
 const char* Attribute_set_impl<T>::get_attribute_type_name( const char* name) const
 {
-    const ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    const ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     std::string result =
         Attribute_set_impl_helper::get_attribute_type_name( attribute_set, this, name);
     if( result.empty())
@@ -147,7 +129,8 @@ template <typename T>
 mi::Sint32 Attribute_set_impl<T>::set_attribute_propagation(
     const char* name, mi::neuraylib::Propagation_type value)
 {
-    ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::set_attribute_propagation( attribute_set, this, name, value);
 }
 
@@ -155,14 +138,16 @@ template <typename T>
 mi::neuraylib::Propagation_type Attribute_set_impl<T>::get_attribute_propagation(
     const char* name) const
 {
-    const ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    const ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::get_attribute_propagation( attribute_set, this, name);
 }
 
 template <typename T>
 const char* Attribute_set_impl<T>::enumerate_attributes( mi::Sint32 index) const
 {
-    const ATTR::Attribute_set* attribute_set = this->get_db_element()->get_attributes();
+    const ATTR::Attribute_set* attribute_set
+        = Attribute_set_impl_helper::get_attribute_set( this->get_db_element_base(), this);
     return Attribute_set_impl_helper::enumerate_attributes( attribute_set, this, index);
 }
 

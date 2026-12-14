@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -65,9 +41,6 @@
 
 #ifdef ENABLE_GPU_BAKING_OSS
 #include "baker_cuda_oss.h"
-#ifdef ENABLE_GPU_BAKING_OSS
-#  include <cuda.h>
-#endif
 #include <memory>
 #endif
 
@@ -479,8 +452,6 @@ Baker_module_impl::Baker_module_impl()
 
 Baker_module_impl::~Baker_module_impl()
 {
-    // Out-of-line definition required for std::unique_ptr<Cuda_dynload> with
-    // an only-forward-declared Cuda_dynload in baker.h.
 }
 
 bool Baker_module_impl::init()
@@ -503,8 +474,10 @@ void Baker_module_impl::exit()
 
 #ifdef ENABLE_GPU_BAKING_OSS
     for (auto& kv : m_dev_ctx_cache_oss)
-        cuCtxDestroy(kv.second);
+        m_nvcuda_oss.cuCtxDestroy(kv.second);
     m_dev_ctx_cache_oss.clear();
+    m_nvcuda_oss.unloadCuda();
+    m_cuda_load_attempted_oss = false;
 #endif
 
     m_code_generator_jit = nullptr;
@@ -515,24 +488,41 @@ void Baker_module_impl::exit()
 
 
 #ifdef ENABLE_GPU_BAKING_OSS
+const nvcuda::Driver_functions* Baker_module_impl::get_cuda_driver_oss() const
+{
+    mi::base::Lock::Block block(&m_dev_ctx_cache_oss_lock);
+    if (!m_cuda_load_attempted_oss) {
+        m_cuda_load_attempted_oss = true;
+        if (!m_nvcuda_oss.loadCuda())
+            log_warning("CUDA driver could not be loaded or initialized; GPU baker unavailable.");
+    }
+    return m_nvcuda_oss.isCudaAvailable() ? &m_nvcuda_oss : nullptr;
+}
+
 bool Baker_module_impl::ensure_cuda_loaded_oss(int gpu_dev_id, unsigned& sm) const
 {
-    if (cuInit(0) != CUDA_SUCCESS) return false;
+    const nvcuda::Driver_functions* cuda = get_cuda_driver_oss();
+    if (!cuda)
+        return false;
 
     int dev_count = 0;
-    if (cuDeviceGetCount(&dev_count) != CUDA_SUCCESS || dev_count <= 0 ||
+    if (cuda->cuDeviceGetCount(&dev_count) != CUDA_SUCCESS || dev_count <= 0 ||
         gpu_dev_id < 0 || gpu_dev_id >= dev_count) {
         return false;
     }
+
     int dev = 0;
-    if (cuDeviceGet(&dev, gpu_dev_id) != CUDA_SUCCESS) return false;
+    if (cuda->cuDeviceGet(&dev, gpu_dev_id) != CUDA_SUCCESS)
+        return false;
+
     int major = 0, minor = 0;
-    if (cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev)
+    if (cuda->cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev)
             != CUDA_SUCCESS ||
-        cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev)
+        cuda->cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev)
             != CUDA_SUCCESS) {
         return false;
     }
+
     sm = (unsigned)(major * 10 + minor);
     // The kernel is compiled for sm_50; require at least that.
     return sm >= 50;
@@ -540,20 +530,29 @@ bool Baker_module_impl::ensure_cuda_loaded_oss(int gpu_dev_id, unsigned& sm) con
 
 CUcontext Baker_module_impl::get_dev_context_oss(int gpu_dev_id) const
 {
+    const nvcuda::Driver_functions* cuda = get_cuda_driver_oss();
+    if (!cuda)
+        return nullptr;
+
     mi::base::Lock::Block block(&m_dev_ctx_cache_oss_lock);
     auto it = m_dev_ctx_cache_oss.find(gpu_dev_id);
-    if (it != m_dev_ctx_cache_oss.end()) return it->second;
+    if (it != m_dev_ctx_cache_oss.end())
+        return it->second;
 
     int dev = 0;
-    if (cuDeviceGet(&dev, gpu_dev_id) != CUDA_SUCCESS) return nullptr;
+    if (cuda->cuDeviceGet(&dev, gpu_dev_id) != CUDA_SUCCESS)
+        return nullptr;
 
     CUcontext ctx = nullptr;
-    if (cuCtxCreate(&ctx, /*flags=*/0, dev) != CUDA_SUCCESS || !ctx)
+    if (cuda->cuCtxCreate(&ctx, /*flags=*/0, dev) != CUDA_SUCCESS || !ctx)
         return nullptr;
 
     // cuCtxCreate makes the new context current; pop so we don't leak state.
     CUcontext popped = nullptr;
-    cuCtxPopCurrent(&popped);
+    if (cuda->cuCtxPopCurrent(&popped) != CUDA_SUCCESS) {
+        cuda->cuCtxDestroy(ctx);
+        return nullptr;
+    }
 
     m_dev_ctx_cache_oss[gpu_dev_id] = ctx;
     return ctx;
@@ -693,7 +692,7 @@ const IBaker_code* Baker_module_impl::create_baker_code_internal(
             sm = probed_sm;
         } else {
             if (!use_cpu) {
-                log_error("CUDA driver/runtime not available; GPU baking failed. "
+                log_error("CUDA driver or requested device not available; GPU baking failed. "
                           "Use Baker_resource::BAKE_ON_GPU_WITH_CPU_FALLBACK or "
                           "Baker_resource::BAKE_ON_CPU.");
             }

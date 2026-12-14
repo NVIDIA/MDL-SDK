@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2007-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_SCENE_LIGHTPROFILE_I_LIGHTPROFILE_H
@@ -38,6 +14,8 @@ namespace mi { namespace neuraylib { class IBuffer; class IReader; class IWriter
 
 namespace MI {
 
+namespace DB { class Transaction; }
+namespace MDL { enum Resource_mode : mi::Uint32; }
 namespace SERIAL { class Serializer; class Deserializer; }
 
 namespace LIGHTPROFILE {
@@ -142,6 +120,7 @@ public:
     ///                                based light profiles).
     /// \param container_membername    The relative filename of the light profile in the container
     ///                                (for container-based light profiles).
+    /// \param mode                    The resource mode to be used.
     /// \param impl_hash               Hash of the data in the implementation class. Use {0,0,0,0}
     ///                                if hash is not known.
     /// \param mdl_file_path           The MDL file path.
@@ -157,6 +136,7 @@ public:
         const std::string& container_filename,
         const std::string& container_membername,
         const std::string& mdl_file_path,
+        MDL::Resource_mode mode,
         const mi::base::Uuid& impl_hash,
         mi::Uint32 resolution_phi = 0,
         mi::Uint32 resolution_theta = 0,
@@ -169,13 +149,15 @@ public:
 
     const std::string& get_mdl_file_path() const { return m_mdl_file_path; }
 
-    mi::Uint32 get_resolution_phi() const { return m_cached_resolution_phi; }
+    bool is_loaded() const { return m_cached_is_loaded; }
 
-    mi::Uint32 get_resolution_theta() const { return m_cached_resolution_theta; }
+    mi::Uint32 get_resolution_phi() const;
 
-    mi::neuraylib::Lightprofile_degree get_degree() const { return m_cached_degree; }
+    mi::Uint32 get_resolution_theta() const;
 
-    mi::Uint32 get_flags() const { return m_cached_flags; }
+    mi::neuraylib::Lightprofile_degree get_degree() const;
+
+    mi::Uint32 get_flags() const;
 
     mi::Float32 get_phi( mi::Uint32 index) const;
 
@@ -186,7 +168,7 @@ public:
 
     const mi::Float32* get_data( DB::Transaction* transaction ) const;
 
-    mi::Float32 get_candela_multiplier() const { return m_cached_candela_multiplier; }
+    mi::Float32 get_candela_multiplier() const;
 
     mi::Float32 sample(
         DB::Transaction* transaction, mi::Float32 phi, mi::Float32 theta, bool candela) const;
@@ -263,6 +245,7 @@ private:
         DB::Transaction* transaction,
         mi::neuraylib::IReader* reader,
         const std::string& log_identifier,
+        MDL::Resource_mode mode,
         const mi::base::Uuid& impl_hash,
         mi::Uint32 resolution_phi = 0,
         mi::Uint32 resolution_theta = 0,
@@ -271,6 +254,9 @@ private:
 
     /// Set up all cached values based on the values in \p impl.
     void setup_cached_values( const Lightprofile_impl* impl);
+
+    /// Checks whether the light profile has been loaded and emits a warning if not.
+    void check_is_loaded() const;
 
     /// The file (or MDL file path) that contains the data of this DB element.
     ///
@@ -318,6 +304,7 @@ private:
     mi::Float32 m_cached_delta_theta;
     mi::Float32 m_cached_candela_multiplier;
     mi::Float32 m_cached_power;
+    bool        m_cached_is_loaded;
     bool        m_cached_is_valid;
 
     //@}
@@ -346,6 +333,7 @@ public:
 
     /// Constructor.
     Lightprofile_impl(
+        bool is_loaded,
         mi::Uint32 resolution_phi,
         mi::Uint32 resolution_theta,
         mi::neuraylib::Lightprofile_degree degree,
@@ -418,6 +406,8 @@ public:
     /// Indicates whether this light profile contains valid light profile data.
     bool is_valid() const { return !m_data.empty(); }
 
+    bool is_loaded() const { return m_is_loaded; }
+
     mi::Float32 get_start_phi() const { return m_start_phi; }
 
     mi::Float32 get_start_theta() const { return m_start_theta; }
@@ -429,6 +419,10 @@ public:
 private:
 
     // All members below are essentially const, but cannot be declared as such due to deserialize().
+
+    /// Indicates whether the data has been regularly loaded (resource mode DEFAULT) or dummy data
+    /// has been used (resource mode NOT_LOADED).
+    bool m_is_loaded = true;
 
     // Constructor arguments.
     mi::Uint32 m_resolution_phi;
@@ -479,6 +473,7 @@ mi::neuraylib::IBuffer* create_buffer_from_lightprofile(
 /// \param container_membername  The relative filename of the light profile in the container (for
 ///                              container-based light profiles).
 /// \param mdl_file_path         The MDL file path.
+/// \param mode                  The resource mode to be used.
 /// \param impl_hash             Hash of the data in the implementation DB element. Use {0,0,0,0} if
 ///                              hash is not known.
 /// \param shared_proxy          Indicates whether a possibly already existing proxy DB element for
@@ -499,6 +494,7 @@ DB::Tag load_mdl_lightprofile(
     const std::string& container_filename,
     const std::string& container_membername,
     const std::string& mdl_file_path,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     bool shared_proxy,
     mi::Sint32& result);

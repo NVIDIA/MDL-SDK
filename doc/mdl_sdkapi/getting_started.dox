@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2008-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2024 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /*! \page mi_neuray_getting_started Getting Started
@@ -90,7 +66,7 @@ The following third-party dependencies are used by several and/or major
 examples. Installation is strongly recommended unless the corresponding group
 of examples is of no interest to you.
 
--   <a name="vcpkg">**vcpkg**</a> *(git commit Tag 9d7f79f)*
+-   <a name="vcpkg">**vcpkg**</a> *(git commit Tag 245d373)*
     [Vcpkg](https://vcpkg.io/en/getting-started.html) is the recommended way to
     install other dependencies like GLEW and GLFW. The
     vcpkg version mentioned above corresponds to the versions mentioned for
@@ -108,23 +84,23 @@ of examples is of no interest to you.
     corresponding SDK 10.0.22621.0. Additionally the optional *Graphic Tools*
     feature has to be installed.
 
--   **DirectX Shader Compiler support** (July 2022) (Windows only) \n
+-   **DirectX Shader Compiler support** *(2026_05_27)* *(Windows only)* \n
     Building the DXR example requires an updated version of the DirectX Shader
-    Compiler. \n
-    Download and extract the pre-compiled x64 binaries from
-    [github](https://github.com/microsoft/DirectXShaderCompiler/releases).
+    Compiler.<br>
+    Installation via [vcpkg](#vcpkg) is strongly recommended. Install the vcpkg
+    package *directx-dxc*.
 
 -   **GLEW** *(2.3.1)* \n
     This dependency is required for all OpenGL-based examples. \n
     Installation via [vcpkg](#vcpkg) is strongly recommended. Install the vcpkg
     package *glew*.
 
--   **GLFW3** *(3.4)* \n
+-   **GLFW3** *(3.5.1)* \n
     This dependency is required for all OpenGL- and Vulkan-based examples. \n
     Installation via [vcpkg](#vcpkg) is strongly recommended. Install the vcpkg
     package *glfw3*.
 
--   **NVIDIA CUDA Toolkit** *(12.x)* \n
+-   **NVIDIA CUDA Toolkit** *(12.5.1 or later)* \n
     This dependency is required for all CUDA-based examples. \n
     Please follow the instructions on the 
     [CUDA Developer Website](https://developer.nvidia.com/cuda-toolkit).
@@ -415,7 +391,6 @@ The following options affect how various components are built:
     /MDd) instead of the static one (/MT or /MTd). Note that changing this
     value also requires a different vcpkg triplet and possibly changes to
     other dependencies. Default: OFF.
-    Default: OFF.
 
 The following options enable you to select the examples to be built based on
 their required thirdparty dependencies (see also **MDL_BUILD_SDK_EXAMPLES**
@@ -454,26 +429,27 @@ above):
 
 You can integrate \neurayProductName easily in other build
 environments. You can also compile the examples by hand following the
-steps below. Let the environment variable \c \$MDL_SDK_ROOT refer to
+Linux steps below. Let the environment variable \c \$MDL_SDK_ROOT refer to
 the installation root of \neurayProductName.
 
   -# Use the \neurayAdjectiveName include files in your source:
      \code
 #include <mi/mdl_sdk.h>
+#include "example_shared.h"
      \endcode
      Load the \neurayLibraryName dynamically and access the API entry point:
      \code
-mi::neuraylib::INeuray* neuray = load_and_get_ineuray();
+mi::neuraylib::INeuray* neuray = mi::examples::mdl::load_and_get_ineuray();
      \endcode
-     See \c examples/example_shared.h for the definition of this convenience method.
+     See \c examples/mdl_sdk/shared/example_shared.h for the definition of this convenience method.
      Alternatively, if you want to use the #mi::base::Handle class:
      \code
-mi::base::Handle<mi::neuraylib::INeuray> neuray( load_and_get_ineuray());
+mi::base::Handle<mi::neuraylib::INeuray> neuray( mi::examples::mdl::load_and_get_ineuray());
      \endcode
      For a start, you can copy the examples that come with the \neurayAdjectiveName release, make
      them writable, and change into that directory:
      \code
-cp -r $MDL_SDK_ROOT/examples .
+cp -r "$MDL_SDK_ROOT/examples" .
 chmod -R u+w examples
 cd examples
      \endcode
@@ -482,13 +458,17 @@ cd examples
      points the compiler to the location of the \neurayAdjectiveName include
      files. A \c g++ compiler call could look like this:
      \code
-g++ -I$MDL_SDK_ROOT/include -c example_start_shutdown.cpp -o example_start_shutdown.o -pthread
+g++ -std=c++17 -I"$MDL_SDK_ROOT/include" -Imdl_sdk/shared \
+    -c mdl_sdk/start_shutdown/example_start_shutdown.cpp -o example_start_shutdown.o -pthread
+g++ -std=c++17 -I"$MDL_SDK_ROOT/include" -Imdl_sdk/shared \
+    -c mdl_sdk/shared/utils/loading.cpp -o loading.o -pthread
      \endcode
+     Compile the loader implementation as well as the example.
      <br>
   -# Link the program with the library that provides \c dlopen().
       A \c g++ linker call could look like this:
      \code
-g++ -o example_start_shutdown example_start_shutdown.o -ldl -pthread
+g++ -o example_start_shutdown example_start_shutdown.o loading.o -ldl -pthread
      \endcode
      <br>
   -# Make the shared library (a.k.a. DLL) known to your runtime system so that it is found when
@@ -496,5 +476,31 @@ g++ -o example_start_shutdown example_start_shutdown.o -ldl -pthread
      location, and/or setting environment variables such as \c PATH (on Windows), \c LD_LIBRARY_PATH
      (on Linux), or DYLD_LIBRARY_PATH and DYLD_FRAMEWORK_PATH (on MacOS X).
      Note: This step is platform and installation dependent.
+
+  -# On Linux, set \c MDL_SDK_LIB_DIR to the directory containing \c libmdl_sdk.so
+     (for example, \c "$MDL_SDK_ROOT/linux-x86-64/lib" for an x86-64 binary release), then run:
+     \code
+export LD_LIBRARY_PATH="$MDL_SDK_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+./example_start_shutdown
+echo $?
+     \endcode
+     The program prints version information to standard error, including:
+     \verbatim
+MDL SDK header version          = <header version>
+MDL SDK library product name    = <product name>
+MDL SDK library product version = <library version>
+     \endverbatim
+     Values depend on the SDK build. Successful startup and shutdown produce exit status 0.
+     See \ref mi_neuray_getting_started_troubleshooting if compilation or execution fails.
+
+\subsection mi_neuray_getting_started_troubleshooting Troubleshooting Custom Builds
+
+- Missing \c mi/mdl_sdk.h: check that \c MDL_SDK_ROOT identifies the SDK installation
+  and that its \c include directory is on the compiler include path.
+- Missing \c example_shared.h: run the compile command from the copied \c examples
+  directory and include \c mdl_sdk/shared.
+- Library-loading failure: check that \c MDL_SDK_LIB_DIR contains \c libmdl_sdk.so,
+  that its dependencies are available, and that the library matches the executable architecture.
+- A library/header version mismatch: use headers and libraries from the same SDK release.
 
 */

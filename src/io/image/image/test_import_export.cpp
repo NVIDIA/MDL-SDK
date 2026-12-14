@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -34,7 +10,13 @@
 #include <base/system/test/i_test_auto_driver.h>
 #include <base/system/test/i_test_auto_case.h>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
+#include <vector>
 
 #include "i_image.h"
 
@@ -42,6 +24,8 @@
 #include <mi/math.h>
 #include <mi/neuraylib/ibuffer.h>
 #include <mi/neuraylib/icanvas.h>
+#include <mi/neuraylib/icolor_space.h>
+#include <mi/neuraylib/iimage_plugin.h>
 #include <mi/neuraylib/imap.h>
 #include <mi/neuraylib/inumber.h>
 #include <mi/neuraylib/itile.h>
@@ -62,6 +46,7 @@
 namespace fs = std::filesystem;
 
 const std::string DIR_PREFIX = "output_test_import_export";
+const bool g_approve_failed = false;
 
 using namespace MI;
 
@@ -107,6 +92,132 @@ mi::neuraylib::ICanvas* serialize_deserialize( mi::neuraylib::ICanvas* canvas)
     return g_image_module->deserialize_canvas( &deserializer);
 }
 
+void test_color_space_import_export_overview( PLUG::Plug_module* plug_module)
+{
+    struct Exporter {
+        Exporter( mi::neuraylib::IImage_plugin* image_plugin, const char* file_extension)
+          : plugin( image_plugin),
+            extension( file_extension),
+            column_width( std::strlen( image_plugin->get_name()))
+        {
+        }
+
+        mi::neuraylib::IImage_plugin* plugin;
+        const char* extension;
+        std::size_t column_width;
+    };
+
+    // Enumerate all image plugins that support export.
+    std::vector<Exporter> exporters;
+    for( std::size_t i = 0; i < plug_module->get_plugin_count(); ++i) {
+        mi::base::Handle<mi::base::IPlugin_descriptor> descriptor( plug_module->get_plugin( i));
+        MI_CHECK( descriptor);
+
+        mi::base::Plugin* plugin = descriptor->get_plugin();
+        if( std::strcmp( plugin->get_type(), MI_NEURAY_IMAGE_PLUGIN_TYPE) != 0)
+            continue;
+
+        auto* image_plugin = static_cast<mi::neuraylib::IImage_plugin*>( plugin);
+        if( image_plugin->get_supported_type( 0) == nullptr)
+            continue;
+
+        const char* extension = image_plugin->get_file_extension( 0);
+        MI_CHECK( extension);
+        if( extension)
+            exporters.emplace_back( image_plugin, extension);
+    }
+    MI_CHECK( !exporters.empty());
+
+    const char* color_spaces[] = {
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_AP1,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_AP0,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_REC709,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_P3D65,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_REC2020,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_ADOBERGB,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_CIEXYZD65,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_REC709,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G24_REC709,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G22_REC709,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G18_REC709,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_AP1,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G22_AP1,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_P3D65,
+        IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G22_ADOBERGB
+    };
+
+    mi::Size n_color_spaces = std::size( color_spaces);
+    mi::Size n_exporters = exporters.size();
+    std::vector<std::vector<bool>> results(
+        n_color_spaces, std::vector<bool>( n_exporters));
+
+    for( mi::Size i = 0; i < n_color_spaces; ++i) {
+
+        const char* origin_identifier = color_spaces[i];
+        mi::base::Handle<mi::neuraylib::IColor_space> original_cs(
+            g_image_module->create_color_space( origin_identifier));
+        MI_CHECK( original_cs);
+
+        mi::base::Handle<mi::neuraylib::ICanvas> canvas( g_image_module->create_canvas(
+            IMAGE::PT_COLOR, 64, 64, 1, false, original_cs.get()));
+        MI_CHECK( canvas);
+
+        for( mi::Size j = 0; j < n_exporters; ++j) {
+
+            const Exporter& exporter = exporters[j];
+
+            std::ostringstream filename;
+            filename << DIR_PREFIX << "/color_space_" << i << '.' << exporter.extension;
+            std::string output_path = filename.str();
+            bool exported = g_image_module->export_canvas(
+                canvas.get(), output_path.c_str(), /*export_options*/ nullptr);
+            MI_CHECK( exported);
+
+            mi::Sint32 error = 0;
+            mi::base::Handle<mi::neuraylib::ICanvas> imported( g_image_module->create_canvas(
+                IMAGE::File_based(), output_path, /*selector*/ nullptr, 0, &error));
+            MI_CHECK_EQUAL( error, 0);
+            MI_CHECK( imported);
+
+            mi::base::Handle<const mi::neuraylib::IColor_space> retrieved_cs(
+                imported->get_color_space());
+            MI_CHECK( retrieved_cs);
+
+            bool values_equal
+                = g_image_module->compare_color_spaces( original_cs.get(), retrieved_cs.get()) == 0;
+            const char* retrieved_origin = retrieved_cs->get_origin_identifier();
+            bool origins_equal = retrieved_origin
+                && std::strcmp( origin_identifier, retrieved_origin) == 0;
+            MI_CHECK_EQUAL( values_equal, origins_equal);
+            results[i][j] = values_equal;
+        }
+    }
+
+    // Print results as table.
+    std::size_t color_space_width = 0;
+    for( const char* origin_identifier: color_spaces)
+        color_space_width = std::max( color_space_width, std::strlen( origin_identifier));
+
+    LOG::mod_log->info(
+        M_IMAGE, LOG::Mod_log::C_IO, "\nColor-space import/export round trip:");
+
+    std::ostringstream line;
+    line << std::left << std::setw( 3 + color_space_width + 2) << "";
+    for( const Exporter& exporter: exporters)
+        line << std::setw( exporter.column_width + 2) << exporter.plugin->get_name();
+    LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, "%s", line.str().c_str());
+
+    for( mi::Size i = 0; i < n_color_spaces; ++i) {
+        line.str( "");
+        line.clear();
+        line << std::right << std::setw( 2) << i << ' '
+             << std::left << std::setw( color_space_width + 2) << color_spaces[i];
+        for( mi::Size j = 0; j < n_exporters; ++j)
+            line << std::setw( exporters[j].column_width + 2) << (results[i][j] ? "==" : "!=");
+        LOG::mod_log->info( M_IMAGE, LOG::Mod_log::C_IO, "%s", line.str().c_str());
+    }
+}
+
 void test_import( const char* file, const char* export_format = nullptr)
 {
     std::string root_path  = TEST::mi_src_path( "io/image/image/tests/");
@@ -134,7 +245,7 @@ void test_import( const char* file, const char* export_format = nullptr)
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "." + reference_format;
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
     }
     {
         std::cout << "\nTesting non-lazy reader-based import of " << file << std::endl;
@@ -159,7 +270,7 @@ void test_import( const char* file, const char* export_format = nullptr)
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "." + reference_format;
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
     }
     {
         std::cout << "\nTesting lazy reader-based import of " << file << std::endl;
@@ -187,7 +298,7 @@ void test_import( const char* file, const char* export_format = nullptr)
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "." + reference_format;
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
 
         g_image_module->set_mdl_container_callback( nullptr);
         g_mdl_container_callback->set_reader( "", "", nullptr);
@@ -219,7 +330,7 @@ void test_export(
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "." + export_format;
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
 
     } else {
 
@@ -238,7 +349,7 @@ void test_export(
 
         std::string reference_path
             = root_path + "reference/export_of_export_of_" + file + "." + export_format + ".png";
-        MI_CHECK_IMG_DIFF( png_path, reference_path);
+        MI_CHECK_IMG_DIFF( png_path, reference_path, /*strict*/ true, g_approve_failed);
     }
 }
 
@@ -265,7 +376,7 @@ void test_selector( const char* file, const char* selector)
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "_" + safe_selector + ".png";
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
     }
 }
 
@@ -321,7 +432,7 @@ void test_exr_data_type()
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "_exr_data_type.exr";
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
     }
 }
 
@@ -356,7 +467,7 @@ void test_exr_create_multipart_for_alpha()
 
         std::string reference_path
             = root_path + "reference/export_of_" + file + "_exr_create_multipart_for_alpha.exr";
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
 
         // no selector defaults to first subimage
         mi::base::Handle<mi::neuraylib::ICanvas> reimport(
@@ -416,7 +527,7 @@ void test_exr_data_type_and_create_multipart_for_alpha()
 
         std::string reference_path = root_path + "reference/export_of_" + file
             + "_exr_data_type_and_create_multipart_for_alpha.exr";
-        MI_CHECK_IMG_DIFF( output_path, reference_path);
+        MI_CHECK_IMG_DIFF( output_path, reference_path, /*strict*/ true, g_approve_failed);
 
         // no selector defaults to first subimage
         mi::base::Handle<mi::neuraylib::ICanvas> reimport(
@@ -452,14 +563,16 @@ MI_TEST_AUTO_FUNCTION( test_import_export )
 
     g_image_module.set();
 
+    test_color_space_import_export_overview( plug_module.get());
+
     g_mdl_container_callback = new Mdl_container_callback();
 
     IDATA::Factory factory( nullptr);
-    mi::base::Handle force_default_gamma( factory.create<mi::IBoolean>());
-    force_default_gamma->set_value( true);
+    mi::base::Handle force_default_color_space( factory.create<mi::IBoolean>());
+    force_default_color_space->set_value( true);
 
     g_export_options = factory.create<mi::IMap>( nullptr, "Map<Interface>");
-    g_export_options->insert( "force_default_gamma", force_default_gamma.get());
+    g_export_options->insert( "force_default_color_space", force_default_color_space.get());
 
     test_import( "test_simple.bmp");
     test_import( "test_simple.dds");
@@ -492,9 +605,8 @@ MI_TEST_AUTO_FUNCTION( test_import_export )
     test_import( "test_simple_alpha_lzw.tif");
     test_import( "test_simple_alpha_none.tif");
     test_import( "test_simple_alpha_packbits.tif");
-    // Our vcpkg version uses an older OIIO version which handles alpha in WEBP differently
-    // (#4770 and #5020 in OIIO 3.0.7.0 and 3.1.10.0).
-    // test_import( "test_simple_alpha.webp");
+    // Different handling of alpha in WEBP in OIIO [3.0.7.0, 3.1.10.0).
+    test_import( "test_simple_alpha.webp");
     test_import( "test_simple_alpha_zip.tif");
 
     test_export( "test_simple.png", "bmp");

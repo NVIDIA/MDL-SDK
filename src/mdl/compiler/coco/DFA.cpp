@@ -590,7 +590,21 @@ void DFA::NewComment(Node *from, Node *to, bool nested) {
 
 //------------------------ scanner generation ----------------------
 
+std::string DFA::CommentHookCall(Comment *com) {
+	if (!tab.commentHook) {
+		return "";
+	}
+	// At the call, 'ch' is the last character of the comment terminator, and pos/line/col/charPos
+	// describe it. A one character terminator is not part of the comment text (a line comment
+	// ends before its '\n'), a two character terminator is.
+	bool terminatorInComment = com->stop.size() == 2;
+	return std::string("CommentFound(pos0, line0, col0, charPos0, ") +
+		(terminatorInComment ? "true" : "false") + "); ";
+}
+
 void DFA::GenComBody(Comment *com) {
+	std::string hook = CommentHookCall(com);
+
 	fprintf(gen, "\t\tfor(;;) {\n");
 
 	std::string res = ChCond(com->stop[0]);
@@ -604,14 +618,14 @@ void DFA::GenComBody(Comment *com) {
 
 	if (com->stop.size() == 1) {
 		fprintf(gen, "\t\t\t\tlevel--;\n");
-		fprintf(gen, "\t\t\t\tif (level == 0) { oldEols = line - line0; NextCh(); return true; }\n");
+		fprintf(gen, "\t\t\t\tif (level == 0) { %soldEols = line - line0; NextCh(); return true; }\n", hook.c_str());
 		fprintf(gen, "\t\t\t\tNextCh();\n");
 	} else {
 		fprintf(gen, "\t\t\t\tNextCh();\n");
 		std::string res = ChCond(com->stop[1]);
 		fprintf(gen, "\t\t\t\tif (%s) {\n", res.c_str());
 		fprintf(gen, "\t\t\t\t\tlevel--;\n");
-		fprintf(gen, "\t\t\t\t\tif (level == 0) { oldEols = line - line0; NextCh(); return true; }\n");
+		fprintf(gen, "\t\t\t\t\tif (level == 0) { %soldEols = line - line0; NextCh(); return true; }\n", hook.c_str());
 		fprintf(gen, "\t\t\t\t\tNextCh();\n");
 		fprintf(gen, "\t\t\t\t}\n");
 	}

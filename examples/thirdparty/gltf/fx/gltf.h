@@ -844,6 +844,19 @@ namespace gltf
                 return anisotropyStrength == 0.0f;
             }
         };
+
+        struct KHR_MaterialsRetroreflection
+        {
+            float retroreflectionFactor = 0.0f;
+            Texture retroreflectionTexture = {};
+
+            nlohmann::json extensionsAndExtras{};
+
+            FX_GLTF_NODISCARD bool empty() const noexcept
+            {
+                return retroreflectionFactor == 0.0f;
+            }
+        };
         // END NVIDIA MODIFICATION
 
         float alphaCutoff{ defaults::MaterialAlphaCutoff };
@@ -866,6 +879,7 @@ namespace gltf
         KHR_MaterialsEmissiveStrength materialEmissiveStrength;
         KHR_MaterialsIridescence materialsIridescence;
         KHR_MaterialsAnisotropy materialsAnisotropy;
+        KHR_MaterialsRetroreflection materialsRetroreflection;
         // END NVIDIA MODIFICATION
 
         Texture emissiveTexture;
@@ -1441,6 +1455,14 @@ namespace gltf
 
         detail::ReadExtensionsAndExtras(json, materialsAnisotropy.extensionsAndExtras);
     }
+
+    inline void from_json(nlohmann::json const& json, Material::KHR_MaterialsRetroreflection& materialsRetroreflection)
+    {
+        detail::ReadOptionalField("retroreflectionFactor", json, materialsRetroreflection.retroreflectionFactor);
+        detail::ReadOptionalField("retroreflectionTexture", json, materialsRetroreflection.retroreflectionTexture);
+
+        detail::ReadExtensionsAndExtras(json, materialsRetroreflection.extensionsAndExtras);
+    }
     // END NVIDIA MODIFICATION
 
     inline void from_json(nlohmann::json const & json, Material & material)
@@ -1469,6 +1491,7 @@ namespace gltf
             detail::ReadOptionalField("KHR_materials_emissive_strength", *iterExtensions, material.materialEmissiveStrength);
             detail::ReadOptionalField("KHR_materials_iridescence", *iterExtensions, material.materialsIridescence);
             detail::ReadOptionalField("KHR_materials_anisotropy", *iterExtensions, material.materialsAnisotropy);
+            detail::ReadOptionalField("KHR_materials_retroreflection", *iterExtensions, material.materialsRetroreflection);
         }
         // END NVIDIA MODIFICATION
 

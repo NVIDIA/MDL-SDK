@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -31,24 +7,27 @@
 #include "i_dbimage.h"
 
 #include <mi/neuraylib/icanvas.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/ireader.h>
 #include <mi/neuraylib/itile.h>
 
 #include <filesystem>
 #include <utility>
 
-#include <base/lib/log/i_log_logger.h>
-#include <base/lib/path/i_path.h>
 #include <base/data/serial/i_serializer.h>
 #include <base/data/db/i_db_access.h>
 #include <base/data/db/i_db_transaction.h>
 #include <base/hal/disk/disk_utils.h>
+#include <base/lib/log/i_log_assert.h>
+#include <base/lib/log/i_log_logger.h>
+#include <base/lib/path/i_path.h>
 #include <base/util/string_utils/i_string_utils.h>
 #include <io/image/image/i_image.h>
 #include <io/image/image/i_image_mipmap.h>
 #include <io/image/image/i_image_utilities.h>
 #include <io/scene/scene/i_scene_journal_types.h>
 #include <io/scene/mdl_elements/i_mdl_elements_utilities.h>
+#include <io/scene/mdl_elements/i_mdl_elements_value.h> // Resource_mode
 
 namespace fs = std::filesystem;
 
@@ -71,14 +50,16 @@ std::string hash_to_string( const mi::base::Uuid& hash)
 
 } // namespace
 
-IMAGE::IMipmap* Image_set::create_mipmap( mi::Size f, mi::Size i, mi::Sint32& errors) const
+IMAGE::IMipmap* Image_set::create_mipmap(
+    SYSTEM::Access_module<IMAGE::Image_module>& image_module,
+    mi::Size f,
+    mi::Size i,
+    mi::Sint32& errors) const
 {
     ASSERT( M_SCENE, f < get_length());
     ASSERT( M_SCENE, i < get_frame_length( f));
 
     errors = 0;
-
-    SYSTEM::Access_module<IMAGE::Image_module> image_module( false);
 
     // mdl container based
     if( is_mdl_container()) {
@@ -423,6 +404,7 @@ Image::Image()
   : m_frames_filenames( 1),
     m_impl_tag( DB::Tag()),
     m_impl_hash{0,0,0,0},
+    m_cached_is_loaded( false),
     m_cached_is_valid( false),
     m_cached_is_animated( false),
     m_cached_is_uvtile( false),
@@ -441,6 +423,7 @@ Image::Image( const Image& other)
     m_frames_filenames( 1),
     m_impl_tag( DB::Tag()),
     m_impl_hash{0,0,0,0},
+    m_cached_is_loaded( false),
     m_cached_is_valid( false),
     m_cached_is_animated( false),
     m_cached_is_uvtile( false),
@@ -464,7 +447,7 @@ mi::Sint32 Image::reset_file(
     if( !image_set)
         return -4;
 
-    return reset_image_set( transaction, image_set.get(), impl_hash);
+    return reset_image_set( transaction, image_set.get(), MDL::DEFAULT, impl_hash);
 }
 
 mi::Sint32 Image::reset_reader(
@@ -498,7 +481,13 @@ mi::Sint32 Image::reset_reader(
     bool tmp_is_uvtile = false;
 
     reset_shared(
-        transaction, tmp_is_animated, tmp_is_uvtile, tmp_frames, tmp_frame_to_id, impl_hash);
+        transaction,
+        tmp_is_animated,
+        tmp_is_uvtile,
+        tmp_frames,
+        tmp_frame_to_id,
+        MDL::DEFAULT,
+        impl_hash);
 
     m_original_filename.clear();
     m_mdl_file_path.clear();
@@ -512,13 +501,16 @@ mi::Sint32 Image::reset_reader(
 }
 
 mi::Sint32 Image::reset_image_set(
-    DB::Transaction* transaction, const Image_set* image_set, const mi::base::Uuid& impl_hash)
+    DB::Transaction* transaction,
+    const Image_set* image_set,
+    MDL::Resource_mode mode,
+    const mi::base::Uuid& impl_hash)
 {
     if( !image_set)
         return -1;
 
-    const bool tmp_is_animated = image_set->is_animated();
-    const bool tmp_is_uvtile   = image_set->is_uvtile();
+    bool tmp_is_animated = image_set->is_animated();
+    bool tmp_is_uvtile   = image_set->is_uvtile();
 
     const std::string tmp_resolved_container_filename = image_set->get_container_filename();
     const std::string tmp_original_filename           = image_set->get_original_filename();
@@ -530,6 +522,7 @@ mi::Sint32 Image::reset_image_set(
     Frames tmp_frames;
     Frames_filenames tmp_frames_filenames;
     Frame_to_id tmp_frame_to_id;
+    SYSTEM::Access_module<IMAGE::Image_module> image_module( false);
 
     // Convert data from image set into temporary variables
     for( mi::Size f = 0; f < number_of_frames; ++f) {
@@ -578,9 +571,13 @@ mi::Sint32 Image::reset_image_set(
             tile.m_u = u;
             tile.m_v = v;
             mi::Sint32 errors = 0;
-            tile.m_mipmap = image_set->create_mipmap( f, i, errors);
-            if( errors != 0)
-                return errors;
+            if( mode == MDL::DEFAULT) {
+                tile.m_mipmap = image_set->create_mipmap( image_module, f, i, errors);
+                if( errors != 0)
+                    return errors;
+            } else {
+                tile.m_mipmap = image_module->create_dummy_mipmap();
+            }
 
             Uvfilenames& filenames = frame_filenames[i];
             filenames.m_resolved_filename    = image_set->get_resolved_filename( f, i);
@@ -588,6 +585,19 @@ mi::Sint32 Image::reset_image_set(
             if( !filenames.m_container_membername.empty())
                 filenames.m_resolved_container_membername
                     = tmp_resolved_container_filename + ':' + filenames.m_container_membername;
+
+            if( mode != MDL::DEFAULT) {
+                std::ostringstream s;
+                s << "Skipped loading image ";
+                if( !filenames.m_resolved_filename.empty())
+                    s << '\"' << filenames.m_resolved_filename << '\"';
+                else if( !filenames.m_container_membername.empty())
+                    s << '\"' << filenames.m_container_membername << "\" in \""
+                      << tmp_resolved_container_filename << '\"';
+                else
+                    s << "from MDL file path \"" << tmp_mdl_file_path << '\"';
+                LOG::mod_log->info( M_SCENE, LOG::Mod_log::C_IO, "%s", s.str().c_str());
+            }
         }
 
         tmp_frames.push_back( std::move( frame));
@@ -599,7 +609,7 @@ mi::Sint32 Image::reset_image_set(
     }
 
     reset_shared(
-        transaction, tmp_is_animated, tmp_is_uvtile, tmp_frames, tmp_frame_to_id, impl_hash);
+        transaction, tmp_is_animated, tmp_is_uvtile, tmp_frames, tmp_frame_to_id, mode, impl_hash);
 
     m_frames_filenames            = tmp_frames_filenames;
     m_resolved_container_filename = tmp_resolved_container_filename;
@@ -636,7 +646,13 @@ void Image::set_mipmap(
     bool tmp_is_uvtile = false;
 
     reset_shared(
-        transaction, tmp_is_animated, tmp_is_uvtile, tmp_frames, tmp_frame_to_id, impl_hash);
+        transaction,
+        tmp_is_animated,
+        tmp_is_uvtile,
+        tmp_frames,
+        tmp_frame_to_id,
+        MDL::DEFAULT,
+        impl_hash);
 
     m_original_filename.clear();
     m_mdl_file_path.clear();
@@ -661,8 +677,18 @@ const IMAGE::IMipmap* Image::get_mipmap(
         return image_module->create_dummy_mipmap();
     }
 
+    check_is_loaded();
+
     DB::Access<Image_impl> impl( m_impl_tag, transaction);
     return impl->get_mipmap( frame_id, uvtile_id);
+}
+
+mi::Float32 Image::get_legacy_gamma(
+    DB::Transaction* transaction, mi::Size frame_id, mi::Size uvtile_id) const
+{
+    mi::base::Handle<const IMAGE::IMipmap> mipmap(
+        get_mipmap( transaction, frame_id, uvtile_id));
+    return mipmap->get_legacy_gamma();
 }
 
 const std::string& Image::get_filename( mi::Size frame_id, mi::Size uvtile_id) const
@@ -795,7 +821,7 @@ mi::Size Image::get_uvtile_id( mi::Size frame_id, mi::Sint32 u, mi::Sint32 v) co
 const SERIAL::Serializable* Image::serialize( SERIAL::Serializer* serializer) const
 {
     SYSTEM::Access_module<IMAGE::Image_module> image_module( false);
-    const bool remote = serializer->is_remote();
+    bool remote = serializer->is_remote();
 
     Scene_element_base::serialize( serializer);
 
@@ -821,6 +847,7 @@ const SERIAL::Serializable* Image::serialize( SERIAL::Serializer* serializer) co
     SERIAL::write( serializer, m_impl_tag);
     SERIAL::write( serializer, m_impl_hash);
 
+    SERIAL::write( serializer, m_cached_is_loaded);
     SERIAL::write( serializer, m_cached_is_valid);
     SERIAL::write( serializer, m_cached_is_animated);
     SERIAL::write( serializer, m_cached_is_uvtile);
@@ -861,7 +888,7 @@ SERIAL::Serializable* Image::deserialize( SERIAL::Deserializer* deserializer)
 
     mi::Uint8 serializer_sep;
     SERIAL::read( deserializer, &serializer_sep);
-    const bool convert_path =  serializer_sep != fs::path::preferred_separator;
+    bool convert_path =  serializer_sep != fs::path::preferred_separator;
 
     SERIAL::read( deserializer, &m_original_filename);
     SERIAL::read( deserializer, &m_mdl_file_path);
@@ -888,6 +915,7 @@ SERIAL::Serializable* Image::deserialize( SERIAL::Deserializer* deserializer)
     SERIAL::read( deserializer, &m_impl_tag);
     SERIAL::read( deserializer, &m_impl_hash);
 
+    SERIAL::read( deserializer, &m_cached_is_loaded);
     SERIAL::read( deserializer, &m_cached_is_valid);
     SERIAL::read( deserializer, &m_cached_is_animated);
     SERIAL::read( deserializer, &m_cached_is_uvtile);
@@ -979,6 +1007,7 @@ void Image::dump() const
     s << "Implementation tag: " << m_impl_tag.get_uint() << std::endl;
     s << "Implementation hash: " << hash_to_string( m_impl_hash) << std::endl;
 
+    s << "Is loaded (cached): " << (m_cached_is_loaded ? "true" : "false") << std::endl;
     s << "Is valid (cached): " << (m_cached_is_valid ? "true" : "false") << std::endl;
     s << "Is animated (cached): " << (m_cached_is_animated ? "true" : "false") << std::endl;
     s << "Is uvtile (cached): " << (m_cached_is_uvtile ? "true" : "false") << std::endl;
@@ -1434,6 +1463,7 @@ void Image::reset_shared(
     bool is_uvtile,
     const Frames& frames,
     const Frame_to_id& frame_to_id,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash)
 {
     // If impl_hash is valid, check whether implementation class exists already.
@@ -1449,7 +1479,8 @@ void Image::reset_shared(
         }
     }
 
-    auto* impl = new Image_impl( is_animated, is_uvtile, frames, frame_to_id);
+    bool is_loaded = mode == MDL::DEFAULT;
+    auto* impl = new Image_impl( is_loaded, is_animated, is_uvtile, frames, frame_to_id);
 
     setup_cached_values( impl);
 
@@ -1464,6 +1495,7 @@ void Image::reset_shared(
 
 void Image::setup_cached_values( const Image_impl* impl)
 {
+    m_cached_is_loaded   = impl->is_loaded();
     m_cached_is_valid    = impl->is_valid();
     m_cached_is_animated = impl->is_animated();
     m_cached_is_uvtile   = impl->is_uvtile();
@@ -1474,6 +1506,18 @@ void Image::setup_cached_values( const Image_impl* impl)
     for( auto& frame: m_cached_frames)
         for( auto& uvtile: frame.m_uvtiles)
              uvtile.m_mipmap.reset();
+}
+
+void Image::check_is_loaded() const
+{
+    if( m_cached_is_loaded)
+        return;
+
+    MI_ASSERT( !m_mdl_file_path.empty());
+    abort(); // TODO MDL-1020 remove again
+    LOG::mod_log->warning( M_SCENE, LOG::ILogger::C_IO,
+        "Access to image data of \"%s\" which has not been loaded.",
+        m_mdl_file_path.c_str());
 }
 
 Image_impl::Image_impl()
@@ -1494,8 +1538,13 @@ Image_impl::Image_impl( const Image_impl& other)
 }
 
 Image_impl::Image_impl(
-    bool is_animated, bool is_uvtile, const Frames& frames, const Frame_to_id& frame_to_id)
-  : m_is_valid( true),
+    bool is_loaded,
+    bool is_animated,
+    bool is_uvtile,
+    const Frames& frames,
+    const Frame_to_id& frame_to_id)
+  : m_is_loaded( is_loaded),
+    m_is_valid( true),
     m_is_animated( is_animated),
     m_is_uvtile( is_uvtile),
     m_frames( frames),
@@ -1671,6 +1720,7 @@ const SERIAL::Serializable* Image_impl::serialize( SERIAL::Serializer* serialize
 
     Scene_element_base::serialize( serializer);
 
+    SERIAL::write( serializer, m_is_loaded);
     SERIAL::write( serializer, m_is_valid);
     SERIAL::write( serializer, m_is_animated);
     SERIAL::write( serializer, m_is_uvtile);
@@ -1707,6 +1757,7 @@ SERIAL::Serializable* Image_impl::deserialize( SERIAL::Deserializer* deserialize
 
     Scene_element_base::deserialize( deserializer);
 
+    SERIAL::read( deserializer, &m_is_loaded);
     SERIAL::read( deserializer, &m_is_valid);
     SERIAL::read( deserializer, &m_is_animated);
     SERIAL::read( deserializer, &m_is_uvtile);
@@ -1741,8 +1792,10 @@ SERIAL::Serializable* Image_impl::deserialize( SERIAL::Deserializer* deserialize
 
 void Image_impl::dump() const
 {
+    SYSTEM::Access_module<IMAGE::Image_module> image_module( false);
     std::ostringstream s;
 
+    s << "Is loaded: " << (m_is_loaded ? "true" : "false") << std::endl;
     s << "Is valid: " << (m_is_valid ? "true" : "false") << std::endl;
     s << "Is animate: " << (m_is_animated ? "true" : "false") << std::endl;
     s << "Is uvtile: " << (m_is_uvtile ? "true" : "false") << std::endl;
@@ -1768,7 +1821,9 @@ void Image_impl::dump() const
             s << "    Pixels: " << canvas->get_resolution_x()
               << 'x' << canvas->get_resolution_y()
               << 'x' << canvas->get_layers_size() << std::endl;
-            s << "    Gamma: " << canvas->get_gamma() << std::endl;
+            mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+                canvas->get_color_space());
+            s << "    Gamma: " << image_module->project_to_gamma( color_space.get()) << std::endl;
         }
 
         const Uv_to_id& uv_to_id = frame.m_uv_to_id;

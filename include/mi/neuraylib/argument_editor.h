@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief   Utility class for MDL material instances and function calls.
@@ -42,7 +18,11 @@
 #include <mi/neuraylib/itype.h>
 #include <mi/neuraylib/ivalue.h>
 
+#include <initializer_list>
 #include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 namespace mi {
 
@@ -54,25 +34,223 @@ class IMdl_execution_context;
 @{
 */
 
+/// A path to an argument or a value nested within it.
+///
+/// The first path component selects an argument by name or index, regardless of the argument's
+/// type. Subsequent path components select within the current value:
+/// - Structs: field indices or field names.
+/// - Arrays: element indices only.
+/// - Vectors and colors: component indices only.
+/// - Matrices: column indices, followed by row indices when selecting a scalar element.
+///
+/// Indices must be integral values. Strings are literal names; they are not parsed as indices or
+/// expressions. For example, <tt>{"layers", 2}</tt> selects an array element, whereas
+/// <tt>{"layers", "2"}</tt> attempts to select a struct field named "2" and fails if "layers" is an
+/// array. All names are copied.
+///
+/// Invalid names or indices (null or empty names, negative indices, or indices not representable as
+/// #mi::Size) are recorded and rejected when an editor resolves the path, not while the path is
+/// being constructed.
+class Argument_path
+{
+public:
+    /// A path component containing a name or integral index.
+    class Component
+    {
+    public:
+        /// Constructs a path component containing a name, copying the name.
+        ///
+        /// Records null or empty names as invalid.
+        Component( const char* name)
+          : m_is_index( false),
+            m_valid( name && name[0] != '\0'),
+            m_index( 0),
+            m_name( name ? name : "") { }
+
+        /// Constructs a path component containing a name, copying the name.
+        ///
+        /// Records empty names as invalid.
+        Component( const std::string& name)
+          : m_is_index( false),
+            m_valid( !name.empty()),
+            m_index( 0),
+            m_name( name) { }
+
+        /// Constructs a path component containing an index.
+        ///
+        /// Integral literals, including \c 0, select this overload.
+        template<class T, typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
+        Component( T index)
+          : m_is_index( true),
+            m_valid( index >= T( 0) && static_cast<T>( static_cast<Size>( index)) == index),
+            m_index( m_valid ? static_cast<Size>( index) : 0) { }
+
+        /// Indicates whether this path component contains an index rather than a name.
+        bool is_index() const { return m_is_index; }
+
+        /// Indicates whether the name or index is valid, independently of the selected MDL value.
+        bool is_valid() const { return m_valid; }
+
+        /// Returns the index.
+        ///
+        /// Only meaningful for a path component containing a valid index.
+        Size get_index() const { return m_index; }
+
+        /// Returns the name, or \c nullptr for an invalid name.
+        ///
+        /// Only meaningful for a path component containing a name.
+        const char* get_name() const { return m_valid ? m_name.c_str() : nullptr; }
+
+    private:
+        bool m_is_index;
+        bool m_valid;
+        Size m_index;
+        std::string m_name;
+    };
+
+    /// Constructs an empty path, which can be extended with #append().
+    Argument_path() = default;
+
+    /// Constructs a path from path components, allowing braced lists in editor operations.
+    Argument_path( std::initializer_list<Component> components)
+      : m_inline{
+          components.size() > 0 ? components.begin()[0] : Component( 0),
+          components.size() > 1 ? components.begin()[1] : Component( 0)},
+        m_inline_size(
+            components.size() < s_inline_capacity ? components.size() : s_inline_capacity)
+    {
+        if( components.size() > s_inline_capacity)
+            m_overflow.assign( components.begin() + s_inline_capacity, components.end());
+    }
+
+    /// Constructs a path with one path component containing a name, copying the name.
+    ///
+    /// Allows implicit conversion from a bare argument name in editor operations.
+    /// A null or empty name is invalid.
+    Argument_path( const char* name)
+      : m_inline{Component( name), Component( 0)}, m_inline_size( 1) { }
+
+    /// Constructs a path with one path component containing a name, copying the name.
+    ///
+    /// Allows implicit conversion from a bare argument name in editor operations.
+    /// An empty name is invalid.
+    Argument_path( const std::string& name)
+      : m_inline{Component( name), Component( 0)}, m_inline_size( 1) { }
+
+    /// Constructs a path with one path component containing an index.
+    ///
+    /// Allows implicit conversion from a bare argument index in editor operations.
+    ///
+    /// Integral literals, including \c 0, select this overload. Negative or unrepresentable indices
+    /// are recorded as invalid, as for #mi::neuraylib::Argument_path::Component.
+    template<class T, typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
+    Argument_path( T index)
+      : m_inline{Component( index), Component( 0)}, m_inline_size( 1) { }
+
+    /// Copies a path, including its owned names.
+    Argument_path( const Argument_path& other) = default;
+
+    /// Moves a path, leaving the source empty.
+    Argument_path( Argument_path&& other) noexcept { swap( other); }
+
+    /// Assigns a path by copying or moving it.
+    Argument_path& operator=( Argument_path other) noexcept
+    {
+        swap( other);
+        return *this;
+    }
+
+    /// Appends a path component and returns this path. Names are copied.
+    Argument_path& append( Component component)
+    {
+        if( m_inline_size < s_inline_capacity) {
+            m_inline[m_inline_size] = std::move( component);
+            ++m_inline_size;
+        } else
+            m_overflow.push_back( std::move( component));
+        return *this;
+    }
+
+    /// Returns the number of path components.
+    Size size() const { return m_inline_size + m_overflow.size(); }
+
+    /// Returns a path component. The index must be less than #size().
+    const Component& operator[]( Size index) const
+    {
+        return index < m_inline_size ? m_inline[index] : m_overflow[index - m_inline_size];
+    }
+
+private:
+    void swap( Argument_path& other) noexcept
+    {
+        for( Size i = 0; i < s_inline_capacity; ++i)
+            std::swap( m_inline[i], other.m_inline[i]);
+        std::swap( m_inline_size, other.m_inline_size);
+        m_overflow.swap( other.m_overflow);
+    }
+
+    /// Number of components that are stored inline to avoid the vector allocations.
+    ///
+    /// The value 2 covers entire arguments and the first level of compounds.
+    static constexpr Size s_inline_capacity = 2;
+
+    /// Inline components.
+    Component m_inline[s_inline_capacity] = {Component( 0), Component( 0)};
+
+    /// Number of occupied inline components.
+    Size m_inline_size = 0;
+
+    /// Remaining components that do not fit into \c m_inline.
+    std::vector<Component> m_overflow;
+};
+
 /// A wrapper around the interface for MDL material instances and function calls.
 ///
 /// The purpose of the MDL argument editor is to simplify working with MDL material instances and
 /// function calls. The key benefit is that it wraps API call sequences occurring in typical tasks
-/// into one single method call, e.g., changing arguments (as long as their type is not too
-/// complex): Typically this requires at least seven API calls (even more in case of arrays or if
+/// into one single method call, e.g., changing arguments or arbitrarily nested values:
+/// Typically this requires at least seven API calls (even more in case of arrays or if
 /// you do not use #mi::neuraylib::set_value()). The argument editor offers a single method to
 /// support this task.
 ///
-/// Many methods are overload in the first parameter to support argument indices as well as argument
-/// names. See #set_value(Size,const T&) and #set_value(const char*,const T&) for an overview of
-/// the various overloads of \p %set_value(). See #get_value(Size,T&)const and
-/// #get_value(const char*,T&)const  for an overview of the various overloads of \p %get_value().
+/// For example, given an argument editor \c ae for a call to \c base::blend_color_layers() one
+/// can simply write
+/// \code
+/// ae.set_value({"layers", 2, "weight"}, 0.5f);
+/// \endcode
+///
+/// Or the same example with an incrementally constructed path:
+/// \code
+/// mi::neuraylib::Argument_path path;
+/// path.append("layers");
+/// path.append(2);
+/// path.append("weight");
+/// ae.set_value(path, 0.5f);
+/// \endcode
+///
+/// For entire arguments, the name or index can be passed directly (no need for an initializer list)
+/// and an instance of #mi::neuraylib::Argument_path is created implicitly:
+/// \code
+/// ae.set_value("base", mi::math::Color(0.1, 0.2, 0.3));
+/// \endcode
+///
+/// Use #get_value(const Argument_path&,T&)const and #set_value(const Argument_path&,const T&)
+/// to read and modify values. Overloads taking #mi::neuraylib::Argument_path support arbitrary
+/// compound nesting, including paths assembled incrementally at runtime. Bare argument names and
+/// integral indices implicitly convert to paths with one path component. Legacy overloads accept an
+/// argument name or index followed by a single component index or field name.
 ///
 /// \note The index-based overloads are faster than the name-based overloads and should be
 /// preferred if the index/indices are known.
 ///
 /// \note The argument editor does not expose the full functionality of the underlying interface,
 /// but provides access to it via #get_scene_element().
+///
+/// \note For path-based operations, literal \c 0 selects the argument at parameter index zero
+/// without requiring a cast (no ambiguity with \c nullptr). For array operations with character
+/// output buffers, use an explicit #mi::neuraylib::Argument_path to avoid ambiguity with legacy
+/// component overloads. The legacy component overloads still require casts to disambiguate literal
+/// \c 0 indices from null names.
 ///
 /// See #mi::neuraylib::IFunction_call for the underlying interface. See also
 /// #mi::neuraylib::Definition_wrapper for a similar wrapper for MDL material and function
@@ -82,7 +260,7 @@ class Argument_editor
 public:
 
     /// \name General methods
-    //@{
+    ///@{
 
     /// Constructs an MDL argument editor for a fixed material instance or function call.
     ///
@@ -118,7 +296,7 @@ public:
     /// \param context  Execution context that can be queried for error messages
     ///                 after the operation has finished. Can be \c nullptr.
     ///
-    /// \return \c True, if the instance is valid, \c false otherwise.
+    /// \return         \c true, if the instance is valid, \c false otherwise.
     bool is_valid_instance( IMdl_execution_context* context) const;
 
     /// Attempts to repair an invalid material instance or function call.
@@ -133,7 +311,7 @@ public:
 
     /// Indicates whether the argument editor acts on a material instance or on a function call.
     ///
-    /// \return    #mi::neuraylib::ELEMENT_TYPE_FUNCTION_DEFINITION, or undefined if #is_valid()
+    /// \return    #mi::neuraylib::ELEMENT_TYPE_FUNCTION_CALL, or undefined if #is_valid()
     ///            returns \c false.
     Element_type get_type() const;
 
@@ -201,9 +379,38 @@ public:
     /// should be used for reading an argument.
     IExpression::Kind get_argument_kind( const char* parameter_name) const;
 
-    //@}
-    /// \name Methods related to resetting of arguments
-    //@{
+    ///@}
+    /// \name Member accessors
+    ///@{
+
+    /// Returns the transaction.
+    ITransaction* get_transaction() const;
+
+    /// Returns the MDL factory (or \c nullptr if none was provided in the constructor).
+    IMdl_factory* get_mdl_factory() const;
+
+    /// Returns the value factory (or \c nullptr if no MDL factory was provided in the constructor).
+    IValue_factory* get_value_factory() const;
+
+    /// Returns the expression factory (or \c nullptr if no MDL factory was provided in the
+    /// constructor).
+    IExpression_factory* get_expression_factory() const;
+
+    /// Returns the MDL function call or material instance.
+    const IFunction_call* get_scene_element() const;
+
+    /// Returns the MDL function call or material instance.
+    IFunction_call* get_scene_element();
+
+    /// Returns the element type.
+    Element_type get_element_type() const;
+
+    /// Returns the DB name of the MDL function call or material instance.
+    const std::string& get_name() const;
+
+    ///@}
+    /// \name Resetting of arguments
+    ///@{
 
     /// Resets the argument at \p index.
     ///
@@ -219,7 +426,7 @@ public:
     ///                     -  -4: The function call or material instance is immutable (because it
     ///                            appears in a default of a function or material definition).
     ///                     -  -9: The function call or material instance is not valid (see
-    ///                            #is_valid()).
+    ///                            #is_valid_instance()).
     Sint32 reset_argument( Size index);
 
     /// Sets an argument identified by name to its default.
@@ -237,455 +444,112 @@ public:
     ///                     -  -4: The function call or material instance is immutable (because it
     ///                            appears in a default of a function or material definition).
     ///                     -  -9: The function call or material instance is not valid (see
-    ///                            #is_valid()).
+    ///                            #is_valid_instance()).
     Sint32 reset_argument( const char* name);
 
-    //@}
-    /// \name Methods related to constant expressions
-    //@{
+    ///@}
+    /// \name Constant expressions
+    ///@{
 
-    /// Returns an argument (values of constants only, no calls).
+    /// Returns the value selected by a path.
     ///
-    /// This method supports all atomic MDL types with the corresponding C-type as type of \p value
-    /// (and \c int for #mi::neuraylib::IValue_enum). Vectors and matrices are supported if \p value
-    /// is of type #mi::math::Vector and #mi::math::Matrix, respectively. For arrays, see
-    /// #get_value(Size,T*,Size)const. For components of compounds, see
-    /// #get_value(Size,Size,T&)const and #get_value(Size,const char*,T&)const.
+    /// Supports atomic MDL types with the corresponding C++ type as \p value (and \c int for
+    /// #mi::neuraylib::IValue_enum). Vectors and matrices are supported with #mi::math::Vector and
+    /// #mi::math::Matrix, respectively. Structs must be read field by field, using field indices or
+    /// names. To read an entire array, use #get_value(const Argument_path&,T*,Size)const.
     ///
-    /// It is not possible to read entire structs with a single call (in general there is no
-    /// corresponding C++ class, and absence of introspection machinery). Struct fields need to
-    /// be read one by one.
+    /// The root of the path must be a constant expression; call expressions are not followed or
+    /// evaluated. See #mi::neuraylib::Argument_path for the supported names and indices.
     ///
-    /// There is no support for inner-most components of multi-dimensional compounds (arrays of
-    /// compounds or structs of compounds) -- this would require additional overloads accepting two
-    /// or more component indices and/or field names.
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param[out] value       The current value of the specified argument.
+    /// \param path        The path to the value.
+    /// \param[out] value  Receives the selected value.
     /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
+    ///     -  0: Success.
+    ///     - -1: Invalid editor.
+    ///     - -2: Empty path or invalid root argument.
+    ///     - -3: Invalid component index in a compound value, or invalid field name in a struct.
+    ///     - -4: The root argument is not a constant.
+    ///     - -5: Incompatible value type, or a name or index applied to an unsuitable container
+    ///           type.
     template<class T>
-    Sint32 get_value( Size parameter_index, T& value) const;
+    Sint32 get_value( const Argument_path& path, T& value) const;
 
-    /// Returns an argument (values of constants only, no calls).
+    /// Returns all elements of the array selected by a path.
     ///
-    /// This method supports all atomic MDL types with the corresponding C-type as type of \p value
-    /// (and \c int for #mi::neuraylib::IValue_enum). Vectors and matrices are supported if \p value
-    /// is of type #mi::math::Vector and #mi::math::Matrix, respectively. For arrays, see
-    /// #get_value(const char*,T*,Size)const. For components of compounds, see
-    /// #get_value(const char*,Size,T&)const and #get_value(const char*,const char*,T&)const.
-    ///
-    /// It is not possible to read entire structs with a single call (in general there is no
-    /// corresponding C++ class, and absence of introspection machinery). Struct fields need to
-    /// be read one by one.
-    ///
-    /// There is no support for inner-most components of multi-dimensional compounds (arrays of
-    /// compounds or structs of compounds) -- this would require additional overloads accepting two
-    /// or more component indices and/or field names.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template <class T>
-    Sint32 get_value( const char* parameter_name, T& value) const;
-
-    //@}
-    /// \name Methods related to constant expressions (arrays)
-    //@{
-
-    /// Returns an array argument (values of constants only, no calls).
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \param n                The size of the C array (needs to match the size of the argument
-    ///                         identified by \p parameter_index).
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T or the array size \p n.
+    /// \param path        The path to the array.
+    /// \param[out] value  Output buffer with space for \p n elements. A failed conversion can leave
+    ///                    previously converted elements in this buffer.
+    /// \param n           Number of elements, which must match the array length.
+    /// \return            As for #get_value(const Argument_path&,T&)const; a non-array target or
+    ///                    mismatched length returns -5.
     template<class T>
-    Sint32 get_value( Size parameter_index, T* value, Size n) const;
+    Sint32 get_value( const Argument_path& path, T* value, Size n) const;
 
-    /// Returns an array argument (values of constants only, no calls).
+    /// Sets the value selected by a path.
     ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \param n                The size of the C array (needs to match the size of the argument
-    ///                         identified by \p parameter_name).
+    /// Supports the same C++ value types as #get_value(const Argument_path&,T&)const. Structs must
+    /// be set field by field, using field indices or names. To set an entire array, use
+    /// #set_value(const Argument_path&,const T*,Size).
+    ///
+    /// Replacing a whole argument creates a fresh value of its type. Nested edits clone an existing
+    /// constant expression, preserving other parts of the compound value. For a call argument, a
+    /// fresh value of the root type is created instead: the call expression is not evaluated, and
+    /// definition defaults are not used. Arrays are never implicitly grown. The stored argument is
+    /// changed only after traversal and conversion succeed.
+    ///
+    /// \param path     The path to the value.
+    /// \param value    The value to set.
     /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is out of range.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T or the array size \p n.
-    template <class T>
-    Sint32 get_value( const char* parameter_name, T* value, Size n) const;
-
-    //@}
-    /// \name Methods related to constant expressions (components of compounds)
-    //@{
-
-    /// Returns a component of a compound argument (values of constants only, no calls).
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param component_index  The index of the component in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -3: \p component_index is out of range.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
+    ///     -  0: Success.
+    ///     - -1: Invalid editor.
+    ///     - -2: Empty path or invalid root argument.
+    ///     - -3: Invalid component index in a compound value, or invalid field name in a struct.
+    ///     - -4: The edited function call or material instance is an immutable default.
+    ///     - -5: Incompatible value, or a name or index applied to an unsuitable container type.
     template<class T>
-    Sint32 get_value( Size parameter_index, Size component_index, T& value) const;
+    Sint32 set_value( const Argument_path& path, const T& value);
 
-    /// Returns a component of a compound argument (values of constants only, no calls).
+    /// Sets all elements of the array selected by a path.
     ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param component_index  The index of the component in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -3: \p component_index is out of range.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
+    /// Deferred-sized arrays are resized to \p n; immediate-sized arrays must already have that
+    /// length. Values outside of that array are preserved for constant roots. Call roots are
+    /// replaced by a fresh value of their type. The stored argument is unchanged if any element
+    /// conversion fails.
+    ///
+    /// \param path     The path to the array.
+    /// \param value    Buffer containing \p n values.
+    /// \param n        Number of elements to set.
+    /// \return         As for #set_value(const Argument_path&,const T&); a non-array target,
+    ///                 rejected resize, or mismatched length returns -5.
     template<class T>
-    Sint32 get_value( const char* parameter_name, Size component_index, T& value) const;
+    Sint32 set_value( const Argument_path& path, const T* value, Size n);
 
-    /// Returns a field of a struct argument (values of constants only, no calls).
+    /// Returns the current length of an array selected by a path.
     ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param field_name       The name of the struct field in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -3: \p field_name is invalid.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template<class T>
-    Sint32 get_value( Size parameter_index, const char* field_name, T& value) const;
+    /// \param path       The path to the array.
+    /// \param[out] size  Contains the array length on success.
+    /// \return           As for #get_value(const Argument_path&,T&)const; a non-array target
+    ///                   returns -5.
+    Sint32 get_array_length( const Argument_path& path, Size& size) const;
 
-    /// Returns a field of a struct argument (values of constants only, no calls).
+    /// Resizes a deferred-sized array selected by a path.
     ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param field_name       The name of the struct field in question.
-    /// \param[out] value       The current value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -3: \p field_name is invalid.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template <class T>
-    Sint32 get_value( const char* parameter_name, const char* field_name, T& value) const;
+    /// Preserves existing elements retained by the new size and values outside the selected
+    /// array. For a call root, starts from a fresh value of the root type, without evaluating the
+    /// call or using definition defaults. Intermediate arrays are not grown. A failed operation
+    /// leaves the stored argument unchanged. Immediate-sized arrays cannot be resized.
+    ///
+    /// \param path     The path to the array.
+    /// \param size     The new array length.
+    /// \return         As for #set_value(const Argument_path&,const T&); a non-array target or
+    ///                 rejected resize returns -5.
+    Sint32 set_array_size( const Argument_path& path, Size size);
 
-    //@}
-    /// \name Methods related to constant expressions
-    //@{
+    ///@}
+    /// \name Call expressions
+    ///@{
 
-    /// Sets an argument.
-    ///
-    /// This method supports all atomic MDL types with the corresponding C-type as type of \p value
-    /// (and \c int for #mi::neuraylib::IValue_enum). Vectors and matrices are supported if \p value
-    /// is of type #mi::math::Vector and #mi::math::Matrix, respectively. For arrays, see
-    /// #set_value(Size,const T*,Size). For components of compounds, see
-    /// #set_value(Size,Size,const T&) and #set_value(Size,const char*,const T&).
-    ///
-    /// It is not possible to set entire structs with a single call (in general there is no
-    /// corresponding C++ class, and absence of introspection machinery). Struct fields need to
-    /// be set one by one.
-    ///
-    /// There is no support for inner-most components of multi-dimensional compounds (arrays of
-    /// compounds or structs of compounds) -- this would require additional overloads accepting two
-    /// or more component indices and/or field names.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param value            The new value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template<class T>
-    Sint32 set_value( Size parameter_index, const T& value);
-
-    /// Sets an argument.
-    ///
-    /// This method supports all atomic MDL types with the corresponding C-type as type of \p value
-    /// (and \c int for #mi::neuraylib::IValue_enum). Vectors and matrices are supported if \p value
-    /// is of type #mi::math::Vector and #mi::math::Matrix, respectively. For arrays, see
-    /// #set_value(const char*,const T*,Size). For components of compounds, see
-    /// #set_value(const char*,Size,const T&) and #set_value(const char*,const char*,const T&).
-    ///
-    /// It is not possible to set entire structs with a single call (in general there is no
-    /// corresponding C++ class, and absence of introspection machinery). Struct fields need to
-    /// be set one by one.
-    ///
-    /// There is no support for inner-most components of multi-dimensional compounds (arrays of
-    /// compounds or structs of compounds) -- this would require additional overloads accepting two
-    /// or more component indices and/or field names.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param value            The new value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template <class T>
-    Sint32 set_value( const char* parameter_name, const T& value);
-
-    //@}
-    /// \name Methods related to constant expressions (arrays)
-    //@{
-
-    /// Sets an array argument (values of constants only, no calls).
-    ///
-    /// If the argument is a deferred-sized array, then its size is adjusted according to the
-    /// parameter \p n. If the argument is an immediate-sized array, then its size needs to match
-    /// the parameter \p n.
-    ///
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param value            The new value of the specified argument.
-    /// \param n                The size of the C array (needs to match the size of the argument
-    ///                         identified by \p parameter_index in case of immediate-sized arrays).
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T or the array size \p n.
-    template<class T>
-    Sint32 set_value( Size parameter_index, const T* value, Size n);
-
-    /// Sets an array argument (values of constants only, no calls).
-    ///
-    /// If the argument is a deferred-sized array, then its size is adjusted according to the
-    /// parameter \p n. If the argument is an immediate-sized array, then its size needs to match
-    /// the parameter \p n.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param value            The new value of the specified argument.
-    /// \param n                The size of the C array (needs to match the size of the argument
-    ///                         identified by \p parameter_index in case of immediate-sized arrays).
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is out of range.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T or the array size \p n.
-    template <class T>
-    Sint32 set_value( const char* parameter_name, const T* value, Size n);
-
-    //@}
-    /// \name Methods related to constant expressions (components of compounds)
-    //@{
-
-    /// Sets a component of a compound argument.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// This method does not change the size of deferred-sized arrays. You need to call explicitly
-    /// #mi::neuraylib::Argument_editor::set_array_size() for that.
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param component_index  The index of the component in question.
-    /// \param value            The new value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -3: \p component_index is out of range.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template<class T>
-    Sint32 set_value( Size parameter_index, Size component_index, const T& value);
-
-    /// Sets a component of a compound argument.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// This method does not change the size of deferred-sized arrays. You need to call explicitly
-    /// #mi::neuraylib::Argument_editor::set_array_size() for that.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param component_index  The index of the component in question.
-    /// \param value            The new value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -3: \p component_index is out of range.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template <class T>
-    Sint32 set_value( const char* parameter_name, Size component_index, const T& value);
-
-    /// Sets a field of a struct argument.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Size.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param field_name       The name of the struct_field in question.
-    /// \param value            The new value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -3: \p field_name is invalid.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template<class T>
-    Sint32 set_value( Size parameter_index, const char* field_name, const T& value);
-
-    /// Sets a field of a struct argument.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param field_name       The name of the struct_field in question.
-    /// \param value            The new value of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -3: \p field_name is invalid.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The type of the argument does not match the template
-    ///                               parameter \p T.
-    template <class T>
-    Sint32 set_value( const char* parameter_name, const char* field_name, const T& value);
-
-    //@}
-    /// \name Methods related to constant expressions (arrays)
-    //@{
-
-    /// Returns the length of an array argument.
-    ///
-    /// If a literal \c 0 is passed for \p argument_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Uint32.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param[out] size        The current length of the array of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The argument is not an array.
-    Sint32 get_array_length( Uint32 parameter_index, Size& size) const;
-
-    /// Returns the length of an array argument.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param[out] size        The current length of the array of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -4: The argument is not a constant.
-    ///                         - -5: The argument is not an array.
-    Sint32 get_array_length( const char* parameter_name, Size& size) const;
-
-    /// Sets the length of a deferred-sized array argument.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// If a literal \c 0 is passed for \p argument_index, the call is ambiguous. You need to
-    /// explicitly cast the value to #mi::Uint32.
-    ///
-    /// \param parameter_index  The index of the argument in question.
-    /// \param size             The new length of the array of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_index is out of range.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The argument is not a deferred-sized array.
-    Sint32 set_array_size( Uint32 parameter_index, Size size);
-
-    /// Sets the length of a deferred-sized array argument.
-    ///
-    /// If the current argument is a call expression, it will be replaced by a constant expression.
-    ///
-    /// \param parameter_name   The name of the argument in question.
-    /// \param size             The new length of the array of the specified argument.
-    /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The argument is not a deferred-sized array.
-    Sint32 set_array_size( const char* parameter_name, Size size);
-
-    //@}
-    /// \name Methods related to call expressions
-    //@{
-
-    /// Returns an argument (call expressions only).
+    /// Returns an argument.
     ///
     /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
     /// explicitly cast the value to #mi::Size.
@@ -695,14 +559,14 @@ public:
     ///                         bounds or the argument expression is not a call.
     const char* get_call( Size parameter_index) const;
 
-    /// Returns an argument (call expressions only).
+    /// Returns an argument.
     ///
     /// \param parameter_name   The name of the argument in question.
     /// \return                 The name of the call, or \c nullptr if \p parameter_name is invalid
     ///                         or the argument expression is not a call.
     const char* get_call( const char* parameter_name) const;
 
-    /// Sets an argument (call expressions only).
+    /// Sets an argument.
     ///
     /// If a literal \c 0 is passed for \p parameter_index, the call is ambiguous. You need to
     /// explicitly cast the value to #mi::Size.
@@ -719,6 +583,8 @@ public:
     ///                         -  -5: The parameter is uniform, but the return type of the
     ///                                call is varying.
     ///                         -  -6: \p call_name is invalid.
+    ///                         -  -7: The call is in a more private DB scope than the edited
+    ///                                material instance or function call.
     ///                         -  -8: The parameter is uniform, but the argument is a call
     ///                                expression and the return type of the called function
     ///                                definition is effectively varying since the function
@@ -727,62 +593,207 @@ public:
     ///                                arguments is a declarative call.
     Sint32 set_call( Size parameter_index, const char* call_name);
 
-    /// Sets an argument (call expressions only).
+    /// Sets an argument.
     ///
     /// \param parameter_name   The name of the argument in question.
     /// \param call_name        The name of the call to set.
     /// \return
-    ///                         -  0: Success.
-    ///                         - -1: #is_valid() returns \c false.
-    ///                         - -2: \p parameter_name is invalid.
-    ///                         - -3: The return type of \p call_name does not match the argument
-    ///                               type.
-    ///                         - -4: The material instance or function call is immutable.
-    ///                         - -5: The parameter is uniform, but the return type of the
-    ///                               call is varying.
-    ///                         - -6: \p call_name is invalid.
+    ///                         -   0: Success.
+    ///                         -  -1: #is_valid() returns \c false, or \p parameter_name is
+    ///                                \c nullptr.
+    ///                         -  -2: No parameter with the name \p parameter_name exists.
+    ///                         -  -3: The return type of \p call_name does not match the argument
+    ///                                type.
+    ///                         -  -4: The material instance or function call is immutable.
+    ///                         -  -5: The parameter is uniform, but the return type of the
+    ///                                call is varying.
+    ///                         -  -6: \p call_name is invalid.
+    ///                         -  -7: The call is in a more private DB scope than the edited
+    ///                                material instance or function call.
+    ///                         -  -8: The parameter is uniform, but the argument is a call
+    ///                                expression and the return type of the called function
+    ///                                definition is effectively varying since the function
+    ///                                definition itself is varying.
+    ///                         - -10: The definition is non-declarative, but at least one of the
+    ///                                arguments is a declarative call.
     Sint32 set_call( const char* parameter_name, const char* call_name);
 
-    //@}
-    /// \name Methods related to member access.
-    //@{
+    ///@}
+    /// \name Legacy overloads for compound values in constant expressions
+    ///@{
 
-    /// Get the transaction.
-    ITransaction* get_transaction() const;
+    /// Returns a component of a compound argument by index.
+    ///
+    /// Equivalent to <tt>get_value({parameter_index,component_index},value)</tt>.
+    /// See #get_value(const Argument_path&,T&)const for behavior and return codes.
+    ///
+    /// \note Cast a literal \c 0 index to #mi::Size to avoid ambiguity.
+    template<class T>
+    Sint32 get_value( Size parameter_index, Size component_index, T& value) const;
 
-    /// Get the MDL factory.
-    IMdl_factory* get_mdl_factory() const;
+    /// Returns a component of a compound argument by index.
+    ///
+    /// Equivalent to <tt>get_value({parameter_name,component_index},value)</tt>.
+    /// See #get_value(const Argument_path&,T&)const for behavior and return codes.
+    ///
+    /// \note Cast a literal \c 0 index to #mi::Size to avoid ambiguity.
+    template<class T>
+    Sint32 get_value( const char* parameter_name, Size component_index, T& value) const;
 
-    /// Get the value factory.
-    IValue_factory* get_value_factory() const;
+    /// Returns a struct field of an argument by name.
+    ///
+    /// Equivalent to <tt>get_value({parameter_index,field_name},value)</tt>.
+    /// See #get_value(const Argument_path&,T&)const for behavior and return codes.
+    ///
+    /// \note Cast a literal \c 0 index to #mi::Size to avoid ambiguity.
+    template<class T>
+    Sint32 get_value( Size parameter_index, const char* field_name, T& value) const;
 
-    /// Get the expression factory.
-    IExpression_factory* get_expression_factory() const;
+    /// Returns a struct field of an argument by name.
+    ///
+    /// Equivalent to <tt>get_value({parameter_name,field_name},value)</tt>.
+    /// See #get_value(const Argument_path&,T&)const for behavior and return codes.
+    template <class T>
+    Sint32 get_value( const char* parameter_name, const char* field_name, T& value) const;
 
-    /// Get the MDL function call or material instance.
-    const IFunction_call* get_scene_element() const;
+    /// Sets a component of a compound argument by index.
+    ///
+    /// Equivalent to <tt>set_value({parameter_index,component_index},value)</tt>.
+    /// See #set_value(const Argument_path&,const T&) for behavior and return codes.
+    ///
+    /// \note Cast a literal \c 0 index to #mi::Size to avoid ambiguity.
+    template<class T>
+    Sint32 set_value( Size parameter_index, Size component_index, const T& value);
 
-    /// Get the MDL function call or material instance.
-    IFunction_call* get_scene_element();
+    /// Sets a component of a compound argument by index.
+    ///
+    /// Equivalent to <tt>set_value({parameter_name,component_index},value)</tt>.
+    /// See #set_value(const Argument_path&,const T&) for behavior and return codes.
+    ///
+    /// \note Cast a literal \c 0 index to #mi::Size to avoid ambiguity.
+    template <class T>
+    Sint32 set_value( const char* parameter_name, Size component_index, const T& value);
 
-    /// Get the element type.
-    Element_type get_element_type() const;
+    /// Sets a struct field of an argument by name.
+    ///
+    /// Equivalent to <tt>set_value({parameter_index,field_name},value)</tt>.
+    /// See #set_value(const Argument_path&,const T&) for behavior and return codes.
+    ///
+    /// \note Cast a literal \c 0 index to #mi::Size to avoid ambiguity.
+    template<class T>
+    Sint32 set_value( Size parameter_index, const char* field_name, const T& value);
 
-    /// Get the DB name of the MDL function call or material instance.
-    const std::string& get_name() const;
+    /// Sets a struct field of an argument by name.
+    ///
+    /// Equivalent to <tt>set_value({parameter_name,field_name},value)</tt>.
+    /// See #set_value(const Argument_path&,const T&) for behavior and return codes.
+    template <class T>
+    Sint32 set_value( const char* parameter_name, const char* field_name, const T& value);
 
-    //@}
+    ///@}
 
 private:
     void promote_to_edit_if_needed();
 
+    /// Resolves the first path component to an index in the supplied argument list.
+    ///
+    /// Does not check editor validity, mutability, expression kind, or subsequent path components.
+    ///
+    /// \param path         The path whose first path component selects an argument by name or
+    ///                     index.
+    /// \param arguments    The argument list to search.
+    /// \param[out] index   Receives the argument index on success; do not use it on failure.
+    /// \return             0 on success, or -2 for an empty path or invalid argument name or index.
+    Sint32 resolve_parameter_index(
+        const Argument_path& path, const IExpression_list* arguments, Size& index) const;
+
+    /// Traverses the path components after the first, updating the supplied value handle.
+    ///
+    /// A path of length 1 leaves the value handle unchanged. Subsequent indices select components
+    /// of compound values (including struct fields); names select struct fields only. See
+    /// #mi::neuraylib::Argument_path for the supported names and indices.
+    ///
+    /// \tparam V             #mi::neuraylib::IValue for editing, or
+    ///                       \c const #mi::neuraylib::IValue for reading.
+    /// \param path           The complete path, including the already resolved first path
+    ///                       component.
+    /// \param[inout] value   Initially the root value. Receives the selected value on
+    ///                       success. Unspecified state in case of failure.
+    /// \return
+    ///     -  0: Success.
+    ///     - -3: Invalid component index in a compound value, or invalid field name in a struct.
+    ///     - -5: An index was applied to a non-compound, or a name to a non-struct.
+    template<class V>
+    Sint32 resolve_path( const Argument_path& path, base::Handle<V>& value) const;
+
+    /// Returns the value selected by a path for a getter.
+    ///
+    /// Checks editor validity, resolves the root argument, requires a constant expression, and
+    /// traverses the remaining path components. Calls are neither followed nor evaluated.
+    ///
+    /// \param path         The path to read.
+    /// \param[out] value   The selected value in case of success, unspecified state otherwise.
+    /// \return
+    ///     -  0: Success.
+    ///     - -1: Invalid editor.
+    ///     - -2: Empty path or invalid root argument.
+    ///     - -3: Invalid component index in a compound value, or invalid field name in a struct.
+    ///     - -4: The root argument is not a constant.
+    ///     - -5: Traversal encountered an unsuitable container type.
+    Sint32 access_value( const Argument_path& path, base::Handle<const IValue>& value) const;
+
+    /// Prepares a replacement root value and selects the value to modify within it.
+    ///
+    /// Checks editor validity, promotes to edit, rejects immutable defaults, and resolves the root
+    /// argument. Calls are neither followed nor evaluated.
+    ///
+    /// Failure leaves the stored argument unchanged, although the editor may have been promoted to
+    /// edit. The state of the output parameters is unspecified in case of failure.
+    ///
+    /// \param path           The path to modify.
+    /// \param preserve_root  If \c true, clone an existing constant root. Otherwise, create a fresh
+    ///                       value of the root type. Callers request preservation for nested edits
+    ///                       and array resize. Non-constant roots always use a fresh value.
+    /// \param[out] index     Receives the root argument index.
+    /// \param[out] root      Receives the replacement for the entire argument.
+    /// \param[out] value     Receives the selected value within root, or root itself for a path
+    ///                       with one path component.
+    /// \return
+    ///     -  0: Success.
+    ///     - -1: Invalid editor.
+    ///     - -2: Empty path or invalid root argument.
+    ///     - -3: Invalid component index in a compound value, or invalid field name in a struct.
+    ///     - -4: The edited call or instance is an immutable default.
+    ///     - -5: Root value creation failed, or traversal encountered an unsuitable container type.
+    Sint32 edit_value(
+        const Argument_path& path,
+        bool preserve_root,
+        Size& index,
+        base::Handle<IValue>& root,
+        base::Handle<IValue>& value);
+
+    /// Wraps a value in a constant expression and sets it as the argument.
+    ///
+    /// Intended to be called after #edit_value() and all requested modifications have succeeded.
+    /// The editor must already be mutable, and \p root must be non-null and compatible with the
+    /// argument's type.
+    ///
+    /// \param index  The argument index (returned by #edit_value()).
+    /// \param root   The new argument value (not just the selected nested value).
+    /// \return       The result of #mi::neuraylib::IFunction_call::set_argument(). Success is also
+    ///               asserted.
+    Sint32 install_value( Size index, IValue* root);
+
     base::Handle<ITransaction> m_transaction;
+
     base::Handle<IMdl_factory> m_mdl_factory;
     base::Handle<IValue_factory> m_value_factory;
     base::Handle<IExpression_factory> m_expression_factory;
+
     base::Handle<const IFunction_call> m_access;
     base::Handle<const IFunction_call> m_old_access;
     base::Handle<IFunction_call> m_edit;
+
     Element_type m_type;
     std::string m_name;
 };
@@ -882,6 +893,14 @@ inline bool Argument_editor::is_material() const
     return m_access->is_material();
 }
 
+inline const IType* Argument_editor::get_return_type() const
+{
+    if( !is_valid())
+        return nullptr;
+
+    return m_access->get_return_type();
+}
+
 inline Size Argument_editor::get_parameter_count() const
 {
     if( !is_valid())
@@ -906,14 +925,6 @@ inline Size Argument_editor::get_parameter_index( const char* name) const
     return m_access->get_parameter_index( name);
 }
 
-inline const IType* Argument_editor::get_return_type() const
-{
-    if( !is_valid())
-        return nullptr;
-
-    return m_access->get_return_type();
-}
-
 inline const IType_list* Argument_editor::get_parameter_types() const
 {
     if( !is_valid())
@@ -936,27 +947,6 @@ inline bool Argument_editor::is_parameter_enabled( Size index, IMdl_evaluator_ap
         return true;
     return b->get_value();
 }
-
-inline Sint32 Argument_editor::reset_argument( Size index)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    return m_edit->reset_argument( index);
-}
-
-inline Sint32 Argument_editor::reset_argument( const char* name)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    return m_edit->reset_argument( name);
-}
-
 
 inline const IExpression_list* Argument_editor::get_arguments() const
 {
@@ -986,568 +976,164 @@ inline IExpression::Kind Argument_editor::get_argument_kind( const char* paramet
     return argument ? argument->get_kind() : static_cast<IExpression::Kind>( 0);
 }
 
-template <class T>
-Sint32 Argument_editor::get_value( Size parameter_index, T& value) const
+inline ITransaction* Argument_editor::get_transaction() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), value);
-    return result == 0 ? 0 : -5;
+    m_transaction->retain();
+    return m_transaction.get();
 }
 
-template <class T>
-Sint32 Argument_editor::get_value( const char* name, T& value) const
+inline IMdl_factory* Argument_editor::get_mdl_factory() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument_( arguments->get_expression( name));
-    if( !argument_)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument_->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), value);
-    return result == 0 ? 0 : -5;
+    if( m_mdl_factory)
+        m_mdl_factory->retain();
+    return m_mdl_factory.get();
 }
 
-template <class T>
-Sint32 Argument_editor::get_value( Size parameter_index, T* value, Size n) const
+inline IValue_factory* Argument_editor::get_value_factory() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), value, n);
-    return result == 0 ? 0 : -5;
+    if( m_value_factory)
+        m_value_factory->retain();
+    return m_value_factory.get();
 }
 
-template <class T>
-Sint32 Argument_editor::get_value( const char* name, T* value, Size n) const
+inline IExpression_factory* Argument_editor::get_expression_factory() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument_( arguments->get_expression( name));
-    if( !argument_)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument_->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), value, n);
-    return result == 0 ? 0 : -5;
+    if( m_expression_factory)
+        m_expression_factory->retain();
+    return m_expression_factory.get();
 }
 
-template <class T>
-Sint32 Argument_editor::get_value( Size parameter_index, Size component_index, T& value) const
+inline const IFunction_call* Argument_editor::get_scene_element() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), component_index, value);
-    return result == 0 ? 0 : (result == -3 ? -3 : -5);
+    m_access->retain();
+    return m_access.get();
 }
 
-template <class T>
-Sint32 Argument_editor::get_value( const char* parameter_name, Size component_index, T& value) const
+inline IFunction_call* Argument_editor::get_scene_element() //-V659 PVS
 {
-    if( !is_valid())
-        return -1;
+    promote_to_edit_if_needed();
 
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), component_index, value);
-    return result == 0 ? 0 : (result == -3 ? -3 : -5);
+    m_edit->retain();
+    return m_edit.get();
 }
 
-template <class T>
-Sint32 Argument_editor::get_value(
-    Size parameter_index, const char* field_name, T& value) const
+inline Element_type Argument_editor::get_element_type() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), field_name, value);
-    return result == 0 ? 0 : (result == -3 ? -3 : -5);
+    return m_type;
 }
 
-template <class T>
-Sint32 Argument_editor::get_value(
-    const char* parameter_name, const char* field_name, T& value) const
+inline const std::string& Argument_editor::get_name() const
 {
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue> argument_value( argument_constant->get_value());
-    Sint32 result = neuraylib::get_value( argument_value.get(), field_name, value);
-    return result == 0 ? 0 : (result == -3 ? -3 : -5);
+    return m_name;
 }
 
-template <class T>
-Sint32 Argument_editor::set_value( Size parameter_index, const T& value)
+inline Sint32 Argument_editor::reset_argument( Size index)
 {
     if( !is_valid())
         return -1;
 
     promote_to_edit_if_needed();
 
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IType> type( argument->get_type());
-    base::Handle<IValue> new_value( m_value_factory->create( type.get()));
-    Sint32 result = neuraylib::set_value( new_value.get(), value);
+    return m_edit->reset_argument( index);
+}
+
+inline Sint32 Argument_editor::reset_argument( const char* name)
+{
+    if( !is_valid())
+        return -1;
+
+    promote_to_edit_if_needed();
+
+    return m_edit->reset_argument( name);
+}
+
+template<class T>
+Sint32 Argument_editor::get_value( const Argument_path& path, T& value) const
+{
+    base::Handle<const IValue> target;
+    Sint32 result = access_value( path, target);
     if( result != 0)
-        return -5;
-    base::Handle<IExpression> new_expression(
-        m_expression_factory->create_constant( new_value.get()));
-    result = m_edit->set_argument( parameter_index, new_expression.get());
-    mi_neuray_assert( result == 0);
-    return result;
+        return result;
+
+    return neuraylib::get_value( target.get(), value) == 0 ? 0 : -5;
 }
 
-template <class T>
-Sint32 Argument_editor::set_value( const char* parameter_name, const T& value)
+template<class T>
+Sint32 Argument_editor::get_value( const Argument_path& path, T* value, Size n) const
 {
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    base::Handle<const IType> type( argument->get_type());
-    base::Handle<IValue> new_value( m_value_factory->create( type.get()));
-    Sint32 result = neuraylib::set_value( new_value.get(), value);
+    base::Handle<const IValue> target;
+    Sint32 result = access_value( path, target);
     if( result != 0)
-        return -5;
-    base::Handle<IExpression> new_expression(
-        m_expression_factory->create_constant( new_value.get()));
-    result = m_edit->set_argument( parameter_name, new_expression.get());
-    mi_neuray_assert( result == 0);
-    return result;
+        return result;
+
+    return neuraylib::get_value( target.get(), value, n) == 0 ? 0 : -5;
 }
 
-template <class T>
-Sint32 Argument_editor::set_value( Size parameter_index, const T* value, Size n)
+template<class T>
+Sint32 Argument_editor::set_value( const Argument_path& path, const T& value)
 {
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IType_array> type( argument->get_type<IType_array>());
-    base::Handle<IValue_array> new_value( m_value_factory->create_array( type.get()));
-    if( !new_value)
-        return -5;
-    if( !type->is_immediate_sized())
-        new_value->set_size( n);
-    Sint32 result = neuraylib::set_value( new_value.get(), value, n);
+    Size index = ~0U;
+    base::Handle<IValue> root, target;
+    Sint32 result = edit_value( path, /*preserve_root*/ path.size() > 1, index, root, target);
     if( result != 0)
+        return result;
+
+    if( neuraylib::set_value( target.get(), value) != 0)
         return -5;
-    base::Handle<IExpression> new_expression(
-        m_expression_factory->create_constant( new_value.get()));
-    result = m_edit->set_argument( parameter_index, new_expression.get());
-    mi_neuray_assert( result == 0);
-    return result;
+
+    return install_value( index, root.get());
 }
 
-template <class T>
-Sint32 Argument_editor::set_value( const char* parameter_name, const T* value, Size n)
+template<class T>
+Sint32 Argument_editor::set_value( const Argument_path& path, const T* value, Size n)
 {
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    base::Handle<const IType_array> type( argument->get_type<IType_array>());
-    base::Handle<IValue_array> new_value( m_value_factory->create_array( type.get()));
-    if( !new_value)
-        return -5;
-    if( !type->is_immediate_sized())
-        new_value->set_size( n);
-    Sint32 result = neuraylib::set_value( new_value.get(), value, n);
+    Size index = ~0U;
+    base::Handle<IValue> root, target;
+    Sint32 result = edit_value( path, /*preserve_root*/ path.size() > 1, index, root, target);
     if( result != 0)
+        return result;
+
+    base::Handle<IValue_array> array( target->get_interface<IValue_array>());
+    if( !array)
         return -5;
-    base::Handle<IExpression> new_expression(
-        m_expression_factory->create_constant( new_value.get()));
-    result = m_edit->set_argument( parameter_name, new_expression.get());
-    mi_neuray_assert( result == 0);
-    return result;
-}
 
-template <class T>
-Sint32 Argument_editor::set_value( Size parameter_index, Size component_index, const T& value)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    if( argument->get_kind() == IExpression::EK_CONSTANT) {
-        // reuse existing constant expression
-        base::Handle<IExpression> new_argument( m_expression_factory->clone( argument.get()));
-        base::Handle<IExpression_constant> new_argument_constant(
-            new_argument->get_interface<IExpression_constant>());
-        base::Handle<IValue> new_value( new_argument_constant->get_value());
-        Sint32 result = neuraylib::set_value( new_value.get(), component_index, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        result = m_edit->set_argument( parameter_index, new_argument.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    } else {
-        // create new constant expression
-        base::Handle<const IType> type( argument->get_type());
-        base::Handle<IValue> new_value( m_value_factory->create( type.get()));
-        Sint32 result = neuraylib::set_value( new_value.get(), component_index, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        base::Handle<IExpression> new_expression(
-            m_expression_factory->create_constant( new_value.get()));
-        result = m_edit->set_argument( parameter_index, new_expression.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    }
-}
-
-template <class T>
-Sint32 Argument_editor::set_value( const char* parameter_name, Size component_index, const T& value)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    if( argument->get_kind() == IExpression::EK_CONSTANT) {
-        // reuse existing constant expression
-        base::Handle<IExpression> new_argument( m_expression_factory->clone( argument.get()));
-        base::Handle<IExpression_constant> new_argument_constant(
-            new_argument->get_interface<IExpression_constant>());
-        base::Handle<IValue> new_value( new_argument_constant->get_value());
-        Sint32 result = neuraylib::set_value( new_value.get(), component_index, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        result = m_edit->set_argument( parameter_name, new_argument.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    } else {
-        // create new constant expression
-        base::Handle<const IType> type( argument->get_type());
-        base::Handle<IValue> new_value( m_value_factory->create( type.get()));
-        Sint32 result = neuraylib::set_value( new_value.get(), component_index, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        base::Handle<IExpression> new_expression(
-            m_expression_factory->create_constant( new_value.get()));
-        result = m_edit->set_argument( parameter_name, new_expression.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    }
-}
-
-template <class T>
-Sint32 Argument_editor::set_value(
-    Size parameter_index, const char* field_name, const T& value)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    if( argument->get_kind() == IExpression::EK_CONSTANT) {
-        // reuse existing constant expression
-        base::Handle<IExpression> new_argument( m_expression_factory->clone( argument.get()));
-        base::Handle<IExpression_constant> new_argument_constant(
-            new_argument->get_interface<IExpression_constant>());
-        base::Handle<IValue> new_value( new_argument_constant->get_value());
-        Sint32 result = neuraylib::set_value( new_value.get(), field_name, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        result = m_edit->set_argument( parameter_index, new_argument.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    } else {
-        // create new constant expression
-        base::Handle<const IType> type( argument->get_type());
-        base::Handle<IValue> new_value( m_value_factory->create( type.get()));
-        Sint32 result = neuraylib::set_value( new_value.get(), field_name, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        base::Handle<IExpression> new_expression(
-            m_expression_factory->create_constant( new_value.get()));
-        result = m_edit->set_argument( parameter_index, new_expression.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    }
-}
-
-template <class T>
-Sint32 Argument_editor::set_value(
-    const char* parameter_name, const char* field_name, const T& value)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    if( argument->get_kind() == IExpression::EK_CONSTANT) {
-        // reuse existing constant expression
-        base::Handle<IExpression> new_argument( m_expression_factory->clone( argument.get()));
-        base::Handle<IExpression_constant> new_argument_constant(
-            new_argument->get_interface<IExpression_constant>());
-        base::Handle<IValue> new_value( new_argument_constant->get_value());
-        Sint32 result = neuraylib::set_value( new_value.get(), field_name, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        result = m_edit->set_argument( parameter_name, new_argument.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    } else {
-        // create new constant expression
-        base::Handle<const IType> type( argument->get_type());
-        base::Handle<IValue> new_value( m_value_factory->create( type.get()));
-        Sint32 result = neuraylib::set_value( new_value.get(), field_name, value);
-        if( result != 0)
-            return result == -3 ? -3 : -5;
-        base::Handle<IExpression> new_expression(
-            m_expression_factory->create_constant( new_value.get()));
-        result = m_edit->set_argument( parameter_name, new_expression.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    }
-}
-
-inline Sint32 Argument_editor::get_array_length( Uint32 parameter_index, Size& size) const
-{
-    if( !is_valid())
-        return -1;
-
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue_array> value( argument_constant->get_value<IValue_array>());
-    if( !value)
+    if( array->get_size() != n && array->set_size( n) != 0)
         return -5;
-    size = value->get_size();
+
+    if( neuraylib::set_value( array.get(), value, n) != 0)
+        return -5;
+
+    return install_value( index, root.get());
+}
+
+inline Sint32 Argument_editor::get_array_length( const Argument_path& path, Size& size) const
+{
+    base::Handle<const IValue> target;
+    Sint32 result = access_value( path, target);
+    if( result != 0)
+        return result;
+
+    base::Handle<const IValue_array> array( target->get_interface<IValue_array>());
+    if( !array)
+        return -5;
+
+    size = array->get_size();
     return 0;
 }
 
-inline Sint32 Argument_editor::get_array_length( const char* parameter_name, Size& size) const
+inline Sint32 Argument_editor::set_array_size( const Argument_path& path, Size size)
 {
-    if( !is_valid())
-        return -1;
+    Size index = ~0U;
+    base::Handle<IValue> root, target;
+    Sint32 result = edit_value( path, /*preserve_root*/ true, index, root, target);
+    if( result != 0)
+        return result;
 
-    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    base::Handle<const IExpression_constant> argument_constant(
-        argument->get_interface<IExpression_constant>());
-    if( !argument_constant)
-        return -4;
-    base::Handle<const IValue_array> value( argument_constant->get_value<IValue_array>());
-    if( !value)
+    base::Handle<IValue_array> array( target->get_interface<IValue_array>());
+    if( !array || array->set_size( size) != 0)
         return -5;
-    size = value->get_size();
-    return 0;
-}
 
-inline Sint32 Argument_editor::set_array_size( Uint32 parameter_index, Size size)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_index));
-    if( !argument)
-        return -2;
-    if( argument->get_kind() == IExpression::EK_CONSTANT) {
-        // reuse existing constant expression
-        base::Handle<IExpression> new_argument( m_expression_factory->clone( argument.get()));
-        base::Handle<IExpression_constant> new_argument_constant(
-            new_argument->get_interface<IExpression_constant>());
-        base::Handle<IValue_array> new_value(
-            new_argument_constant->get_value<IValue_array>());
-        if( !new_value)
-            return -5;
-        Sint32 result = new_value->set_size( size);
-        if( result != 0)
-            return -5;
-        result = m_edit->set_argument( parameter_index, new_argument.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    } else {
-        // create new constant expression
-        base::Handle<const IType> type( argument->get_type());
-        base::Handle<IValue_array> new_value(
-            m_value_factory->create<IValue_array>( type.get()));
-        if( !new_value)
-            return -5;
-        Sint32 result = new_value->set_size( size);
-        if( result != 0)
-            return -5;
-        base::Handle<IExpression> new_expression(
-            m_expression_factory->create_constant( new_value.get()));
-        result = m_edit->set_argument( parameter_index, new_expression.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    }
-}
-
-inline Sint32 Argument_editor::set_array_size( const char* parameter_name, Size size)
-{
-    if( !is_valid())
-        return -1;
-
-    promote_to_edit_if_needed();
-
-    if( m_edit->is_default())
-        return -4;
-    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
-    base::Handle<const IExpression> argument( arguments->get_expression( parameter_name));
-    if( !argument)
-        return -2;
-    if( argument->get_kind() == IExpression::EK_CONSTANT) {
-        // reuse existing constant expression
-        base::Handle<IExpression> new_argument( m_expression_factory->clone( argument.get()));
-        base::Handle<IExpression_constant> new_argument_constant(
-            new_argument->get_interface<IExpression_constant>());
-        base::Handle<IValue_array> new_value(
-            new_argument_constant->get_value<IValue_array>());
-        if( !new_value)
-            return -5;
-        Sint32 result = new_value->set_size( size);
-        if( result != 0)
-            return -5;
-        result = m_edit->set_argument( parameter_name, new_argument.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    } else {
-        // create new constant expression
-        base::Handle<const IType> type( argument->get_type());
-        base::Handle<IValue_array> new_value(
-            m_value_factory->create<IValue_array>( type.get()));
-        if( !new_value)
-            return -5;
-        Sint32 result = new_value->set_size( size);
-        if( result != 0)
-            return -5;
-        base::Handle<IExpression> new_expression(
-            m_expression_factory->create_constant( new_value.get()));
-        result = m_edit->set_argument( parameter_name, new_expression.get());
-        mi_neuray_assert( result == 0);
-        return result;
-    }
+    return install_value( index, root.get());
 }
 
 inline const char* Argument_editor::get_call( Size parameter_index) const
@@ -1602,52 +1188,56 @@ inline Sint32 Argument_editor::set_call( const char* parameter_name, const char*
     return m_edit->set_argument( parameter_name, new_argument.get());
 }
 
-inline ITransaction* Argument_editor::get_transaction() const
+template <class T>
+Sint32 Argument_editor::get_value( Size parameter_index, Size component_index, T& value) const
 {
-    m_transaction->retain();
-    return m_transaction.get();
+    return get_value( Argument_path{parameter_index, component_index}, value);
 }
 
-inline IMdl_factory* Argument_editor::get_mdl_factory() const
+template <class T>
+Sint32 Argument_editor::get_value( const char* parameter_name, Size component_index, T& value) const
 {
-    m_mdl_factory->retain();
-    return m_mdl_factory.get();
+    return get_value( Argument_path{parameter_name, component_index}, value);
 }
 
-inline IValue_factory* Argument_editor::get_value_factory() const
+template <class T>
+Sint32 Argument_editor::get_value(
+    Size parameter_index, const char* field_name, T& value) const
 {
-    m_value_factory->retain();
-    return m_value_factory.get();
+    return get_value( Argument_path{parameter_index, field_name}, value);
 }
 
-inline IExpression_factory* Argument_editor::get_expression_factory() const
+template <class T>
+Sint32 Argument_editor::get_value(
+    const char* parameter_name, const char* field_name, T& value) const
 {
-    m_expression_factory->retain();
-    return m_expression_factory.get();
+    return get_value( Argument_path{parameter_name, field_name}, value);
 }
 
-inline const IFunction_call* Argument_editor::get_scene_element() const
+template <class T>
+Sint32 Argument_editor::set_value( Size parameter_index, Size component_index, const T& value)
 {
-    m_access->retain();
-    return m_access.get();
+    return set_value( Argument_path{parameter_index, component_index}, value);
 }
 
-inline IFunction_call* Argument_editor::get_scene_element() //-V659 PVS
+template <class T>
+Sint32 Argument_editor::set_value( const char* parameter_name, Size component_index, const T& value)
 {
-    promote_to_edit_if_needed();
-
-    m_edit->retain();
-    return m_edit.get();
+    return set_value( Argument_path{parameter_name, component_index}, value);
 }
 
-inline Element_type Argument_editor::get_element_type() const
+template <class T>
+Sint32 Argument_editor::set_value(
+    Size parameter_index, const char* field_name, const T& value)
 {
-    return m_type;
+    return set_value( Argument_path{parameter_index, field_name}, value);
 }
 
-inline const std::string& Argument_editor::get_name() const
+template <class T>
+Sint32 Argument_editor::set_value(
+    const char* parameter_name, const char* field_name, const T& value)
 {
-    return m_name;
+    return set_value( Argument_path{parameter_name, field_name}, value);
 }
 
 inline void Argument_editor::promote_to_edit_if_needed()
@@ -1659,6 +1249,116 @@ inline void Argument_editor::promote_to_edit_if_needed()
     mi_neuray_assert( m_edit);
     m_old_access = m_access;
     m_access = m_edit;
+}
+
+inline Sint32 Argument_editor::resolve_parameter_index(
+    const Argument_path& path, const IExpression_list* arguments, Size& index) const
+{
+    if( path.size() == 0 || !path[0].is_valid())
+        return -2;
+
+    index = path[0].is_index() ? path[0].get_index() : arguments->get_index( path[0].get_name());
+    return index < arguments->get_size() ? 0 : -2;
+}
+
+template<class V>
+Sint32 Argument_editor::resolve_path( const Argument_path& path, base::Handle<V>& value) const
+{
+    using Struct = typename std::conditional<std::is_const<V>::value,
+        const IValue_struct, IValue_struct>::type;
+    using Compound = typename std::conditional<std::is_const<V>::value,
+        const IValue_compound, IValue_compound>::type;
+
+    for( Size i = 1; i < path.size(); ++i) {
+        const Argument_path::Component& component = path[i];
+        if( component.is_index()) {
+            base::Handle<Compound> compound( value->template get_interface<Compound>());
+            if( !compound)
+                return -5;
+            if( !component.is_valid())
+                return -3;
+            value = compound->get_value( component.get_index());
+        } else {
+            base::Handle<Struct> structure( value->template get_interface<Struct>());
+            if( !structure)
+                return -5;
+            if( !component.is_valid())
+                return -3;
+            value = structure->get_field( component.get_name());
+        }
+        if( !value)
+            return -3;
+    }
+
+    return 0;
+}
+
+inline Sint32 Argument_editor::access_value(
+    const Argument_path& path, base::Handle<const IValue>& value) const
+{
+    if( !is_valid())
+        return -1;
+
+    base::Handle<const IExpression_list> arguments( m_access->get_arguments());
+    Size index = ~0U;
+    Sint32 result = resolve_parameter_index( path, arguments.get(), index);
+    if( result != 0)
+        return result;
+
+    base::Handle<const IExpression_constant> argument(
+        arguments->get_expression<IExpression_constant>( index));
+    if( !argument)
+        return -4;
+
+    value = argument->get_value();
+    return resolve_path( path, value);
+}
+
+inline Sint32 Argument_editor::edit_value(
+    const Argument_path& path,
+    bool preserve_root,
+    Size& index,
+    base::Handle<IValue>& root,
+    base::Handle<IValue>& value)
+{
+    if( !is_valid())
+        return -1;
+
+    promote_to_edit_if_needed();
+    if( m_edit->is_default())
+        return -4;
+
+    base::Handle<const IExpression_list> arguments( m_edit->get_arguments());
+    Sint32 result = resolve_parameter_index( path, arguments.get(), index);
+    if( result != 0)
+        return result;
+
+    base::Handle<const IExpression> argument( arguments->get_expression( index));
+    base::Handle<const IExpression_constant> constant;
+    if( preserve_root)
+        constant = argument->get_interface<IExpression_constant>();
+
+    if( constant) {
+        base::Handle<const IValue> old_value( constant->get_value());
+        root = m_value_factory->clone( old_value.get());
+    } else {
+        base::Handle<const IType> type( argument->get_type());
+        root = m_value_factory->create( type.get());
+    }
+
+    if( !root)
+        return -5;
+
+    value = root;
+    return resolve_path( path, value);
+}
+
+inline Sint32 Argument_editor::install_value( Size index, IValue* root)
+{
+    base::Handle<IExpression> expression( m_expression_factory->create_constant( root));
+    Sint32 result = m_edit->set_argument( index, expression.get());
+    mi_neuray_assert( result == 0);
+    return result;
 }
 
 } // namespace neuraylib

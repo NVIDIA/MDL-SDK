@@ -30,7 +30,6 @@ Coco/R itself) does not fall under the GNU General Public License.
 #if !defined(COCO_DFA_H__)
 #define COCO_DFA_H__
 
-#include <cstddef>
 #include <string>
 
 #include "Action.h"
@@ -114,6 +113,9 @@ public:
 	void NewComment(Node *from, Node *to, bool nested);
 
 	//------------------------ scanner generation ----------------------
+	// source text of the call that reports a finished comment to Scanner::CommentFound(),
+	// or an empty string, if the comment hook is not enabled
+	std::string CommentHookCall(Comment *com);
 	void GenComBody(Comment *com);
 	void GenCommentHeader(Comment *com, int i);
 	void GenComment(Comment *com, int i);

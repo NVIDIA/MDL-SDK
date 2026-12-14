@@ -1,0 +1,21 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Attributes_debug_and_postcond bottomup {
+    matched ~ bsdf_mix_2(
+        _ [[ weight ~ w, base = diffuse_reflection_bsdf(_, _) ]],
+        _,
+        _,
+        bsdf())
+    --> option(global_float_ior@float) [[ assigned = color(1.0), patterned ~ diffuse_reflection_bsdf(_, _) ]]
+        repeat_rules
+        maybe true
+        where
+            rebound = matched@bsdf
+        debug_name "attribute rule"
+        debug_print(matched, rebound)
+        deadrule;
+
+    postcond nonode(bsdf_mix_2) || match(diffuse_reflection_bsdf(_, _));
+}

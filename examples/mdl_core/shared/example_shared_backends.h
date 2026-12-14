@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_core/shared/example_shared_backends.h
@@ -34,6 +10,8 @@
 #define EXAMPLE_SHARED_BACKENDS_H
 
 #include "example_shared.h"
+#include "example_shared_color_space.h"
+#include "example_lightprofile.h"
 
 #include <OpenImageIO/imageio.h>
 
@@ -44,7 +22,7 @@ public:
     /// Constructor for an invalid texture.
     Texture_data()
         : m_path()
-        , m_gamma_mode(mi::mdl::IValue_texture::gamma_default)
+        , m_color_space(get_legacy_example_color_space())
         , m_shape(mi::mdl::IType_texture::TS_2D)
         , m_bsdf_data(nullptr)
         , m_width(0)
@@ -59,7 +37,7 @@ public:
         mi::mdl::ICode_generator_jit* jit_be,
         mi::mdl::IEntity_resolver* resolver)
         : m_path(tex->get_string_value())
-        , m_gamma_mode(tex->get_gamma_mode())
+        , m_color_space(get_example_color_space(tex->get_color_space()))
         , m_shape(tex->get_type()->get_shape())
         , m_bsdf_data(nullptr)
         , m_width(0)
@@ -83,7 +61,7 @@ public:
         char const* path,
         mi::mdl::IEntity_resolver* resolver)
         : m_path(path)
-        , m_gamma_mode(mi::mdl::IValue_texture::gamma_default)
+        , m_color_space(get_legacy_example_color_space())
         , m_shape(mi::mdl::IType_texture::TS_2D)
         , m_bsdf_data(nullptr)
         , m_width(0)
@@ -113,8 +91,8 @@ public:
         return m_pixel_type.empty() ? nullptr : m_pixel_type.c_str();
     }
 
-    /// Get the gamma mode.
-    mi::mdl::IValue_texture::gamma_mode get_gamma_mode() const { return m_gamma_mode; }
+    /// Get the texture color space.
+    Example_color_space const& get_color_space() const { return m_color_space; }
 
     /// Get the texture shape.
     mi::mdl::IType_texture::Shape get_shape() const { return m_shape; }
@@ -195,7 +173,7 @@ private:
 
 private:
     std::string m_path;
-    mi::mdl::IValue_texture::gamma_mode m_gamma_mode;
+    Example_color_space m_color_space;
     mi::mdl::IType_texture::Shape m_shape;
     std::shared_ptr<OIIO::ImageInput> m_image;
     unsigned char const* m_bsdf_data;
@@ -511,6 +489,8 @@ public:
         , m_texture_map()
         , m_bsdf_measurements()
         , m_bsdf_measurement_map()
+        , m_lightprofiles()
+        , m_lightprofile_map()
         , m_string_constant_table()
     {
     }
@@ -522,6 +502,8 @@ public:
             delete tex;
         for (auto bm : m_bsdf_measurements)
             delete bm;
+        for (auto lp : m_lightprofiles)
+            delete lp;
     }
 
     /// Called for an enumerated texture resource.
@@ -535,17 +517,12 @@ public:
     }
 
     /// Called for an enumerated light profile resource.
+    /// Registers the light profile in this collection and in the current lambda, if set.
     ///
     /// \param t  the light profile resource or an invalid_ref
     virtual void light_profile(mi::mdl::IValue const* t) override
     {
-        auto lp = mi::mdl::as<mi::mdl::IValue_light_profile>(t);
-
-        // not supported in this example
-        std::cerr << "warning: Light profiles are not supported by the MDL Core examples.\n"
-            "         However, the loaded material references the light profile:\n"
-            << "         " << lp->get_string_value() << "\n";
-        (void)t;
+        light_profile_impl(t);
     }
 
     /// Called for an enumerated bsdf measurement resource.
@@ -596,6 +573,11 @@ public:
         return m_bsdf_measurements;
     }
 
+    /// Returns the light profiles list.
+    std::vector<Lightprofile_data*> const& get_lightprofiles() const {
+        return m_lightprofiles;
+    }
+
     /// Returns the resource index for the given resource value usable by the target code resource
     /// handler for the corresponding resource type.
     ///
@@ -609,6 +591,8 @@ public:
             return texture_impl(resource);
         case mi::mdl::IValue::VK_BSDF_MEASUREMENT:
             return bsdf_measurement_impl(resource);
+        case mi::mdl::IValue::VK_LIGHT_PROFILE:
+            return light_profile_impl(resource);
         default:
             break;
         }
@@ -658,7 +642,10 @@ private:
         size_t index;
 
         std::string cache_key = std::string(tex_val->get_string_value());
-        cache_key += "_" + std::to_string(tex_val->get_gamma_mode());
+        Example_color_space color_space = get_example_color_space(tex_val->get_color_space());
+        cache_key += "_" + get_example_color_space_key(color_space);
+        cache_key += "_" + std::string(tex_val->get_selector());
+        cache_key += "_" + std::to_string(tex_val->get_type()->get_shape());
         cache_key += "_" + std::to_string(tex_val->get_bsdf_data_kind());
         auto it = m_texture_map.find(cache_key);
         if (it == m_texture_map.end()) {
@@ -679,7 +666,7 @@ private:
                     tex_val->get_kind(),
                     tex_val->get_string_value(),
                     tex_val->get_selector(),
-                    tex_val->get_gamma_mode(),
+                    tex_val->get_color_space(),
                     tex_val->get_bsdf_data_kind(),
                     tex_val->get_type()->get_shape(),
                     tex_val->get_tag_value(),
@@ -695,7 +682,7 @@ private:
                     tex_val->get_kind(),
                     tex_val->get_string_value(),
                     tex_val->get_selector(),
-                    tex_val->get_gamma_mode(),
+                    tex_val->get_color_space(),
                     tex_val->get_bsdf_data_kind(),
                     tex_val->get_type()->get_shape(),
                     tex_val->get_tag_value(),
@@ -761,6 +748,89 @@ private:
         return mi::Uint32(index);
     }
 
+    /// Called for an enumerated light profile resource.
+    /// Registers the profile in this collection and in the current lambda, if set.
+    ///
+    /// \param t  the light profile resource value
+    ///
+    /// \returns the resource index or 0 if no resource index can be returned
+    mi::Uint32 light_profile_impl(mi::mdl::IValue const* t)
+    {
+        mi::mdl::IValue_light_profile const* lp_val =
+            mi::mdl::as<mi::mdl::IValue_light_profile>(t);
+        if (lp_val == nullptr)
+            return 0;
+
+        // add the invalid profile, if this is the first one
+        if (m_lightprofiles.empty()) {
+            m_lightprofiles.push_back(new Lightprofile_data());
+        }
+
+        std::string cache_key = std::string(
+            lp_val->get_string_value() ? lp_val->get_string_value() : "");
+
+        // invalid_ref / empty URL maps to slot 0
+        if (cache_key.empty()) {
+            if (m_cur_lambda) {
+                m_cur_lambda->map_lp_resource(
+                    lp_val->get_kind(),
+                    lp_val->get_string_value(),
+                    lp_val->get_tag_value(),
+                    0,
+                    /*valid=*/ false,
+                    0.0f,
+                    0.0f);
+            }
+            return 0;
+        }
+
+        Lightprofile_data* lp;
+        size_t index;
+
+        auto it = m_lightprofile_map.find(cache_key);
+        if (it == m_lightprofile_map.end()) {
+            lp = new Lightprofile_data(lp_val, m_entity_resolver.get());
+            m_lightprofiles.push_back(lp);
+            index = m_lightprofiles.size() - 1;
+            m_lightprofile_map[cache_key] = unsigned(index);
+            if (!lp->is_valid()) {
+                std::cerr << "warning: Failed to load light profile \""
+                          << cache_key << "\".\n";
+            }
+        }
+        else {
+            index = size_t(it->second);
+            lp = m_lightprofiles[index];
+        }
+
+        // is there a lambda function to register the light profile?
+        if (m_cur_lambda) {
+            if (lp->is_valid()) {
+                m_cur_lambda->map_lp_resource(
+                    lp_val->get_kind(),
+                    lp_val->get_string_value(),
+                    lp_val->get_tag_value(),
+                    index,
+                    /*valid=*/ true,
+                    lp->get_power(),
+                    lp->get_candela_multiplier());
+            }
+            else {
+                // invalid light profiles are always mapped to zero
+                m_cur_lambda->map_lp_resource(
+                    lp_val->get_kind(),
+                    lp_val->get_string_value(),
+                    lp_val->get_tag_value(),
+                    0,
+                    /*valid=*/ false,
+                    0.0f,
+                    0.0f);
+            }
+        }
+
+        return mi::Uint32(index);
+    }
+
     Resource_collection(Resource_collection const&) = delete;
     Resource_collection& operator=(Resource_collection const&) = delete;
 
@@ -788,6 +858,12 @@ private:
 
     /// Map from BSDF measurement paths to indices into m_bsdf_measurements.
     std::map<std::string, unsigned> m_bsdf_measurement_map;
+
+    /// List of loaded light profiles.
+    std::vector<Lightprofile_data*> m_lightprofiles;
+
+    /// Map from light profile paths to indices into m_lightprofiles.
+    std::map<std::string, unsigned> m_lightprofile_map;
 
     /// The string constant table, we allow it to grow by the user.
     mutable String_constant_table m_string_constant_table;
@@ -984,6 +1060,16 @@ public:
     /// Get the BSDF measurement at the given index.
     Bsdf_measurement_data const* get_bsdf_measurement(size_t index) const {
         return m_res_col.get_bsdf_measurements()[index];
+    }
+
+    /// Get the number of light profiles in the resource collection.
+    size_t get_light_profile_count() const {
+        return m_res_col.get_lightprofiles().size();
+    }
+
+    /// Get the light profile at the given index.
+    Lightprofile_data const* get_light_profile(size_t index) const {
+        return m_res_col.get_lightprofiles()[index];
     }
 
     /// Get the IGenerated_code_executable object.

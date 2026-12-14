@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2007-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -31,6 +7,7 @@
 #include "i_lightprofile.h"
 
 #include <mi/math/function.h>
+
 #include <base/system/main/access_module.h>
 #include <base/hal/disk/disk_file_reader_writer_impl.h>
 #include <base/hal/disk/disk_memory_reader_writer_impl.h>
@@ -43,8 +20,10 @@
 #include <base/data/db/i_db_transaction.h>
 #include <base/data/serial/i_serializer.h>
 #include <base/util/string_utils/i_string_utils.h>
+
 #include <io/scene/scene/i_scene_journal_types.h>
 #include <io/scene/mdl_elements/mdl_elements_detail.h>
+#include <io/scene/mdl_elements/i_mdl_elements_value.h> // Resource_mode
 
 #include <filesystem>
 #include <sstream>
@@ -114,6 +93,7 @@ Lightprofile::Lightprofile()
     m_cached_delta_theta( 0.0f),
     m_cached_candela_multiplier( 0.0f),
     m_cached_power( 0.0f),
+    m_cached_is_loaded( false),
     m_cached_is_valid( false)
 {
 }
@@ -156,8 +136,16 @@ mi::Sint32 Lightprofile::reset_file(
 
     const std::string log_identifier = get_log_identifier( resolved_filename, {}, {}, {});
     const mi::base::Uuid impl_hash{0,0,0,0};
-    const mi::Sint32 result = reset_shared( transaction,
-        &reader, log_identifier, impl_hash, resolution_phi, resolution_theta, degree, flags);
+    const mi::Sint32 result = reset_shared(
+        transaction,
+        &reader,
+        log_identifier,
+        MDL::DEFAULT,
+        impl_hash,
+        resolution_phi,
+        resolution_theta,
+        degree,
+        flags);
     if( result != 0)
         return result;
 
@@ -180,8 +168,16 @@ mi::Sint32 Lightprofile::reset_reader(
 {
     const std::string log_identifier = get_log_identifier( {}, {}, {}, {});
     const mi::base::Uuid impl_hash{0,0,0,0};
-    const mi::Sint32 result = reset_shared( transaction,
-        reader, log_identifier, impl_hash, resolution_phi, resolution_theta, degree, flags);
+    const mi::Sint32 result = reset_shared(
+        transaction,
+        reader,
+        log_identifier,
+        MDL::DEFAULT,
+        impl_hash,
+        resolution_phi,
+        resolution_theta,
+        degree,
+        flags);
     if( result != 0)
         return result;
 
@@ -201,16 +197,19 @@ mi::Sint32 Lightprofile::reset_mdl(
     const std::string& container_filename,
     const std::string& container_membername,
     const std::string& mdl_file_path,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     mi::Uint32 resolution_phi,
     mi::Uint32 resolution_theta,
     mi::neuraylib::Lightprofile_degree degree,
     mi::Uint32 flags)
 {
+    ASSERT( M_BSDF_MEASUREMENT, mode != MDL::NOT_RESOLVED);
+
     std::string log_identifier = get_log_identifier(
         filename, container_filename, container_membername, mdl_file_path);
     const mi::Sint32 result = reset_shared( transaction,
-        reader, log_identifier, impl_hash, resolution_phi, resolution_theta, degree, flags);
+        reader, log_identifier, mode, impl_hash, resolution_phi, resolution_theta, degree, flags);
     if( result != 0)
         return result;
 
@@ -227,6 +226,7 @@ mi::Sint32 Lightprofile::reset_shared(
     DB::Transaction* transaction,
     mi::neuraylib::IReader* reader,
     const std::string& log_identifier,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     mi::Uint32 resolution_phi,
     mi::Uint32 resolution_theta,
@@ -234,8 +234,8 @@ mi::Sint32 Lightprofile::reset_shared(
     mi::Uint32 flags)
 {
     // reject invalid flags
-    const bool cw_set  = (flags & mi::neuraylib::LIGHTPROFILE_CLOCKWISE        ) != 0;
-    const bool ccw_set = (flags & mi::neuraylib::LIGHTPROFILE_COUNTER_CLOCKWISE) != 0;
+    bool cw_set  = (flags & mi::neuraylib::LIGHTPROFILE_CLOCKWISE        ) != 0;
+    bool ccw_set = (flags & mi::neuraylib::LIGHTPROFILE_COUNTER_CLOCKWISE) != 0;
     if( flags >= 16 || (cw_set && ccw_set) || (!cw_set && !ccw_set))
         return -13;
 
@@ -261,22 +261,34 @@ mi::Sint32 Lightprofile::reset_shared(
         }
     }
 
-    mi::Float32 start_phi;
-    mi::Float32 start_theta;
-    mi::Float32 delta_phi;
-    mi::Float32 delta_theta;
+    mi::Float32 start_phi   = 0.0f;
+    mi::Float32 start_theta = 0.0f;
+    mi::Float32 delta_phi   = 0.0f;
+    mi::Float32 delta_theta = 0.0f;
     std::vector<mi::Float32> data;
 
-    // parse and interpolate data
-    const bool success = setup_lightprofile(
-        reader, log_identifier, degree, flags, resolution_phi, resolution_theta,
-        start_phi, start_theta, delta_phi, delta_theta, data);
+    if( mode == MDL::DEFAULT) {
+        bool success = setup_lightprofile(
+            reader, log_identifier, degree, flags, resolution_phi, resolution_theta,
+            start_phi, start_theta, delta_phi, delta_theta, data);
+        if( !success)
+            return -7;
+    } else {
+        // Create dummy light profile (make sure to select values that allow export).
+        resolution_phi   = 2;
+        resolution_theta = 2;
+        start_phi        = 0.0f;
+        start_theta      = 0.0f;
+        delta_phi        = static_cast<mi::Float32>( 2.0f * MI_PI);
+        delta_theta      = static_cast<mi::Float32>( 2.0f * MI_PI);
+        data.resize( resolution_phi*resolution_theta);
+        LOG::mod_log->info(
+            M_SCENE, LOG::Mod_log::C_IO, "Skipped loading %s.", log_identifier.c_str());
+    }
 
-    // handle file format errors
-    if( !success)
-        return -7;
-
+    bool is_loaded = mode == MDL::DEFAULT;
     auto* impl = new Lightprofile_impl(
+        is_loaded,
         resolution_phi, resolution_theta, degree, flags,
         start_phi, start_theta, delta_phi, delta_theta, data);
 
@@ -293,8 +305,34 @@ mi::Sint32 Lightprofile::reset_shared(
     return 0;
 }
 
+mi::Uint32 Lightprofile::get_resolution_phi() const
+{
+    check_is_loaded();
+    return m_cached_resolution_phi;
+}
+
+mi::Uint32 Lightprofile::get_resolution_theta() const
+{
+    check_is_loaded();
+    return m_cached_resolution_theta;
+}
+
+mi::neuraylib::Lightprofile_degree Lightprofile::get_degree() const
+{
+    check_is_loaded();
+    return m_cached_degree;
+}
+
+mi::Uint32 Lightprofile::get_flags() const
+{
+    check_is_loaded();
+    return m_cached_flags;
+}
+
 mi::Float32 Lightprofile::get_phi( mi::Uint32 index) const
 {
+    check_is_loaded();
+
     if( index >= m_cached_resolution_phi)
         return 0.0;
 
@@ -303,6 +341,8 @@ mi::Float32 Lightprofile::get_phi( mi::Uint32 index) const
 
 mi::Float32 Lightprofile::get_theta( mi::Uint32 index) const
 {
+    check_is_loaded();
+
     if( index >= m_cached_resolution_theta)
         return 0.0f;
 
@@ -312,10 +352,12 @@ mi::Float32 Lightprofile::get_theta( mi::Uint32 index) const
 mi::Float32 Lightprofile::get_data(
     DB::Transaction* transaction, mi::Uint32 index_phi, mi::Uint32 index_theta) const
 {
-    if( index_phi >= m_cached_resolution_phi || index_theta >= m_cached_resolution_theta)
+    if( !m_impl_tag)
         return 0.0f;
 
-    if( !m_impl_tag)
+    check_is_loaded();
+
+    if( index_phi >= m_cached_resolution_phi || index_theta >= m_cached_resolution_theta)
         return 0.0f;
 
     DB::Access<Lightprofile_impl> impl( m_impl_tag, transaction);
@@ -327,8 +369,16 @@ const mi::Float32* Lightprofile::get_data( DB::Transaction* transaction ) const
     if( !m_impl_tag)
         return nullptr;
 
+    check_is_loaded();
+
     DB::Access<Lightprofile_impl> impl( m_impl_tag, transaction);
     return impl->get_data();
+}
+
+mi::Float32 Lightprofile::get_candela_multiplier() const
+{
+    check_is_loaded();
+    return m_cached_candela_multiplier;
 }
 
 mi::Float32 Lightprofile::sample(
@@ -336,6 +386,8 @@ mi::Float32 Lightprofile::sample(
 {
     if( !m_impl_tag)
         return 0.0f;
+
+    check_is_loaded();
 
     DB::Access<Lightprofile_impl> impl( m_impl_tag, transaction);
     return impl->sample( phi, theta, candela);
@@ -365,6 +417,7 @@ const SERIAL::Serializable* Lightprofile::serialize( SERIAL::Serializer* seriali
     SERIAL::write( serializer, m_cached_delta_theta);
     SERIAL::write( serializer, m_cached_candela_multiplier);
     SERIAL::write( serializer, m_cached_power);
+    SERIAL::write( serializer, m_cached_is_loaded);
     SERIAL::write( serializer, m_cached_is_valid);
 
     return this + 1;
@@ -397,6 +450,7 @@ SERIAL::Serializable* Lightprofile::deserialize( SERIAL::Deserializer* deseriali
     SERIAL::read( deserializer, &m_cached_delta_theta);
     SERIAL::read( deserializer, &m_cached_candela_multiplier);
     SERIAL::read( deserializer, &m_cached_power);
+    SERIAL::read( deserializer, &m_cached_is_loaded);
     SERIAL::read( deserializer, &m_cached_is_valid);
 
     // Adjust m_original_filename and m_resolved_filename for this host.
@@ -461,6 +515,7 @@ void Lightprofile::dump() const
     s << "Flags (cached): " << m_cached_flags << std::endl;
     s << "Candela multiplier (cached): " << m_cached_candela_multiplier << std::endl;
     s << "Power (cached): " << m_cached_power << std::endl;
+    s << "Is loaded (cached): " << (m_cached_is_loaded  ? "true" : "false") << std::endl;
     s << "Is valid (cached): " << (m_cached_is_valid  ? "true" : "false") << std::endl;
 
     LOG::mod_log->info( M_SCENE, LOG::Mod_log::C_DATABASE, "%s", s.str().c_str());
@@ -501,7 +556,20 @@ void Lightprofile::setup_cached_values( const Lightprofile_impl* impl)
     m_cached_delta_theta        = impl->get_delta_theta();
     m_cached_candela_multiplier = impl->get_candela_multiplier();
     m_cached_power              = impl->get_power();
+    m_cached_is_loaded          = impl->is_loaded();
     m_cached_is_valid           = impl->is_valid();
+}
+
+void Lightprofile::check_is_loaded() const
+{
+    if( m_cached_is_loaded)
+        return;
+
+    MI_ASSERT( !m_mdl_file_path.empty());
+    abort(); // TODO MDL-1020 remove again
+    LOG::mod_log->warning( M_SCENE, LOG::ILogger::C_IO,
+        "Access to light profile data of \"%s\" which has not been loaded.",
+        m_mdl_file_path.c_str());
 }
 
 Lightprofile_impl::Lightprofile_impl()
@@ -519,6 +587,7 @@ Lightprofile_impl::Lightprofile_impl()
 }
 
 Lightprofile_impl::Lightprofile_impl(
+    bool is_loaded,
     mi::Uint32 resolution_phi,
     mi::Uint32 resolution_theta,
     mi::neuraylib::Lightprofile_degree degree,
@@ -528,7 +597,8 @@ Lightprofile_impl::Lightprofile_impl(
     mi::Float32 delta_phi,
     mi::Float32 delta_theta,
     std::vector<mi::Float32> data)
-  : m_resolution_phi( resolution_phi),
+  : m_is_loaded( is_loaded),
+    m_resolution_phi( resolution_phi),
     m_resolution_theta( resolution_theta),
     m_degree( degree),
     m_flags( flags),
@@ -553,11 +623,11 @@ Lightprofile_impl::Lightprofile_impl(
 
     // compute power (integrate using one average value per grid cell)
     m_power = 0.0f;
-    for( mi::Size p = 0; p < m_resolution_phi-1; ++p) {
+    for( mi::Size p = 0; p+1 < m_resolution_phi; ++p) {
         mi::Float32 cos_theta0 = cosf( m_start_theta);
         mi::Size offs0 = p * m_resolution_theta;
         mi::Size offs1 = (p + 1) * m_resolution_theta;
-        for( mi::Uint32 t = 0; t < m_resolution_theta-1; ++t,++offs0,++offs1) {
+        for( mi::Uint32 t = 0; t+1 < m_resolution_theta; ++t, ++offs0, ++offs1) {
             const mi::Float32 cos_theta1 = cosf( m_start_theta + (float)(t+1) * m_delta_theta);
             const mi::Float32 mu_theta = cos_theta0 - cos_theta1;
             const mi::Float32 value = m_data[offs0]
@@ -639,6 +709,7 @@ const SERIAL::Serializable* Lightprofile_impl::serialize( SERIAL::Serializer* se
 {
     Scene_element_base::serialize( serializer);
 
+    SERIAL::write( serializer, m_is_loaded);
     SERIAL::write( serializer, m_resolution_phi);
     SERIAL::write( serializer, m_resolution_theta);
     SERIAL::write_enum( serializer, m_degree);
@@ -659,6 +730,7 @@ SERIAL::Serializable* Lightprofile_impl::deserialize( SERIAL::Deserializer* dese
 {
     Scene_element_base::deserialize( deserializer);
 
+    SERIAL::read( deserializer, &m_is_loaded);
     SERIAL::read( deserializer, &m_resolution_phi);
     SERIAL::read( deserializer, &m_resolution_theta);
     SERIAL::read_enum( deserializer, &m_degree);
@@ -842,7 +914,7 @@ bool export_to_file(
     if( !writer.open(filename.c_str()))
         return false;
 
-    const bool success = export_to_writer( transaction, lightprofile, &writer);
+    bool success = export_to_writer( transaction, lightprofile, &writer);
     writer.close();
     return success;
 }
@@ -866,10 +938,13 @@ DB::Tag load_mdl_lightprofile(
     const std::string& container_filename,
     const std::string& container_membername,
     const std::string& mdl_file_path,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     bool shared_proxy,
     mi::Sint32& result)
 {
+    ASSERT( M_BSDF_MEASUREMENT, mode != MDL::NOT_RESOLVED);
+
     if( !reader) {
         result = -1;
         return {};
@@ -888,8 +963,14 @@ DB::Tag load_mdl_lightprofile(
         shared_proxy = false;
     }
 
+    // Avoid false sharing between different resource modes.
+    bool not_loaded = mode == MDL::NOT_LOADED;
+    const mi::base::Uuid invalid_hash{0,0,0,0};
+    const mi::base::Uuid& effective_impl_hash = not_loaded ? invalid_hash : impl_hash;
+    const char* mode_suffix = not_loaded ? "_nl" : "";
+
     std::string db_name = shared_proxy ? "MI_default_" : "";
-    db_name += "lightprofile_" + identifier;
+    db_name += "lightprofile_" + identifier + mode_suffix;
     if( !shared_proxy)
         db_name = MDL::DETAIL::generate_unique_db_name( transaction, db_name.c_str());
 
@@ -901,7 +982,8 @@ DB::Tag load_mdl_lightprofile(
 
     auto lp = std::make_unique<Lightprofile>();
     result = lp->reset_mdl( transaction,
-        reader, filename, container_filename, container_membername, mdl_file_path, impl_hash);
+        reader, filename, container_filename, container_membername, mdl_file_path, mode,
+        effective_impl_hash);
     ASSERT( M_LIGHTPROFILE, result == 0 || result == -7);
     if( result != 0)
         return {};

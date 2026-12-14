@@ -1,0 +1,14 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Overlap_invalid topdown {
+
+      diffuse_reflection_bsdf(x, _, _) --> diffuse_reflection_bsdf(color(0.0), 0.0) if x == color(0.0);
+      diffuse_reflection_bsdf(_, _, _) --> diffuse_reflection_bsdf(color(0.0), 0.0);
+      diffuse_reflection_bsdf(_x, _, _) --> diffuse_reflection_bsdf(color(0.0), 0.0);
+}
+
+// check-all-diagnostics
+// expect-error@8: rule pattern is more general than later pattern
+// expect-hint@9: this is the more specific later pattern

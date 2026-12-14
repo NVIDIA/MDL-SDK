@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef SHADERS_PLUGIN_OPENIMAGEIO_OPENIMAGEIO_UTILITIES_H
@@ -37,6 +13,7 @@
 
 namespace mi {
 namespace neuraylib {
+class IColor_space;
 class IDebug_configuration;
 class IImage_api;
 class IReader;
@@ -49,19 +26,11 @@ namespace MI {
 
 namespace MI_OIIO {
 
-/// Value of the debug option \c ignore_gamma_metadata_on_import.
-///
-/// \c true:  metadata about the gamma value is ignored
-/// \c false: metadata about the gamma value is taken into account
-extern bool g_ignore_gamma_metadata_on_import;
+/// Value of the debug option \c oiio_ignore_color_space_metadata_on_import.
+extern bool g_ignore_color_space_metadata_on_import;
 
-/// Value of the debug option \c linear_gamma_for_single_uint16_channel.
-///
-/// \c true:  one channel of OIIO::TypeUInt16 has gamma 1.0
-/// \c false: one channel of OIIO::TypeUInt16 has gamma 2.2
-///
-/// Note that gamma metadata has higher priority.
-extern bool g_linear_gamma_for_single_uint16_channel;
+/// Value of the debug option \c oiio_simplified_color_space_metadata_on_export.
+extern bool g_simplified_color_space_metadata_on_export;
 
 /// The logger used by #log() below. Do not use it directly, because it might be invalid if the
 /// plugin API is not available. Use #log() instead.
@@ -82,21 +51,23 @@ OIIO::ImageSpec get_image_spec(
     mi::Uint32 resolution_y,
     mi::Uint32 resolution_z);
 
-/// Returns our pixel type and the gamma value that should be used for the give image spec.
-///
-/// The result is solely based on the channel characteristics and ignores metadata about color
-/// spaces.
-std::pair<IMAGE::Pixel_type, mi::Float32> get_pixel_type_and_gamma_internal(
-    const OIIO::ImageSpec& spec);
+/// Returns our pixel type for the given image spec.
+IMAGE::Pixel_type get_pixel_type( const OIIO::ImageSpec& spec);
 
-/// Returns our pixel type and the gamma value that should be used for the give image spec.
-std::pair<IMAGE::Pixel_type, mi::Float32> get_pixel_type_and_gamma( const OIIO::ImageSpec& spec);
+/// Returns the gamma value that should be used for the given image spec.
+mi::Float32 get_gamma( const OIIO::ImageSpec& spec, bool support_cs_legacy);
 
-/// Returns the gamma value derived from the oiio::Colorspace metadata.
+/// Returns the color space identified by the given OIIO color-space name, or \c nullptr if the name
+/// is not supported.
+mi::neuraylib::IColor_space* get_color_space(
+    mi::neuraylib::IImage_api* image_api, const std::string& oiio_name);
+
+/// Returns the color space for the given image spec.
 ///
-/// Supports "linear", "sRGB", "rec709", and "GammaX.Y" (case does not matter). Returns 0.0 in case
-/// of errors.
-mi::Float32 get_gamma_from_metadata( const OIIO::ImageSpec& spec);
+/// Uses the "oiio:ColorSpace" attribute if it is supported. Otherwise, falls back to the gamma
+/// value returned by #get_gamma() (without support for \c cs_legacy).
+mi::neuraylib::IColor_space* get_color_space(
+    mi::neuraylib::IImage_api* image_api, const OIIO::ImageSpec& spec);
 
 /// Premultiplies color channels by alpha channel (as expected by OIIO for export by default).
 const mi::neuraylib::ITile* associate_alpha(
@@ -140,6 +111,7 @@ void expand_ya_to_rgba(
 ///       would still be unambiguous then) by checking that the longest common prefix does not
 ///       contain a dot (and adapting the YA expansion check).
 ///
+/// \param image_api            The image API used to create the color space.
 /// \param input                The image input. The method seeks to the returned subimage.
 /// \param selector             The selector (can be \c NULL).
 /// \param[out] subimage        The index of the subimage.
@@ -147,12 +119,14 @@ void expand_ya_to_rgba(
 /// \param[out] resolution_y    The resolution of the subimage in y-direction.
 /// \param[out] resolution_z    The resolution of the subimage in z-direction.
 /// \param[out] pixel_type      The pixel type of the subimage.
-/// \param[out] gamma           The gamma value of the subimage.
+/// \param[out] color_space     The color space of the subimage.
+/// \param[out] legacy_gamma    The legacy gamma value of the subimage.
 /// \param[out] channel_names   The channel names (for layers: after stripping the selector prefix).
 /// \param[out] channel_start   The first channel index to import.
 /// \param[out] channel_end     The last channel index+1 to import.
 /// \return                     Success or failure.
 bool compute_properties(
+    mi::neuraylib::IImage_api* image_api,
     OIIO::ImageInput* input,
     const char* selector,
     mi::Uint32& subimage,
@@ -160,16 +134,23 @@ bool compute_properties(
     mi::Uint32& resolution_y,
     mi::Uint32& resolution_z,
     IMAGE::Pixel_type& pixel_type,
-    mi::Float32& gamma,
+    mi::base::Handle<const mi::neuraylib::IColor_space>& color_space,
+    mi::Float32& legacy_gamma,
     std::vector<std::string>& channel_names,
     mi::Sint32& channel_start,
     mi::Sint32& channel_end);
 
-/// Returns an OIIO colorspace indentification string for the given gamma value.
+/// Returns an OIIO color space indentification string for the given gamma value.
 ///
 /// Returns "linear" for 1.0, "sRGB" for 2.2, "GammaX.Y" for other positive values X.Y, and the
 /// empty string on errors (zero or negative values).
 std::string get_oiio_colorspace( float gamma);
+
+/// Returns an OIIO color-space identification string for the given color space.
+///
+/// Returns the empty string if the color space cannot be represented by a supported OIIO name.
+std::string get_oiio_colorspace(
+    mi::neuraylib::IImage_api* image_api, const mi::neuraylib::IColor_space* color_space);
 
 /// Converts the value of the debug option \p key into a boolean value.
 ///

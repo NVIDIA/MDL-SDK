@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -36,6 +12,7 @@
 
 #include "mdl_elements_value.h"
 #include "mdl_elements_type.h"
+#include "mdl_elements_utilities.h"
 #include "i_mdl_elements_expression.h"
 #include "test_shared.h"
 
@@ -96,6 +73,14 @@ void check_dump(
                          "foo", "0: foo");
     list_expected += ";\n]";
     MI_CHECK_EQUAL_CSTR( dump->get_c_str(), list_expected.c_str());
+}
+
+void check_color_space_origin(
+    const IValue_texture* texture, const char* expected_origin_identifier)
+{
+    mi::base::Handle<const IValue_struct> color_space( texture->get_color_space());
+    MI_CHECK( color_space);
+    MI_CHECK_EQUAL_CSTR( color_space->get_origin_identifier(), expected_origin_identifier);
 }
 
 void check_list( const Value_factory& vf, IValue* value)
@@ -586,7 +571,9 @@ void test_struct()
     mi::base::Handle<IValue> vv;
 
     stv = vf.create_struct( st.get());
+    MI_CHECK( !stv->get_origin_identifier());
     stv = serialize_and_deserialize( vf, stv.get());
+    MI_CHECK( !stv->get_origin_identifier());
     bv = stv->get_field<IValue_bool>( "m_bool");
     MI_CHECK_EQUAL( bv->get_value(), false);
     bv->set_value( true);
@@ -628,6 +615,32 @@ void test_struct()
         "    string m_string = \"bar\";\n"
         "}");
     check_list( vf, stv.get());
+
+    const char* origin_identifier = "::color_space::cs_test";
+    mi::base::Handle<IValue_struct> stv_with_origin( vf.create_struct( st.get()));
+    stv_with_origin->set_origin_identifier( origin_identifier);
+    MI_CHECK_EQUAL_CSTR( stv_with_origin->get_origin_identifier(), origin_identifier);
+
+    mi::base::Handle<IValue> cloned( vf.clone( stv_with_origin.get()));
+    mi::base::Handle<IValue_struct> cloned_struct(
+        cloned->get_interface<IValue_struct>());
+    MI_CHECK_EQUAL_CSTR( cloned_struct->get_origin_identifier(), origin_identifier);
+
+    stv_with_origin = serialize_and_deserialize( vf, stv_with_origin.get());
+    MI_CHECK_EQUAL_CSTR( stv_with_origin->get_origin_identifier(), origin_identifier);
+    check_dump( /*transaction*/ nullptr, vf, stv_with_origin.get(),
+        "struct \"::my_struct\" foo = {\n"
+        "    bool m_bool = false;\n"
+        "    int m_int = 0;\n"
+        "    float m_float = 0;\n"
+        "    double m_double = 0;\n"
+        "    string m_string = \"\";\n"
+        "} (origin identifier \"::color_space::cs_test\")");
+
+    mi::base::Handle<IValue_struct> stv_with_other_origin( vf.create_struct( st.get()));
+    stv_with_other_origin->set_origin_identifier( "::color_space::cs_other");
+    // Origin identifiers are intentionally ignored by value comparisons.
+    MI_CHECK_EQUAL( vf.compare( stv_with_origin.get(), stv_with_other_origin.get()), 0);
 }
 
 void test_texture( DB::Transaction* transaction)
@@ -649,8 +662,18 @@ void test_texture( DB::Transaction* transaction)
 
     // valid tag and absolute file path
     tv = vf.create_texture( t.get(), texture_tag);
+    check_color_space_origin( tv.get(), IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_METADATA);
+
+    mi::base::Handle<const IType_texture> bsdf_data_type(
+        tf.create_texture( IType_texture::TS_BSDF_DATA));
+    mi::base::Handle<IValue_texture> bsdf_data(
+        vf.create_texture( bsdf_data_type.get(), DB::Tag()));
+    check_color_space_origin( bsdf_data.get(), IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_METADATA);
+
     tv = serialize_and_deserialize( vf, tv.get());
     MI_CHECK_EQUAL( tv->get_value(), texture_tag);
+    check_color_space_origin( tv.get(), IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_METADATA);
+    std::string file_path = tv->get_file_path( transaction);
 
     // change tag, file path is cleared
     tv->set_value( texture2_tag);
@@ -671,21 +694,147 @@ void test_texture( DB::Transaction* transaction)
     tv = serialize_and_deserialize( vf, tv.get());
     MI_CHECK_EQUAL( tv->get_value(), texture_tag);
 
-    // construction with unresolved mdl file path, owner module, gamma and selector
-    tv2 = vf.create_texture(t.get(), texture_tag, "./test.png", "::test_module", 2.2f, "R");
-    tv2 = serialize_and_deserialize(vf, tv2.get());
-    MI_CHECK_EQUAL(tv2->get_value(), texture_tag);
-    MI_CHECK_EQUAL_CSTR(tv2->get_unresolved_file_path(), "./test.png");
-    MI_CHECK_EQUAL_CSTR(tv2->get_owner_module(), "::test_module");
-    MI_CHECK_EQUAL(tv2->get_gamma(), 2.2f);
-    MI_CHECK_EQUAL_CSTR(tv2->get_selector(), "R");
+    // construction with unresolved mdl file path, owner module, color space, and selector
+    mi::base::Handle<IValue_struct> g22_color_space_value(
+        convert_color_space( &vf, TEXTURE::Color_space::create_g22_rec709()));
+    tv2 = vf.create_texture(
+        t.get(),
+        texture_tag,
+        DEFAULT,
+        "./test.png",
+        "::test_module",
+        g22_color_space_value.get(),
+        "R");
+    tv2 = serialize_and_deserialize( vf, tv2.get());
+    MI_CHECK_EQUAL( tv2->get_value(), texture_tag);
+    MI_CHECK_EQUAL_CSTR( tv2->get_unresolved_file_path(), "./test.png");
+    MI_CHECK_EQUAL_CSTR( tv2->get_owner_module(), "::test_module");
+    MI_CHECK_EQUAL_CSTR( tv2->get_selector(), "R");
+    check_color_space_origin( tv2.get(), IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G22_REC709);
+    mi::base::Handle<const IValue_struct> g22_color_space( tv2->get_color_space());
 
-    check_dump( transaction, vf, tv.get(), "texture_2d foo = \"texture\"");
-    tv->set_value( DB::Tag());
-    check_dump( transaction, vf, tv.get(),
-        R"(texture_2d foo = (unset, owner module "", unresolved MDL file path ""))");
+    mi::base::Handle<IValue_struct> linear_color_space(
+        convert_color_space( &vf, TEXTURE::Color_space::create_lin_rec709()));
+    mi::base::Handle<IValue_texture> linear_texture( vf.create_texture(
+        t.get(), texture_tag, DEFAULT, nullptr, nullptr, linear_color_space.get(), nullptr));
+    check_color_space_origin(
+        linear_texture.get(), IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_REC709);
+
+    mi::base::Handle<IValue_struct> legacy_color_space(
+        convert_color_space( &vf, TEXTURE::Color_space::create_legacy()));
+    mi::base::Handle<IValue_texture> legacy_texture( vf.create_texture(
+        t.get(), texture_tag, DEFAULT, nullptr, nullptr, legacy_color_space.get(), nullptr));
+    check_color_space_origin(
+        legacy_texture.get(), IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LEGACY);
+
+    mi::base::Handle<IValue_struct> gamma18_color_space(
+        convert_color_space( &vf, TEXTURE::Color_space::create_from_gamma( 1.8f)));
+    mi::base::Handle<IValue_texture> gamma18_texture( vf.create_texture(
+        t.get(), texture_tag, DEFAULT, nullptr, nullptr, gamma18_color_space.get(), nullptr));
+    mi::base::Handle<const IValue_struct> gamma18_texture_color_space(
+        gamma18_texture->get_color_space());
+    MI_CHECK( !gamma18_texture_color_space->get_origin_identifier());
+    MI_CHECK_EQUAL(
+        convert_color_space( gamma18_texture_color_space.get())->project_to_gamma(), 1.8f);
+
+    mi::base::Handle<IValue> custom_color_space_value( vf.clone( g22_color_space.get()));
+    mi::base::Handle<IValue_struct> custom_color_space(
+        custom_color_space_value->get_interface<IValue_struct>());
+    custom_color_space->set_origin_identifier( "::color_space::cs_custom");
+    mi::base::Handle<IValue_float> custom_gamma(
+        custom_color_space->get_field<IValue_float>( "gamma"));
+    mi::base::Handle<IValue_float> custom_linear_bias(
+        custom_color_space->get_field<IValue_float>( "linear_bias"));
+    custom_gamma->set_value( 1.8f);
+    custom_linear_bias->set_value( 0.0f);
+
+    mi::base::Handle<IValue_texture> custom_texture( vf.create_texture(
+        t.get(),
+        texture_tag,
+        DEFAULT,
+        "./test.png",
+        "::test_module",
+        custom_color_space.get(),
+        "R"));
+    MI_CHECK( custom_texture);
+    MI_CHECK( vf.compare( tv2.get(), custom_texture.get()) != 0);
+
+    mi::base::Handle<IValue> other_origin_value( vf.clone( custom_color_space.get()));
+    mi::base::Handle<IValue_struct> other_origin(
+        other_origin_value->get_interface<IValue_struct>());
+    other_origin->set_origin_identifier( "::color_space::cs_other");
+    mi::base::Handle<IValue_texture> other_origin_texture( vf.create_texture(
+        t.get(),
+        texture_tag,
+        DEFAULT,
+        "./test.png",
+        "::test_module",
+        other_origin.get(),
+        "R"));
+    MI_CHECK_EQUAL( vf.compare( custom_texture.get(), other_origin_texture.get()), 0);
+
+    mi::base::Handle<IValue_texture> custom_clone(
+        vf.clone<IValue_texture>( custom_texture.get()));
+    check_color_space_origin( custom_clone.get(), "::color_space::cs_custom");
+    mi::base::Handle<const IValue_struct> cloned_color_space( custom_clone->get_color_space());
+    MI_CHECK_EQUAL( vf.compare( custom_color_space.get(), cloned_color_space.get()), 0);
+
+    custom_texture = serialize_and_deserialize( vf, custom_texture.get());
+    check_color_space_origin( custom_texture.get(), "::color_space::cs_custom");
+    mi::base::Handle<const IValue_struct> deserialized_color_space(
+        custom_texture->get_color_space());
+    MI_CHECK_EQUAL( vf.compare( custom_color_space.get(), deserialized_color_space.get()), 0);
+
+    MI_CHECK( !vf.create_texture(
+        t.get(), texture_tag, DEFAULT, nullptr, nullptr,
+        static_cast<const IValue_struct*>( nullptr), nullptr));
+
+    IType_struct::Fields fields;
+    mi::base::Handle<const IAnnotation_block> annotations;
+    IType_struct::Field_annotations field_annotations;
+    mi::Sint32 errors = 0;
+    mi::base::Handle<const IType_struct> user_struct_type( tf.create_struct(
+        "::not_a_color_space",
+        IType_struct::SID_USER,
+        fields,
+        annotations,
+        field_annotations,
+        /*is_declarative*/ false,
+        /*struct_category*/ nullptr,
+        &errors));
+    MI_CHECK_EQUAL( errors, 0);
+    mi::base::Handle<IValue_struct> user_struct( vf.create_struct( user_struct_type.get()));
+    MI_CHECK( !vf.create_texture(
+        t.get(), texture_tag, DEFAULT, nullptr, nullptr, user_struct.get(), nullptr));
+
+    const char* tagged_metadata_dump =
+        "texture_2d foo = \"texture\" (color_space = {\n"
+        "        float2 red_primary = (0, 0);\n"
+        "        float2 green_primary = (0, 0);\n"
+        "        float2 blue_primary = (0, 0);\n"
+        "        float2 white_point = (0, 0);\n"
+        "        float gamma = -1;\n"
+        "        float linear_bias = 0;\n"
+        "        float2 adaptation_white_point = (0, 0);\n"
+        "    } (origin identifier \"::color_space::cs_metadata\"))";
+    const char* unset_metadata_dump =
+        "texture_2d foo = (unset, owner module \"\", unresolved MDL file path \"\", "
+        "color_space = {\n"
+        "        float2 red_primary = (0, 0);\n"
+        "        float2 green_primary = (0, 0);\n"
+        "        float2 blue_primary = (0, 0);\n"
+        "        float2 white_point = (0, 0);\n"
+        "        float gamma = -1;\n"
+        "        float linear_bias = 0;\n"
+        "        float2 adaptation_white_point = (0, 0);\n"
+        "    } (origin identifier \"::color_space::cs_metadata\"))";
+
     tv = vf.create_texture( t.get(), texture_tag);
-    check_dump( transaction, vf, tv.get(), "texture_2d foo = \"texture\"");
+    check_dump( transaction, vf, tv.get(), tagged_metadata_dump);
+    tv->set_value( DB::Tag());
+    check_dump( transaction, vf, tv.get(), unset_metadata_dump);
+    tv = vf.create_texture( t.get(), texture_tag);
+    check_dump( transaction, vf, tv.get(), tagged_metadata_dump);
     check_list( vf, tv.get());
 }
 
@@ -730,11 +879,12 @@ void test_light_profile( DB::Transaction* transaction)
     MI_CHECK_EQUAL( lv->get_value(), light_profile_tag);
 
     // construction with unresolved mdl file path and owner module
-    lv2 = vf.create_light_profile(light_profile_tag, "./test.ies", "::test_module");
-    lv2 = serialize_and_deserialize(vf, lv2.get());
-    MI_CHECK_EQUAL(lv2->get_value(), light_profile_tag);
-    MI_CHECK_EQUAL_CSTR(lv2->get_unresolved_file_path(), "./test.ies");
-    MI_CHECK_EQUAL_CSTR(lv2->get_owner_module(), "::test_module");
+    lv2 = vf.create_light_profile(
+        light_profile_tag, DEFAULT, "./test.ies", "::test_module");
+    lv2 = serialize_and_deserialize( vf, lv2.get());
+    MI_CHECK_EQUAL( lv2->get_value(), light_profile_tag);
+    MI_CHECK_EQUAL_CSTR( lv2->get_unresolved_file_path(), "./test.ies");
+    MI_CHECK_EQUAL_CSTR( lv2->get_owner_module(), "::test_module");
 
     check_dump( transaction, vf, lv.get(), "light_profile foo = \"light_profile\"");
     lv->set_value( DB::Tag());
@@ -786,11 +936,12 @@ void test_bsdf_measurement( DB::Transaction* transaction)
     MI_CHECK_EQUAL( bv->get_value(), bsdf_measurement_tag);
 
     // construction with unresolved mdl file path and owner module
-    bv2 = vf.create_bsdf_measurement(bsdf_measurement_tag, "./test.mbsdf", "::test_module");
-    bv2 = serialize_and_deserialize(vf, bv2.get());
-    MI_CHECK_EQUAL(bv2->get_value(), bsdf_measurement_tag);
-    MI_CHECK_EQUAL_CSTR(bv2->get_unresolved_file_path(), "./test.mbsdf");
-    MI_CHECK_EQUAL_CSTR(bv2->get_owner_module(), "::test_module");
+    bv2 = vf.create_bsdf_measurement(
+        bsdf_measurement_tag, DEFAULT, "./test.mbsdf", "::test_module");
+    bv2 = serialize_and_deserialize( vf, bv2.get());
+    MI_CHECK_EQUAL( bv2->get_value(), bsdf_measurement_tag);
+    MI_CHECK_EQUAL_CSTR( bv2->get_unresolved_file_path(), "./test.mbsdf");
+    MI_CHECK_EQUAL_CSTR( bv2->get_owner_module(), "::test_module");
 
     check_dump( transaction, vf, bv.get(), "bsdf_measurement foo = \"bsdf_measurement\"");
     bv->set_value( DB::Tag());
@@ -1076,3 +1227,4 @@ MI_TEST_AUTO_FUNCTION( test )
 }
 
 MI_TEST_MAIN_CALLING_TEST_MAIN();
+

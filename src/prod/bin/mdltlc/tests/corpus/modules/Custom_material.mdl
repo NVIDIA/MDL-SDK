@@ -1,0 +1,14 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+mdl 1.7;
+
+import ::df::*;
+import ::nvidia::baking::*;
+
+export material Custom_material(color tint = color())
+  [[
+    ::nvidia::baking::target_material_model()
+  ]] = material(
+        surface: material_surface(
+            scattering: df::diffuse_reflection_bsdf()));

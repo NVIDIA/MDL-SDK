@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 #include "pch.h"
 
@@ -903,6 +879,50 @@ char const *get_error_template(
         // ------------------------------------------------------------- //
         case INTERNAL_TRANSFORMER_ERROR:
             return "internal module transformer error: $.";
+        }
+    } else if (msg_class == 'D') {
+        Doc_comment_error err = Doc_comment_error(code);
+        switch (err) {
+        case UNKNOWN_DOC_COMMENT_COMMAND:
+            return "unknown command '$0' in documentation comment";
+        case UNKNOWN_DOC_COMMENT_COMMAND_SUGGESTION:
+            return "unknown command '$0' in documentation comment, did you mean '$1'?";
+        case DOC_COMMENT_NOT_ENOUGH_ARGUMENTS:
+            return "command '$0' in documentation comment should have $1 argument(s) but has $2";
+        case DOC_COMMENT_VERBATIM_END_WITHOUT_START:
+            return "command '$0' in documentation comment does not end a verbatim block";
+        case DOC_COMMENT_INVALID_PARAM_DIRECTION:
+            return "unrecognized parameter passing direction '$0' in documentation comment, "
+                "the only direction of an MDL parameter is '[in]'";
+        case DOC_COMMENT_OUTPUT_PARAM_DIRECTION:
+            return "parameter passing direction '$0' in documentation comment is not possible "
+                "in MDL, parameters are always input parameters";
+        case DOC_COMMENT_PARAM_NOT_FOUND:
+            return "parameter '$0' in documentation comment is not a parameter of '$1'";
+        case DOC_COMMENT_PARAM_NOT_FOUND_SUGGESTION:
+            return "parameter '$0' in documentation comment is not a parameter of '$1', "
+                "did you mean '$2'?";
+        case DOC_COMMENT_PARAM_DUPLICATE:
+            return "parameter '$0' is documented more than once in documentation comment";
+        case DOC_COMMENT_COMMAND_NOT_ON_FUNCTION:
+            return "command '$0' in documentation comment is only possible for the "
+                "documentation of a function or a material";
+        case DOC_COMMENT_EMPTY_PARAGRAPH:
+            return "empty paragraph passed to command '$0' in documentation comment";
+        case DOC_COMMENT_DUPLICATE_COMMAND:
+            return "command '$0' is used more than once in documentation comment";
+        case DOC_COMMENT_DEPRECATED:
+            return "command '$0' in documentation comment does not deprecate anything in MDL, "
+                "use the annotation 'anno::deprecated()' instead";
+        case DOC_COMMENT_DEPRECATED_REDUNDANT:
+            return "command '$0' in documentation comment is redundant, the declaration has "
+                "the annotation 'anno::deprecated()'";
+        case DOC_COMMENT_NO_EXCEPTIONS:
+            return "command '$0' in documentation comment is not possible in MDL, "
+                "there are no exceptions";
+        case DOC_COMMENT_PROTOTYPE_IGNORED:
+            return "documentation comment of the prototype of '$0' is ignored, the definition of "
+                "'$0' has a documentation comment";
         }
     } else if (msg_class == 'V') {
         Comparator_error err = Comparator_error(code);
@@ -1962,6 +1982,7 @@ static void print_error_param(
             case IMDL::MDL_VERSION_1_9:  s = "1.9"; break;
             case IMDL::MDL_VERSION_1_10: s = "1.10"; break;
             case IMDL::MDL_VERSION_1_11: s = "1.11"; break;
+            case IMDL::MDL_VERSION_1_12: s = "1.12"; break;
             case IMDL::MDL_VERSION_EXP:  s = "99.99"; break;
             }
             printer->print(s);

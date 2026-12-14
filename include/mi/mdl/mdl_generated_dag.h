@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_generated_dag.h
 /// \brief Interfaces for the MDL DAG Intermediate Representation.
@@ -159,10 +135,14 @@ public:
         unsigned file_id,
         unsigned line,
         unsigned column)
+#if !defined(DEBUG) && !defined(ENABLE_ASSERT)
     : line(line)
     , file_column((file_id << 20u) | (column & 0x000FFFFFu))
     {
     }
+#else
+    ;
+#endif
 
     /// Returns true if this debug info is empty, aka invalid.
     bool empty() const { return line == 0 && file_column == 0; }
@@ -171,12 +151,12 @@ public:
     operator bool() const { return file_column != 0u && line != 0u; }
 
     /// Check if two debug info entries are equal.
-    bool operator==(DAG_DbgInfo other) {
+    bool operator==(DAG_DbgInfo other) const {
         return file_column == other.file_column && line == other.line;
     }
 
     /// Check if two debug info entries are not equal.
-    bool operator!=(DAG_DbgInfo other) { return !operator==(other); }
+    bool operator!=(DAG_DbgInfo other) const { return !operator==(other); }
 
     /// Get the file id.
     ///
@@ -401,6 +381,15 @@ class IDag_builder : public
     mi::base::IInterface>
 {
 public:
+    /// Get the DAG_unit of this builder.
+    ///
+    /// The DAG_unit owns the nodes created by this builder and the file name table that the
+    /// file IDs of the DAG_DbgInfo of these nodes refer to.
+    virtual DAG_unit &get_dag_unit() = 0;
+
+    /// Get the DAG_unit of this builder.
+    virtual DAG_unit const &get_dag_unit() const = 0;
+
     /// Get the type factory of this instance.
     virtual IType_factory *get_type_factory() = 0;
 
@@ -1675,11 +1664,7 @@ public:
 
     // ----------------- own methods -----------------
 
-    /// Get the DAG_unit of this instance.
-    virtual DAG_unit &get_dag_unit() = 0;
-
-    /// Get the DAG_unit of this instance.
-    virtual DAG_unit const &get_dag_unit() const = 0;
+    // Note: get_dag_unit() is inherited from IDag_builder.
 
     /// Initialize this material instance.
     ///
@@ -1860,9 +1845,11 @@ public:
 
     /// Returns the cutout opacity of this instance if it is constant.
     ///
-    /// \return if the cutout opacity is a constant (and was read),
-    ///         NULL if it depends on parameters / complex user expressions
-    virtual IValue_float const *get_cutout_opacity() const = 0;
+    /// \param opacity  receives the cutout opacity value
+    ///
+    /// \return true if the cutout opacity is a compile-time constant, false if it
+    ///         depends on parameters / complex user expressions
+    virtual bool get_cutout_opacity(float &opacity) const = 0;
 
     /// Access messages.
     virtual Messages const &access_messages() const = 0;

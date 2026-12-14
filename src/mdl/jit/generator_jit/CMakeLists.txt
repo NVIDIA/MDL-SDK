@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 # name of the target and the resulting library
@@ -37,18 +13,20 @@ set(_GENERATED_SOURCES
     ${_GENERATED_DIR}/generator_jit_intrinsic_func.i
     ${_GENERATED_DIR}/libbsdf_general_tables.cpp
     ${_GENERATED_DIR}/libbsdf_multiscatter_tables.cpp
+    ${_GENERATED_DIR}/libbsdf_bitcode.h
     )
 
-set(DF_HANDLE_SLOT_MODES "hsmp" "hsmn" "hsm1" "hsm2" "hsm4" "hsm8")
-foreach(HS ${DF_HANDLE_SLOT_MODES})
-    list(APPEND _GENERATED_SOURCES
-        ${_GENERATED_DIR}/libbsdf_bitcode_${HS}.h
-        ${_GENERATED_DIR}/libbsdf_bitcode_${HS}_debug.h
-        # spectral variants
-        ${_GENERATED_DIR}/libbsdf_bitcode_spectral_${HS}.h
-        ${_GENERATED_DIR}/libbsdf_bitcode_spectral_${HS}_debug.h
-    )
-endforeach()
+# Handle-slot variants that are embedded as bitcode. hsm8 is the guaranteed
+# morph source; the fixed counts 1/2/4 are intentionally NOT embedded and are
+# produced at runtime by the mdl-jit-hsm_xform morph engine. hsmp/hsmn are
+# structurally distinct (pointer / no handle array) and must stay embedded.
+set(DF_EMBEDDED_HSM "hsmp" "hsmn" "hsm8")
+
+# Set to OFF to build without the debug libbsdf variants. The release variants
+# are always embedded; when the debug ones are omitted, a request for a debug
+# variant falls back to the release variant at runtime (see load_libbsdf in
+# generator_jit_libbsdf.cpp).
+option(MDL_EMBED_LIBBSDF_DEBUG "Embed the debug libbsdf bitcode variants" ON)
 
 # scripts/files used to generate the sources above
 set(_GENERATOR_FILES
@@ -69,7 +47,10 @@ set(PROJECT_HEADERS
     "generator_jit_ast_compute.h"
     "generator_jit_cns_pass.h"
     "generator_jit_code_printer.h"
+    "generator_jit_code_printer_native.h"
     "generator_jit_context.h"
+    "generator_jit_exceptions.h"
+    "generator_jit_fp_scope.h"
     "generator_jit_generated_code.h"
     "generator_jit_generated_code_value_layout.h"
     "generator_jit_glsl_writer.h"
@@ -92,7 +73,11 @@ set(PROJECT_SOURCES
     "generator_jit_ast_compute.cpp"
     "generator_jit_cns_pass.cpp"
     "generator_jit_code_printer.cpp"
+    "generator_jit_code_printer_native.cpp"
     "generator_jit_context.cpp"
+    "generator_jit_exceptions.cpp"
+    "generator_jit_exceptions_win32.cpp"
+    "generator_jit_exceptions_unix.cpp"
     "generator_jit_generated_code.cpp"
     "generator_jit_glsl_writer.cpp"
     "generator_jit_hlsl_writer.cpp"
@@ -129,9 +114,18 @@ source_group("generator" FILES ${_GENERATOR_FILES})
 create_from_base_preset(
     TARGET ${PROJECT_NAME}
     SOURCES ${PROJECT_SOURCES}
-    ADDITIONAL_INCLUDE_DIRS 
+    ADDITIONAL_INCLUDE_DIRS
         ${_GENERATED_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}/../../compiler/compiler_hlsl/generated
+    # these headers depend on generated LLVM headers and/or hlsl_intrinsics.h
+    HEADER_CHECK_EXCLUDE
+        "generator_jit.h"
+        "generator_jit_context.h"
+        "generator_jit_glsl_writer.h"
+        "generator_jit_hlsl_writer.h"
+        "generator_jit_llvm.h"
+        "generator_jit_sl_function.h"
+        "generator_jit_sl_writer.h"
 )
 
 # additional definitions
@@ -180,6 +174,10 @@ target_add_dependencies(TARGET ${PROJECT_NAME}
         boost
         mdl-jit-libbsdf
         mdl-jit-libmdlrt
+        mdl-jit-hsm_xform
+        # zlib: the embedded debug libbsdf variants are stored compressed and
+        # inflated at load time in generator_jit_libbsdf.cpp.
+        base-lib-zlib
     )
 
 # add cuda headers, only required for CUDA_VERSION define
@@ -228,47 +226,94 @@ add_custom_command(
     VERBATIM
     )
 
-foreach(HS ${DF_HANDLE_SLOT_MODES})
-    add_custom_command(
-        OUTPUT ${_GENERATED_DIR}/libbsdf_bitcode_${HS}.h
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
-        COMMAND ${python_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_${HS}.bc ${_GENERATED_DIR}
-        DEPENDS
-            ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py
-            ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_${HS}.bc
-        VERBATIM
+# Collect the embedded bitcode inputs (rgb/spectral x plain/debug for each
+# embedded handle-slot mode) and inline them all into a single libbsdf_bitcode.h
+# together with a registry table describing which variants are present.
+set(_LIBBSDF_BC_DIR ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated)
+set(_EMBEDDED_LIBBSDF_BC "")
+foreach(HS ${DF_EMBEDDED_HSM})
+    list(APPEND _EMBEDDED_LIBBSDF_BC
+        ${_LIBBSDF_BC_DIR}/libbsdf_${HS}.bc
+        # TODO: MDL-1718: spectral variants currently share the source file
+        ${_LIBBSDF_BC_DIR}/libbsdf_spectral_${HS}.bc
+    )
+    if(MDL_EMBED_LIBBSDF_DEBUG)
+        list(APPEND _EMBEDDED_LIBBSDF_BC
+            ${_LIBBSDF_BC_DIR}/libbsdf_${HS}_debug.bc
+            ${_LIBBSDF_BC_DIR}/libbsdf_spectral_${HS}_debug.bc
         )
-    add_custom_command(
-        OUTPUT ${_GENERATED_DIR}/libbsdf_bitcode_${HS}_debug.h
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
-        COMMAND ${python_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_${HS}_debug.bc ${_GENERATED_DIR}
-        DEPENDS
-            ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py
-            ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_${HS}_debug.bc
-        VERBATIM
-        )
-    
-    # TODO: MDL-1718: Currently the spectral variants are the same as the none spectral, since use the same source file
-    # spectral variants
-    add_custom_command(
-        OUTPUT ${_GENERATED_DIR}/libbsdf_bitcode_spectral_${HS}.h
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
-        COMMAND ${python_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_spectral_${HS}.bc ${_GENERATED_DIR}
-        DEPENDS
-            ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py
-            ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_spectral_${HS}.bc
-        VERBATIM
-        )
-    add_custom_command(
-        OUTPUT ${_GENERATED_DIR}/libbsdf_bitcode_spectral_${HS}_debug.h
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
-        COMMAND ${python_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_spectral_${HS}_debug.bc ${_GENERATED_DIR}
-        DEPENDS
-            ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py
-            ${CMAKE_CURRENT_BINARY_DIR}/../libbsdf/generated/libbsdf_spectral_${HS}_debug.bc
-        VERBATIM
-        )
+    endif()
 endforeach()
+
+add_custom_command(
+    OUTPUT ${_GENERATED_DIR}/libbsdf_bitcode.h
+    COMMAND ${CMAKE_COMMAND} -E echo "Generating libbsdf_bitcode.h ..."
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
+    COMMAND ${python_PATH} ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py ${_GENERATED_DIR} ${_EMBEDDED_LIBBSDF_BC}
+    DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/gen_libbsdf.py
+        ${_EMBEDDED_LIBBSDF_BC}
+    VERBATIM
+    )
+
+# -------------------------------------------------------------------------------------------------
+# Build-time HSM morph verification
+# -------------------------------------------------------------------------------------------------
+# The runtime morph (hsm8 -> hsm{1,2,4}) in mdl-jit-hsm_xform performs the
+# transform only; it does not check the result. Run the offline checker
+# (mdl-jit-libbsdf_hsm_patch) against the clang-built hsm4/hsm2/hsm1 references so
+# that a libbsdf change which breaks the morph fails the generator_jit build
+# immediately. verify returns non-zero on any mismatch, which aborts the build.
+set(_HSM_VERIFY_TOOL $<TARGET_FILE:mdl-jit-libbsdf_hsm_patch>)
+set(_HSM_VERIFY_STAMP ${_GENERATED_DIR}/libbsdf_hsm_verify.stamp)
+
+# Reference inputs: base hsm8 morphed down to hsm4/hsm2/hsm1, for each of the
+# four families (rgb / spectral) x (plain / debug).
+set(_HSM_VERIFY_INPUTS
+    ${_LIBBSDF_BC_DIR}/libbsdf_hsm8.bc ${_LIBBSDF_BC_DIR}/libbsdf_hsm4.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_hsm2.bc ${_LIBBSDF_BC_DIR}/libbsdf_hsm1.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_hsm8_debug.bc ${_LIBBSDF_BC_DIR}/libbsdf_hsm4_debug.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_hsm2_debug.bc ${_LIBBSDF_BC_DIR}/libbsdf_hsm1_debug.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm8.bc ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm4.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm2.bc ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm1.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm8_debug.bc ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm4_debug.bc
+    ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm2_debug.bc ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm1_debug.bc
+    )
+
+add_custom_command(
+    OUTPUT ${_HSM_VERIFY_STAMP}
+    COMMAND ${CMAKE_COMMAND} -E echo "Verifying libbsdf fixed-HSM morph (hsm8 -> hsm4/hsm2/hsm1) ..."
+    COMMAND ${_HSM_VERIFY_TOOL} verify --mode rgb --from-n 8
+        --base ${_LIBBSDF_BC_DIR}/libbsdf_hsm8.bc
+        --ref4 ${_LIBBSDF_BC_DIR}/libbsdf_hsm4.bc
+        --ref2 ${_LIBBSDF_BC_DIR}/libbsdf_hsm2.bc
+        --ref1 ${_LIBBSDF_BC_DIR}/libbsdf_hsm1.bc
+    COMMAND ${_HSM_VERIFY_TOOL} verify --mode rgb --from-n 8
+        --base ${_LIBBSDF_BC_DIR}/libbsdf_hsm8_debug.bc
+        --ref4 ${_LIBBSDF_BC_DIR}/libbsdf_hsm4_debug.bc
+        --ref2 ${_LIBBSDF_BC_DIR}/libbsdf_hsm2_debug.bc
+        --ref1 ${_LIBBSDF_BC_DIR}/libbsdf_hsm1_debug.bc
+    COMMAND ${_HSM_VERIFY_TOOL} verify --mode spectral --from-n 8
+        --base ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm8.bc
+        --ref4 ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm4.bc
+        --ref2 ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm2.bc
+        --ref1 ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm1.bc
+    COMMAND ${_HSM_VERIFY_TOOL} verify --mode spectral --from-n 8
+        --base ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm8_debug.bc
+        --ref4 ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm4_debug.bc
+        --ref2 ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm2_debug.bc
+        --ref1 ${_LIBBSDF_BC_DIR}/libbsdf_spectral_hsm1_debug.bc
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${_GENERATED_DIR}
+    COMMAND ${CMAKE_COMMAND} -E touch ${_HSM_VERIFY_STAMP}
+    DEPENDS
+        mdl-jit-libbsdf_hsm_patch
+        ${_HSM_VERIFY_INPUTS}
+    VERBATIM
+    )
+
+add_custom_target(mdl-jit-libbsdf_hsm_verify DEPENDS ${_HSM_VERIFY_STAMP})
+add_dependencies(mdl-jit-libbsdf_hsm_verify mdl-jit-libbsdf_hsm_patch mdl-jit-libbsdf)
+add_dependencies(${PROJECT_NAME} mdl-jit-libbsdf_hsm_verify)
 
 add_custom_command(
     OUTPUT ${_GENERATED_DIR}/libmdlrt_bitcode.h

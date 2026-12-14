@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "texture.h"
@@ -33,6 +9,7 @@
 #include "descriptor_heap.h"
 #include "mdl_material.h"
 #include "mdl_sdk.h"
+#include "example_color_space_shared.h"
 
 namespace mi { namespace examples { namespace mdl_d3d12
 {
@@ -304,30 +281,8 @@ bool Texture::upload(D3DCommandList* command_list, const uint8_t* data, size_t d
     // some logic is required to reuse existing buffers if the size matches
 
     size_t buffer_size = GetRequiredIntermediateSize(m_resource.Get(), 0, 1);
-    const uint8_t* buffer = data;
-
-    // need to enforce alignment?
-    if(data_row_pitch == -1)
+    if (data_row_pitch == size_t(-1))
         data_row_pitch = m_width * m_pixel_stride_in_byte;
-
-    size_t gpu_row_pitch = get_gpu_row_pitch();
-
-    if (gpu_row_pitch != data_row_pitch)
-    {
-        buffer = new uint8_t[buffer_size];
-        memset((void*) buffer, 0, buffer_size);
-
-        for (size_t l = 0; l < m_depth; ++l)
-        {
-            const uint8_t* buffer_layer = buffer + gpu_row_pitch * m_height * l;
-            const uint8_t* data_layer = data + data_row_pitch * m_height * l;
-
-            for (size_t r = 0; r < m_height; ++r)
-                memcpy((void*)(buffer_layer + r * gpu_row_pitch),
-                    (void*)(data_layer + r * data_row_pitch),
-                    data_row_pitch);
-        }
-    }
 
     // create a resource that allows to upload data
     if (!m_resource_upload)
@@ -348,18 +303,16 @@ bool Texture::upload(D3DCommandList* command_list, const uint8_t* data, size_t d
     }
 
     D3D12_SUBRESOURCE_DATA subresource_data = {};
-    subresource_data.pData = buffer;
-    subresource_data.RowPitch = gpu_row_pitch;
-    subresource_data.SlicePitch = gpu_row_pitch * m_height;
+    // UpdateSubresources copies each source row into the aligned upload footprint.
+    subresource_data.pData = data;
+    subresource_data.RowPitch = data_row_pitch;
+    subresource_data.SlicePitch = data_row_pitch * m_height;
 
     D3D12_RESOURCE_STATES saved = m_latest_scheduled_state;
     transition_to(command_list, D3D12_RESOURCE_STATE_COPY_DEST);
     auto res = UpdateSubresources(
         command_list, m_resource.Get(), m_resource_upload.Get(), 0, 0, 1, &subresource_data);
     transition_to(command_list, saved);
-
-    if (buffer != data)
-        delete[] buffer;
 
     if (res != buffer_size) {
         log_error("Failed to upload texture data to GPU: " + m_debug_name, SRC);
@@ -616,10 +569,16 @@ bool Environment::create(const std::string& file_path)
         const size_t rx = canvas->get_resolution_x();
         const size_t ry = canvas->get_resolution_y();
 
-        // Check, whether we need to convert the image
-        char const *image_type = image->get_type(0, 0);
-        if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0)
-            canvas = m_app->get_mdl_sdk().get_image_api().convert(canvas.get(), "Color");
+        // The environment map is a DB image rather than a DB texture, so the
+        // source color space is the one the image file reader tagged the canvas with.
+        if (mi::examples::color_space::convert_to_operating_color_space(
+                &m_app->get_mdl_sdk().get_image_api(), "Color", canvas,
+                file_path.c_str()) != 0)
+        {
+            log_error("Failed to convert environment into the operating color space: "
+                + m_debug_name, SRC);
+            return false;
+        }
 
         mi::base::Handle<const mi::neuraylib::ITile> tile(canvas->get_tile());
         const float *pixels = static_cast<const float *>(tile->get_data());

@@ -211,6 +211,7 @@ PassManagerBuilder::PassManagerBuilder() {
     AvoidPointerPHIs = false;
     EnableVectorizer = true;
     SimplifyCondBranch = true;
+    AllowNarrowDivRem = true;
 }
 
 PassManagerBuilder::~PassManagerBuilder() {
@@ -412,7 +413,7 @@ void PassManagerBuilder::addFunctionSimplificationPasses(
     MPM.add(createSpeculativeExecutionIfHasBranchDivergencePass());
 
     MPM.add(createJumpThreadingPass());         // Thread jumps.
-    MPM.add(createCorrelatedValuePropagationPass()); // Propagate conditionals
+    MPM.add(createCorrelatedValuePropagationPass(AllowNarrowDivRem)); // Propagate conditionals
   }
   MPM.add(createCFGSimplificationPass(SimplifyCFGOptions()   // Merge & remove BBs
                                         .avoidPointerPHIs(AvoidPointerPHIs)
@@ -504,7 +505,7 @@ void PassManagerBuilder::addFunctionSimplificationPasses(
   addExtensionsToPM(EP_Peephole, MPM);
   if (OptLevel > 1) {
     MPM.add(createJumpThreadingPass());         // Thread jumps
-    MPM.add(createCorrelatedValuePropagationPass());
+    MPM.add(createCorrelatedValuePropagationPass(AllowNarrowDivRem));
   }
   MPM.add(createAggressiveDCEPass()); // Delete dead instructions
 
@@ -826,7 +827,7 @@ void PassManagerBuilder::populateModulePassManager(
     // and unswitch the runtime checks if possible. Once hoisted, we may have
     // dead (or speculatable) control flows or more combining opportunities.
     MPM.add(createEarlyCSEPass());
-    MPM.add(createCorrelatedValuePropagationPass());
+    MPM.add(createCorrelatedValuePropagationPass(AllowNarrowDivRem));
     MPM.add(createInstructionCombiningPass());
     MPM.add(createLICMPass(LicmMssaOptCap, LicmMssaNoAccForPromotionCap));
     MPM.add(createLoopUnswitchPass(SizeLevel || OptLevel < 3, DivergentTarget));

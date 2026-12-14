@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_IMAGE_IMAGE_I_IMAGE_UTILITIES_H
@@ -138,6 +114,18 @@ constexpr bool has_alpha( Pixel_type pixel_type);
 ///
 /// The default gamma value is 1.0 for HDR pixel types and 2.2 for LDR pixel types.
 constexpr mi::Float32 get_default_gamma( Pixel_type pixel_type);
+
+/// Returns the default color space for a given pixel type (canvas creation etc.).
+///
+/// The default color space is \c cs_lin_rec709 for HDR pixel types and \c cs_g22_rec709 for LDR
+/// pixel types.
+const char* get_default_color_space( Pixel_type pixel_type);
+
+/// Returns the default color space for a given pixel type for export operations.
+///
+/// The default color space is \c cs_lin_rec709 for HDR pixel types and \c cs_srgb_rec709 for LDR
+/// pixel types.
+const char* get_default_color_space_for_export( Pixel_type pixel_type);
 
 /// Indicates whether \p selector is the alpha channel selector.
 bool is_valid_alpha_channel( const char* selector);
@@ -407,6 +395,56 @@ constexpr mi::Float32 get_default_gamma( Pixel_type pixel_type)
         case PT_RGB_FP:    return Pixel_type_traits<PT_RGB_FP   >::s_linear ? 1.0f : 2.2f;
         case PT_COLOR:     return Pixel_type_traits<PT_COLOR    >::s_linear ? 1.0f : 2.2f;
         default:           return 1.0f;
+    }
+}
+
+inline const char* get_default_color_space( Pixel_type pixel_type)
+{
+    const char* linear = "::color_space::cs_lin_rec709";
+    const char* g22   = "::color_space::cs_g22_rec709";
+
+    switch( pixel_type) {
+        case PT_UNDEF:     return linear;
+        case PT_SINT8:     return Pixel_type_traits<PT_SINT8    >::s_linear ? linear : g22;
+        case PT_SINT32:    return Pixel_type_traits<PT_SINT32   >::s_linear ? linear : g22;
+        case PT_FLOAT32:   return Pixel_type_traits<PT_FLOAT32  >::s_linear ? linear : g22;
+        case PT_FLOAT32_2: return Pixel_type_traits<PT_FLOAT32_2>::s_linear ? linear : g22;
+        case PT_FLOAT32_3: return Pixel_type_traits<PT_FLOAT32_3>::s_linear ? linear : g22;
+        case PT_FLOAT32_4: return Pixel_type_traits<PT_FLOAT32_4>::s_linear ? linear : g22;
+        case PT_RGB:       return Pixel_type_traits<PT_RGB      >::s_linear ? linear : g22;
+        case PT_RGBA:      return Pixel_type_traits<PT_RGBA     >::s_linear ? linear : g22;
+        case PT_RGBE:      return Pixel_type_traits<PT_RGBE     >::s_linear ? linear : g22;
+        case PT_RGBEA:     return Pixel_type_traits<PT_RGBEA    >::s_linear ? linear : g22;
+        case PT_RGB_16:    return Pixel_type_traits<PT_RGB_16   >::s_linear ? linear : g22;
+        case PT_RGBA_16:   return Pixel_type_traits<PT_RGBA_16  >::s_linear ? linear : g22;
+        case PT_RGB_FP:    return Pixel_type_traits<PT_RGB_FP   >::s_linear ? linear : g22;
+        case PT_COLOR:     return Pixel_type_traits<PT_COLOR    >::s_linear ? linear : g22;
+        default:           return linear;
+    }
+}
+
+inline const char* get_default_color_space_for_export( Pixel_type pixel_type)
+{
+    const char* linear = "::color_space::cs_lin_rec709";
+    const char* srgb   = "::color_space::cs_srgb_rec709";
+
+    switch( pixel_type) {
+        case PT_UNDEF:     return linear;
+        case PT_SINT8:     return Pixel_type_traits<PT_SINT8    >::s_linear ? linear : srgb;
+        case PT_SINT32:    return Pixel_type_traits<PT_SINT32   >::s_linear ? linear : srgb;
+        case PT_FLOAT32:   return Pixel_type_traits<PT_FLOAT32  >::s_linear ? linear : srgb;
+        case PT_FLOAT32_2: return Pixel_type_traits<PT_FLOAT32_2>::s_linear ? linear : srgb;
+        case PT_FLOAT32_3: return Pixel_type_traits<PT_FLOAT32_3>::s_linear ? linear : srgb;
+        case PT_FLOAT32_4: return Pixel_type_traits<PT_FLOAT32_4>::s_linear ? linear : srgb;
+        case PT_RGB:       return Pixel_type_traits<PT_RGB      >::s_linear ? linear : srgb;
+        case PT_RGBA:      return Pixel_type_traits<PT_RGBA     >::s_linear ? linear : srgb;
+        case PT_RGBE:      return Pixel_type_traits<PT_RGBE     >::s_linear ? linear : srgb;
+        case PT_RGBEA:     return Pixel_type_traits<PT_RGBEA    >::s_linear ? linear : srgb;
+        case PT_RGB_16:    return Pixel_type_traits<PT_RGB_16   >::s_linear ? linear : srgb;
+        case PT_RGBA_16:   return Pixel_type_traits<PT_RGBA_16  >::s_linear ? linear : srgb;
+        case PT_RGB_FP:    return Pixel_type_traits<PT_RGB_FP   >::s_linear ? linear : srgb;
+        case PT_COLOR:     return Pixel_type_traits<PT_COLOR    >::s_linear ? linear : srgb;
+        default:           return linear;
     }
 }
 

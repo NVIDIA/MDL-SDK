@@ -1,29 +1,5 @@
 #*****************************************************************************
-# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# Copyright 2026 NVIDIA Corporation. All rights reserved.
 #*****************************************************************************
 
 set(LINKER_START_GROUP      "$<$<CXX_COMPILER_ID:GNU>:-Wl,--start-group>")
@@ -95,6 +71,7 @@ function(TARGET_BUILD_SETUP)
             PRIVATE
                 "MI_PLATFORM_WINDOWS"
                 "WIN_NT"
+                "HAS_SSE"
                 "_MSC_VER=${MSVC_VERSION}"
                 "_CRT_SECURE_NO_WARNINGS"
                 "_SCL_SECURE_NO_WARNINGS"
@@ -170,7 +147,7 @@ function(TARGET_BUILD_SETUP)
             PRIVATE
                 "MI_PLATFORM_UNIX"
                 "$<$<STREQUAL:${MI_PLATFORM_NAME},linux-aarch64>:AARCH64>"
-                "$<$<STREQUAL:${MI_PLATFORM_NAME},linux-x86-64>:HAS_SSE>"
+                "HAS_SSE"
                 "LINUX"
                 "$<$<CONFIG:Release>:_FORTIFY_SOURCE=3>"
             )
@@ -185,6 +162,7 @@ function(TARGET_BUILD_SETUP)
                 "-fvisibility=hidden"
                 "-fno-strict-aliasing"
                 "$<$<STREQUAL:${MI_PLATFORM_NAME},linux-x86-64>:-march=nocona>"
+                "$<$<STREQUAL:${MI_PLATFORM_NAME},linux-x86-64>:-mssse3>"
                 "$<$<STREQUAL:${MI_PLATFORM_NAME},linux-aarch64>:-mtls-dialect=trad>"
                 "-Wall"
                 "-Werror=format-security"
@@ -248,6 +226,7 @@ function(TARGET_BUILD_SETUP)
             PRIVATE
                 "MI_PLATFORM_MACOSX"
                 "$<$<STREQUAL:${MI_PLATFORM_NAME},macosx-aarch64>:AARCH64>"
+                "HAS_SSE"
                 "MACOSX"
             )
 
@@ -255,6 +234,7 @@ function(TARGET_BUILD_SETUP)
             PRIVATE
                 "-fPIC"
                 "-m64"
+                "$<$<STREQUAL:${MI_PLATFORM_NAME},macosx-x86-64>:-mssse3>"
                 "-stdlib=libc++"
                 "$<$<CONFIG:Debug>:-gdwarf-2>"
                 "$<$<AND:$<CONFIG:Release>,$<BOOL:${MDL_BUILD_SEPARATE_DEBUG_INFO}>>:-g>"
@@ -503,8 +483,7 @@ endfunction()
 # Adds a dependency to a target, meant as shortcut for several more or less similar examples
 # Meant for internal use by the function below
 function(__TARGET_ADD_DEPENDENCY)
-    # TODO Why is NO_RUNTIME not handled here?
-    set(options NO_RUNTIME_COPY NO_LINKING NO_INCLUDE)
+    set(options NO_RUNTIME_COPY NO_RUNTIME NO_LINKING NO_INCLUDE)
     set(oneValueArgs TARGET DEPENDS)
     set(multiValueArgs COMPONENTS)
     cmake_parse_arguments(__TARGET_ADD_DEPENDENCY "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN} )
@@ -538,6 +517,9 @@ function(__TARGET_ADD_DEPENDENCY)
         set(_FLAGS "")
         if(__TARGET_ADD_DEPENDENCY_NO_RUNTIME_COPY)
             list(APPEND _FLAGS "NO_RUNTIME_COPY")
+        endif()
+        if(__TARGET_ADD_DEPENDENCY_NO_RUNTIME)
+            list(APPEND _FLAGS "NO_RUNTIME")
         endif()
         if(__TARGET_ADD_DEPENDENCY_NO_LINKING)
             list(APPEND _FLAGS "NO_LINKING")
@@ -733,12 +715,121 @@ function(TARGET_ADD_TOOL_DEPENDENCY)
 endfunction()
 
 # -------------------------------------------------------------------------------------------------
+# Compile each header in the given target's SOURCES property its own translation unit. These
+# targets deliberately have no link or build dependencies on their owners: headers needing
+# generated inputs must be excluded explicitly.
+#
+# target_add_header_checks(TARGET <name> EXCLUDE <header> ...)
+#
+# Exclusion paths are relative to CMAKE_CURRENT_SOURCE_DIR, or absolute.
+function(TARGET_ADD_HEADER_CHECKS)
+    cmake_parse_arguments(HEADER_CHECK "" "TARGET" "EXCLUDE" ${ARGN})
+
+    if(NOT TARGET check-headers)
+        add_custom_target(check-headers)
+        set_target_properties(check-headers PROPERTIES FOLDER "_cmake/check-headers")
+    endif()
+
+    set(_EXCLUDED)
+    foreach(_HEADER IN LISTS HEADER_CHECK_EXCLUDE)
+        get_filename_component(_HEADER "${_HEADER}" ABSOLUTE)
+        list(APPEND _EXCLUDED "${_HEADER}")
+    endforeach()
+
+    get_target_property(_SOURCES ${HEADER_CHECK_TARGET} SOURCES)
+    set(_HEADERS)
+    foreach(_SOURCE IN LISTS _SOURCES)
+        if(NOT _SOURCE MATCHES "\\.(h|hh|hpp|hxx)$")
+            continue()
+        endif()
+        get_source_file_property(_GENERATED "${_SOURCE}" GENERATED)
+        get_filename_component(_HEADER "${_SOURCE}" ABSOLUTE)
+        get_filename_component(_NAME "${_HEADER}" NAME)
+        if(_GENERATED
+            OR _NAME STREQUAL "pch.h"
+            OR _NAME MATCHES "_inline"
+            OR _HEADER IN_LIST _EXCLUDED)
+            continue()
+        endif()
+        list(APPEND _HEADERS "${_HEADER}")
+    endforeach()
+    if(NOT _HEADERS)
+        return()
+    endif()
+    list(REMOVE_DUPLICATES _HEADERS)
+
+    # Use a common source directory so sibling/public headers keep their directory structure
+    # without ".." components escaping the target's generated-source directory.
+    set(_HEADER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+    foreach(_HEADER IN LISTS _HEADERS)
+        file(RELATIVE_PATH _RELATIVE_HEADER "${_HEADER_ROOT}" "${_HEADER}")
+        while(_RELATIVE_HEADER MATCHES "^\\.\\./")
+            get_filename_component(_HEADER_ROOT "${_HEADER_ROOT}" DIRECTORY)
+            file(RELATIVE_PATH _RELATIVE_HEADER "${_HEADER_ROOT}" "${_HEADER}")
+        endwhile()
+    endforeach()
+
+    set(_CHECK_TARGET "${HEADER_CHECK_TARGET}-check-headers")
+    if(WIN32)
+        # MSBuild repeats the target name in intermediate paths, including .lastbuildstate.
+        # Keep these paths short while retaining a descriptive project label in Visual Studio.
+        string(MD5 _CHECK_HASH "${HEADER_CHECK_TARGET}")
+        string(SUBSTRING "${_CHECK_HASH}" 0 16 _CHECK_HASH)
+        set(_CHECK_TARGET "hc-${_CHECK_HASH}")
+    endif()
+    set(_CHECK_SOURCES)
+    foreach(_HEADER IN LISTS _HEADERS)
+        file(RELATIVE_PATH _RELATIVE_HEADER "${_HEADER_ROOT}" "${_HEADER}")
+        # On Windows, a header on another drive has no relative path. Retain its drive name as
+        # a directory instead (for example, D:/include/foo.h becomes D/include/foo.h).
+        if(IS_ABSOLUTE "${_RELATIVE_HEADER}")
+            string(REPLACE ":" "" _RELATIVE_HEADER "${_RELATIVE_HEADER}")
+        endif()
+        set(_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/header_checks/${HEADER_CHECK_TARGET}/${_RELATIVE_HEADER}.cpp")
+        file(GENERATE OUTPUT "${_SOURCE}" CONTENT "#include \"${_HEADER}\"\n")
+        list(APPEND _CHECK_SOURCES "${_SOURCE}")
+    endforeach()
+
+    add_library(${_CHECK_TARGET} OBJECT ${_CHECK_SOURCES})
+    set_target_properties(${_CHECK_TARGET} PROPERTIES
+        EXCLUDE_FROM_ALL TRUE
+        EXCLUDE_FROM_DEFAULT_BUILD TRUE
+        DISABLE_PRECOMPILE_HEADERS TRUE
+        UNITY_BUILD FALSE
+        AUTOMOC FALSE
+        AUTOUIC FALSE
+        AUTORCC FALSE
+        FOLDER "_cmake/check-headers"
+        PROJECT_LABEL "${HEADER_CHECK_TARGET}-check-headers"
+        )
+
+    # Read these at generation time, after the caller has added its dependencies and settings.
+    # TARGET_PROPERTY also supplies transitive compile requirements, without linking the owner
+    # or bringing its generated sources, tools, or libraries into the check's build graph.
+    foreach(_PROPERTY INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FEATURES)
+        set_property(TARGET ${_CHECK_TARGET} PROPERTY ${_PROPERTY}
+            "$<TARGET_GENEX_EVAL:${HEADER_CHECK_TARGET},$<TARGET_PROPERTY:${HEADER_CHECK_TARGET},${_PROPERTY}>>")
+    endforeach()
+    # The check includes the header without calling its static helper functions.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        target_compile_options(${_CHECK_TARGET} PRIVATE -Wno-unused-function)
+    endif()
+    foreach(_PROPERTY CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS)
+        get_target_property(_VALUE ${HEADER_CHECK_TARGET} ${_PROPERTY})
+        if(NOT _VALUE STREQUAL "_VALUE-NOTFOUND")
+            set_property(TARGET ${_CHECK_TARGET} PROPERTY ${_PROPERTY} "${_VALUE}")
+        endif()
+    endforeach()
+    add_dependencies(check-headers ${_CHECK_TARGET})
+endfunction()
+
+# -------------------------------------------------------------------------------------------------
 # the reduce the redundant code in the base library projects, we can bundle several repeated tasks
 #
 function(CREATE_FROM_BASE_PRESET)
-    set(options WIN32 WINDOWS_UNICODE EXAMPLE DYNAMIC_GCC_RUNTIME DYNAMIC_MSVC_RUNTIME STATIC_MSVC_RUNTIME SKIP_UNDEFINED_SYMBOL_CHECK)
+    set(options WIN32 WINDOWS_UNICODE EXAMPLE DYNAMIC_GCC_RUNTIME DYNAMIC_MSVC_RUNTIME STATIC_MSVC_RUNTIME SKIP_UNDEFINED_SYMBOL_CHECK NO_HEADER_CHECK)
     set(oneValueArgs TARGET VERSION TYPE EXPORT_NAME OUTPUT_NAME VS_PROJECT_NAME EMBED_RC)
-    set(multiValueArgs SOURCES ADDITIONAL_INCLUDE_DIRS EXPORTED_SYMBOLS)
+    set(multiValueArgs SOURCES ADDITIONAL_INCLUDE_DIRS EXPORTED_SYMBOLS HEADER_CHECK_EXCLUDE)
     cmake_parse_arguments(CREATE_FROM_BASE_PRESET "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN} )
 
     # sanity check
@@ -936,6 +1027,11 @@ function(CREATE_FROM_BASE_PRESET)
     setup_ide(TARGET ${CREATE_FROM_BASE_PRESET_TARGET}
         SOURCES ${CREATE_FROM_BASE_PRESET_SOURCES}
         VS_PROJECT_NAME ${CREATE_FROM_BASE_PRESET_VS_PROJECT_NAME})
+
+    if(NOT CREATE_FROM_BASE_PRESET_NO_HEADER_CHECK)
+        target_add_header_checks(TARGET ${CREATE_FROM_BASE_PRESET_TARGET}
+            EXCLUDE ${CREATE_FROM_BASE_PRESET_HEADER_CHECK_EXCLUDE})
+    endif()
 endfunction()
 
 # -------------------------------------------------------------------------------------------------

@@ -1,0 +1,7 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Missing_rhs topdown {
+    bsdf() --> ; // expect-error: expected expression
+}

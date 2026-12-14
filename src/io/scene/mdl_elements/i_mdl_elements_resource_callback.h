@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /** \file
@@ -37,6 +13,7 @@
 #include <map>
 #include <filesystem>
 #include <functional>
+#include <unordered_set>
 
 #include <boost/core/noncopyable.hpp>
 
@@ -238,10 +215,18 @@ private:
     using Frame_uvs = std::vector<Frame_uv>;
 
     /// Indicates whether the file \p s with markers causes a collision with existing files for
-    /// any of the frame numbers and/or u/v coordinates.
+    /// any of the frame numbers and/or u/v coordinates, or with a filename template already
+    /// handed out earlier in this export (see #m_reserved_filenames).
     ///
     /// This method is the counterpart to std::filesystem::exists() for animated/uvtile textures.
-    static bool collision( const std::string& s, const Frame_uvs& frame_uvs);
+    bool collision( const std::string& s, const Frame_uvs& frame_uvs) const;
+
+    /// Indicates whether \p s was already handed out as a filename (or filename template, for
+    /// animated/uvtile textures) earlier in this export, see #m_reserved_filenames.
+    bool is_reserved( const std::string& s) const;
+
+    /// Marks \p s as handed out, see #m_reserved_filenames.
+    void reserve( const std::string& s);
 
     /// Generates a filename for resources with the new extension and/or based on old filename.
     ///
@@ -396,6 +381,11 @@ private:
 
     /// Caches all translations to avoid multiple exports of the same resource.
     std::map<DB::Tag, std::string> m_file_paths;
+
+    /// Filenames (or filename templates with frame/uvtile markers, before substitution) already
+    /// handed out by #get_new_resource_filename() or #get_new_resource_filename_marker() during
+    /// this export, whether or not a real file was ever written there.
+    std::unordered_set<std::string> m_reserved_filenames;
 
     /// Access to the IMAGE module.
     SYSTEM::Access_module<IMAGE::Image_module> m_image_module;

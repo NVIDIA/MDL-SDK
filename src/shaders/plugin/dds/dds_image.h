@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2005-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_IMAGE_DDS_DDS_IMAGE_H
@@ -57,7 +33,6 @@ public:
     /// Calls clear() first. The texture is copied. The image becomes valid afterwards.
     void create(
         IMAGE::Pixel_type pixel_type,
-        mi::Float32 gamma,
         const Texture& texture,
         bool is_cubemap = false,
         Dds_compress_fmt format = DXTC_none);
@@ -122,9 +97,6 @@ public:
 
     /// Returns the pixel format.
     IMAGE::Pixel_type get_pixel_type() const { return m_pixel_type; }
-
-    /// Return the gamma value.
-    mi::Float32 get_gamma() const { return m_gamma; }
 
     /// Returns Get the number of components in the image
     mi::Uint32 get_components() const { return IMAGE::get_components_per_pixel( m_pixel_type); }
@@ -210,9 +182,6 @@ private:
 
     /// The pixel type of the pixel data.
     IMAGE::Pixel_type m_pixel_type;
-
-    /// The gamma value of the pixel data.
-    mi::Float32 m_gamma;
 
     /// The type of the texture.
     Texture_type m_texture_type;

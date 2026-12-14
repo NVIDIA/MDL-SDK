@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #include "pch.h"
@@ -31,11 +7,18 @@
 #include "openimageio_utilities.h"
 
 #include <cassert>
+#include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
 
 #include <OpenImageIO/filesystem.h>
 
 #include <mi/base/handle.h>
 #include <mi/math/function.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/idebug_configuration.h>
 #include <mi/neuraylib/iimage_api.h>
 #include <mi/neuraylib/ireader.h>
@@ -47,9 +30,9 @@ namespace MI {
 
 namespace MI_OIIO {
 
-bool g_ignore_gamma_metadata_on_import = true;
+bool g_ignore_color_space_metadata_on_import = false;
 
-bool g_linear_gamma_for_single_uint16_channel = true;
+bool g_simplified_color_space_metadata_on_export = false;
 
 mi::base::Handle<mi::base::ILogger> g_logger;
 
@@ -96,130 +79,357 @@ bool has_alpha( const OIIO::ImageSpec& spec)
     return spec.alpha_channel != -1;
 }
 
+/// Keep in sync with src/mdl/compiler/stdmodule/color_space.mdl and src/io/image/image/i_image.h.
+
+struct Primaries
+{
+    mi::Float32_2_struct red;
+    mi::Float32_2_struct green;
+    mi::Float32_2_struct blue;
+};
+
+const Primaries PR_NONE      = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }};
+const Primaries PR_AP1       = { { 0.713f, 0.293f }, { 0.165f, 0.830f }, { 0.128f, 0.044f }};
+const Primaries PR_AP0       = { { 0.7347f, 0.2653f }, { 0.0f, 1.0f }, { 0.0001f, -0.0770f }};
+const Primaries PR_REC709    = { { 0.640f, 0.330f }, { 0.300f, 0.600f }, { 0.150f, 0.060f }};
+const Primaries PR_P3_D65    = { { 0.680f, 0.320f }, { 0.265f, 0.690f }, { 0.150f, 0.060f }};
+const Primaries PR_REC2020   = { { 0.708f, 0.292f }, { 0.170f, 0.797f }, { 0.131f, 0.046f }};
+const Primaries PR_ADOBE_RGB = { { 0.640f, 0.330f }, { 0.210f, 0.710f }, { 0.150f, 0.060f }};
+const Primaries PR_CIE_XYZ   = { { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, 0.0f }};
+
+const mi::Float32_2_struct WP_NONE = { 0.0f, 0.0f };
+const mi::Float32_2_struct WP_D60  = { 0.32168f, 0.33767f };
+const mi::Float32_2_struct WP_D65  = { 0.3127f, 0.3290f };
+const mi::Float32_2_struct WP_E    = { 1.0f/3.0f, 1.0f/3.0f };
+
+const mi::Float32 GA_LINEAR    = 1.0f;
+const mi::Float32 GA_18        = 1.8f;
+const mi::Float32 GA_22        = 2.2f;
+const mi::Float32 GA_24        = 2.4f;
+const mi::Float32 GA_26        = 2.6f;
+const mi::Float32 GA_SRGB      = 2.4f;
+const mi::Float32 GA_ADOBE_RGB = 563.0f / 256.0f;
+const mi::Float32 GA_REC709    = 1.0f / 0.45f;
+
+const mi::Float32 LB_NONE   = 0.0f;
+const mi::Float32 LB_SRGB   = 0.055f;
+const mi::Float32 LB_REC709 = 0.099f;
+
+const char OR_LIN_AP1[]         = "::color_space::cs_lin_ap1";
+const char OR_LIN_AP0[]         = "::color_space::cs_lin_ap0";
+const char OR_LIN_REC709[]      = "::color_space::cs_lin_rec709";
+const char OR_LIN_P3_D65[]      = "::color_space::cs_lin_p3d65";
+const char OR_LIN_REC2020[]     = "::color_space::cs_lin_rec2020";
+const char OR_LIN_ADOBE_RGB[]   = "::color_space::cs_lin_adobergb";
+const char OR_LIN_CIE_XYZ_D65[] = "::color_space::cs_lin_ciexyzd65";
+const char OR_SRGB_REC709[]     = "::color_space::cs_srgb_rec709";
+const char OR_G24_REC709[]      = "::color_space::cs_g24_rec709";
+const char OR_G22_REC709[]      = "::color_space::cs_g22_rec709";
+const char OR_G18_REC709[]      = "::color_space::cs_g18_rec709";
+const char OR_SRGB_AP1[]        = "::color_space::cs_srgb_ap1";
+const char OR_G22_AP1[]         = "::color_space::cs_g22_ap1";
+const char OR_SRGB_P3_D65[]     = "::color_space::cs_srgb_p3d65";
+const char OR_G22_ADOBE_RGB[]   = "::color_space::cs_g22_adobergb";
+const char OR_DATA[]            = "::color_space::cs_data";
+
+struct Color_space_mapping
+{
+    const char* oiio_name;
+    Primaries primaries;
+    mi::Float32_2_struct white_point;
+    mi::Float32 gamma;
+    mi::Float32 linear_bias;
+    mi::Float32_2_struct adaptation_white_point;
+    const char* origin_identifier;
+};
+
+// Table that maps OIIO color space identification strings to our colorspaces.
+//
+// References:
+// - ASWF Color Interop Forum: Texture Asset Color Spaces
+//   https://github.com/AcademySoftwareFoundation/ColorInterop/blob/main/Recommendations/...
+//     01_TextureAssetColorSpaces/TextureAssetColorSpaces.md
+// - OIIO metadata conventions: Color information
+//   https://openimageio.readthedocs.io/en/stable/stdmetadata.html#color-information
+// - for "Rec709":
+//   see color_ocio.cpp and Rec709_to_linear() in color.h in the OpenImageIO source code
+const Color_space_mapping COLOR_SPACE_MAPPINGS[] = {
+    { "lin_ap1_scene",       PR_AP1,       WP_D60,  GA_LINEAR,    LB_NONE,   WP_D60,  OR_LIN_AP1         },
+    { "lin_ap0_scene",       PR_AP0,       WP_D60,  GA_LINEAR,    LB_NONE,   WP_D60,  OR_LIN_AP0         },
+    { "lin_rec709_scene",    PR_REC709,    WP_D65,  GA_LINEAR,    LB_NONE,   WP_D65,  OR_LIN_REC709      },
+    { "lin_p3d65_scene",     PR_P3_D65,    WP_D65,  GA_LINEAR,    LB_NONE,   WP_D65,  OR_LIN_P3_D65      },
+    { "lin_rec2020_scene",   PR_REC2020,   WP_D65,  GA_LINEAR,    LB_NONE,   WP_D65,  OR_LIN_REC2020     },
+    { "lin_adobergb_scene",  PR_ADOBE_RGB, WP_D65,  GA_LINEAR,    LB_NONE,   WP_D65,  OR_LIN_ADOBE_RGB   },
+    { "lin_ciexyzd65_scene", PR_CIE_XYZ,   WP_E,    GA_LINEAR,    LB_NONE,   WP_D65,  OR_LIN_CIE_XYZ_D65 },
+    { "srgb_rec709_scene",   PR_REC709,    WP_D65,  GA_SRGB,      LB_SRGB,   WP_D65,  OR_SRGB_REC709     },
+    { "g24_rec709_scene",    PR_REC709,    WP_D65,  GA_24,        LB_NONE,   WP_D65,  OR_G24_REC709      },
+    { "g22_rec709_scene",    PR_REC709,    WP_D65,  GA_22,        LB_NONE,   WP_D65,  OR_G22_REC709      },
+    { "g18_rec709_scene",    PR_REC709,    WP_D65,  GA_18,        LB_NONE,   WP_D65,  OR_G18_REC709      },
+    { "srgb_ap1_scene",      PR_AP1,       WP_D60,  GA_SRGB,      LB_SRGB,   WP_D60,  OR_SRGB_AP1        },
+    { "g22_ap1_scene",       PR_AP1,       WP_D60,  GA_22,        LB_NONE,   WP_D60,  OR_G22_AP1         },
+    { "srgb_p3d65_scene",    PR_P3_D65,    WP_D65,  GA_SRGB,      LB_SRGB,   WP_D65,  OR_SRGB_P3_D65     },
+    { "g22_adobergb_scene",  PR_ADOBE_RGB, WP_D65,  GA_ADOBE_RGB, LB_NONE,   WP_D65,  OR_G22_ADOBE_RGB   },
+    { "data",                PR_NONE,      WP_NONE, 0.0f,         LB_NONE,   WP_NONE, OR_DATA            },
+    { "Rec709",              PR_REC709,    WP_D65,  GA_REC709,    LB_REC709, WP_D65,  nullptr            },
+    { "g26_p3d65_display",   PR_P3_D65,    WP_D65,  GA_26,        LB_NONE,   WP_D65,  nullptr            }
+};
+
+struct Color_space_alias
+{
+    const char* alias;
+    const char* canonical;
+};
+
+// Table that normalizes aliases and display-referred names.
+const Color_space_alias COLOR_SPACE_ALIASES[] = {
+    { "lin_rec709_display",   "lin_rec709_scene" },
+    { "lin_p3d65_display",    "lin_p3d65_scene" },
+    { "lin_rec2020_display",  "lin_rec2020_scene" },
+    { "srgb_rec709_display",  "srgb_rec709_scene" },
+    { "g22_rec709_display",   "g22_rec709_scene" },
+    { "g24_rec709_display",   "g24_rec709_scene" },
+    { "srgb_p3d65_display",   "srgb_p3d65_scene" },
+    { "g22_adobergb_display", "g22_adobergb_scene" },
+    { "unknown",              "data" },
+    { "lin_rec709",           "lin_rec709_scene" },
+    { "lin_srgb",             "lin_rec709_scene" },
+    { "linear",               "lin_rec709_scene" },
+    { "sRGB",                 "srgb_rec709_scene" },
+    { "g18_rec709",           "g18_rec709_scene" },
+    { "g22_rec709",           "g22_rec709_scene" },
+    { "AdobeRGB",             "g22_adobergb_scene" },
+    { "ACES2065-1",           "lin_ap0_scene" },
+    { "ACEScg",               "lin_ap1_scene" }
+};
+
+bool equal_ignore_case( const std::string& lhs, const char* rhs)
+{
+    size_t n = lhs.size();
+    if( n != strlen( rhs))
+        return false;
+    for( size_t i = 0; i < n; ++i)
+        if( std::tolower( static_cast<unsigned char>( lhs[i]))
+            != std::tolower( static_cast<unsigned char>( rhs[i])))
+            return false;
+    return true;
+}
+
+const Color_space_mapping* find_color_space_mapping( const std::string& oiio_name)
+{
+    for( const auto& mapping: COLOR_SPACE_MAPPINGS)
+        if( equal_ignore_case( oiio_name, mapping.oiio_name))
+            return &mapping;
+    return nullptr;
+}
+
+const Color_space_mapping* resolve_color_space_mapping( const std::string& oiio_name)
+{
+    const Color_space_mapping* mapping = find_color_space_mapping( oiio_name);
+    if( mapping)
+        return mapping;
+
+    for( const auto& alias: COLOR_SPACE_ALIASES)
+        if( equal_ignore_case( oiio_name, alias.alias))
+            return find_color_space_mapping( alias.canonical);
+    return nullptr;
+}
+
+bool close( mi::Float32 lhs, mi::Float32 rhs)
+{
+    return std::abs( lhs - rhs) <= 1.0e-6f;
+}
+
+bool close( const mi::Float32_2_struct& lhs, const mi::Float32_2_struct& rhs)
+{
+    return close( lhs.x, rhs.x) && close( lhs.y, rhs.y);
+}
+
+bool has_chromaticities(
+    const mi::neuraylib::IColor_space* color_space,
+    const Primaries& primaries)
+{
+    return close( color_space->get_red_primary(), primaries.red)
+        && close( color_space->get_green_primary(), primaries.green)
+        && close( color_space->get_blue_primary(), primaries.blue);
+}
+
+bool matches(
+    const mi::neuraylib::IColor_space* color_space, const Color_space_mapping& mapping)
+{
+    return has_chromaticities( color_space, mapping.primaries)
+        && close( color_space->get_white_point(), mapping.white_point)
+        && close( color_space->get_gamma(), mapping.gamma)
+        && close( color_space->get_linear_bias(), mapping.linear_bias)
+        && close( color_space->get_adaptation_white_point(), mapping.adaptation_white_point);
+}
+
 } // namespace
 
-std::pair<IMAGE::Pixel_type, mi::Float32> get_pixel_type_and_gamma_internal(
-    const OIIO::ImageSpec& spec)
+IMAGE::Pixel_type get_pixel_type( const OIIO::ImageSpec& spec)
 {
     if( spec.deep)
-        return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+        return IMAGE::PT_UNDEF;
     if( !spec.channelformats.empty())
-        return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+        return IMAGE::PT_UNDEF;
 
     if( spec.nchannels == 1) {
 
         // ignore channel name
         if( spec.format == OIIO::TypeUInt8)
-            return std::make_pair( IMAGE::PT_SINT8, 2.2f);
+            return IMAGE::PT_SINT8;
         else if( spec.format == OIIO::TypeUInt16)
-            return std::make_pair( IMAGE::PT_FLOAT32,
-                g_linear_gamma_for_single_uint16_channel ? 1.0f : 2.2f);
+            return IMAGE::PT_FLOAT32;
         else if( spec.format == OIIO::TypeInt32)
-            return std::make_pair( IMAGE::PT_SINT32, 1.0f);
+            return IMAGE::PT_SINT32;
         else if( spec.format == OIIO::TypeHalf)
-            return std::make_pair( IMAGE::PT_FLOAT32, 1.0f);
+            return IMAGE::PT_FLOAT32;
         else if( spec.format == OIIO::TypeFloat)
-            return std::make_pair( IMAGE::PT_FLOAT32, 1.0f);
+            return IMAGE::PT_FLOAT32;
         else
-            return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+            return IMAGE::PT_UNDEF;
 
     } else if( (spec.nchannels == 2) && !has_alpha( spec)) {
 
         if( spec.format == OIIO::TypeHalf)
-            return std::make_pair( IMAGE::PT_FLOAT32_2, 1.0f);
+            return IMAGE::PT_FLOAT32_2;
         if( spec.format == OIIO::TypeFloat)
-            return std::make_pair( IMAGE::PT_FLOAT32_2, 1.0f);
+            return IMAGE::PT_FLOAT32_2;
         else
-            return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+            return IMAGE::PT_UNDEF;
 
     } else if(     (spec.nchannels == 3)
                || ((spec.nchannels >= 5) && !has_alpha( spec))) {
 
         if( !is_rgb( spec) && !has_alpha( spec))
-            return std::make_pair( IMAGE::PT_FLOAT32_3, 1.0f);
+            return IMAGE::PT_FLOAT32_3;
 
         if( spec.format == OIIO::TypeUInt8)
-            return std::make_pair( IMAGE::PT_RGB, 2.2f);
+            return IMAGE::PT_RGB;
         else if( spec.format == OIIO::TypeUInt16)
-            return std::make_pair( IMAGE::PT_RGB_16, 2.2f);
+            return IMAGE::PT_RGB_16;
         else if( spec.format == OIIO::TypeInt16)
-            return std::make_pair( IMAGE::PT_RGB_16, 2.2f);
+            return IMAGE::PT_RGB_16;
         else if( spec.format == OIIO::TypeHalf)
-            return std::make_pair( IMAGE::PT_RGB_FP, 1.0f);
+            return IMAGE::PT_RGB_FP;
         else if( spec.format == OIIO::TypeFloat)
-            return std::make_pair( IMAGE::PT_RGB_FP, 1.0f);
+            return IMAGE::PT_RGB_FP;
         else
-            return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+            return IMAGE::PT_UNDEF;
 
     } else if(    ((spec.nchannels == 2) && has_alpha( spec))
                ||  (spec.nchannels == 4)
                || ((spec.nchannels >= 5) && has_alpha( spec))) {
 
         if( !is_rgba( spec) && !has_alpha( spec))
-            return std::make_pair( IMAGE::PT_FLOAT32_4, 1.0f);
+            return IMAGE::PT_FLOAT32_4;
 
         if( spec.format == OIIO::TypeUInt8)
-            return std::make_pair( IMAGE::PT_RGBA, 2.2f);
+            return IMAGE::PT_RGBA;
         else if( spec.format == OIIO::TypeUInt16)
-            return std::make_pair( IMAGE::PT_RGBA_16, 2.2f);
+            return IMAGE::PT_RGBA_16;
         else if( spec.format == OIIO::TypeInt16)
-            return std::make_pair( IMAGE::PT_RGBA_16, 2.2f);
+            return IMAGE::PT_RGBA_16;
         else if( spec.format == OIIO::TypeHalf)
-            return std::make_pair( IMAGE::PT_COLOR, 1.0f);
+            return IMAGE::PT_COLOR;
         else if( spec.format == OIIO::TypeFloat)
-            return std::make_pair( IMAGE::PT_COLOR, 1.0f);
+            return IMAGE::PT_COLOR;
         else
-            return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+            return IMAGE::PT_UNDEF;
 
     } else {
 
-        return std::make_pair( IMAGE::PT_UNDEF, 0.0f);
+        return IMAGE::PT_UNDEF;
     }
 }
 
-std::pair<IMAGE::Pixel_type, mi::Float32> get_pixel_type_and_gamma( const OIIO::ImageSpec& spec)
+mi::Float32 get_gamma( const OIIO::ImageSpec& spec, bool support_cs_legacy)
 {
-    auto result = get_pixel_type_and_gamma_internal( spec);
+    IMAGE::Pixel_type pixel_type = get_pixel_type( spec);
 
-    if( !g_ignore_gamma_metadata_on_import) {
-        mi::Float32 gamma = get_gamma_from_metadata( spec);
-        if( gamma != 0.0f)
-            return std::make_pair( result.first, gamma);
+    if(    pixel_type == IMAGE::PT_FLOAT32
+        && spec.nchannels == 1
+        && spec.format == OIIO::TypeUInt16)
+        return support_cs_legacy ? 1.0f : 2.2f;
+
+    switch( pixel_type) {
+        case IMAGE::PT_UNDEF:     return 0.0f;
+        case IMAGE::PT_SINT8:
+        case IMAGE::PT_RGB:
+        case IMAGE::PT_RGBA:
+        case IMAGE::PT_RGB_16:
+        case IMAGE::PT_RGBA_16:   return 2.2f;
+        case IMAGE::PT_SINT32:
+        case IMAGE::PT_FLOAT32:
+        case IMAGE::PT_FLOAT32_2:
+        case IMAGE::PT_FLOAT32_3:
+        case IMAGE::PT_FLOAT32_4:
+        case IMAGE::PT_RGB_FP:
+        case IMAGE::PT_COLOR:     return 1.0f;
+        case IMAGE::PT_RGBE:
+        case IMAGE::PT_RGBEA:     break;
     }
 
-    return result;
-}
-
-mi::Float32 get_gamma_from_metadata( const OIIO::ImageSpec& spec)
-{
-    std::string cs = spec.get_string_attribute( "oiio:ColorSpace");
-    std::transform( cs.begin(), cs.end(), cs.begin(),
-        [](unsigned char c){ return std::tolower( c); });
-
-    if( cs.empty())
-        return 0.0f;
-    if( cs == "linear" || cs == "lin_srgb" || cs == "lin_rec709")
-        return 1.0f;
-    if( cs == "srgb")
-        return 2.2f;
-    if( cs == "rec709")
-        return 2.4f;
-    if( cs.substr( 0, 5) == "gamma") {
-        char* end = nullptr;
-        float f = std::strtof( cs.data()+5, &end);
-        if( end != cs.data() + cs.size()) {
-            std::ostringstream s;
-            s << "Unsupported colorspace: " << cs << std::endl;
-            log( mi::base::MESSAGE_SEVERITY_WARNING, s.str().c_str());
-            return 0.0f;
-        }
-        return f;
-    }
-
-    std::ostringstream s;
-    s << "Unsupported colorspace: " << cs << std::endl;
-    log( mi::base::MESSAGE_SEVERITY_WARNING, s.str().c_str());
+    assert( false);
     return 0.0f;
+}
+
+mi::neuraylib::IColor_space* get_color_space(
+    mi::neuraylib::IImage_api* image_api, const std::string& name)
+{
+    assert( image_api);
+    if( !image_api)
+        return nullptr;
+
+    // Handle fixed names.
+    const Color_space_mapping* mapping = resolve_color_space_mapping( name);
+    if( mapping)
+        return image_api->create_color_space(
+            mapping->primaries.red,
+            mapping->primaries.green,
+            mapping->primaries.blue,
+            mapping->white_point,
+            mapping->gamma,
+            mapping->linear_bias,
+            mapping->adaptation_white_point,
+            mapping->origin_identifier);
+
+    // Handle the special "GammaX.Y" name.
+    if( name.size() <= 5 || !equal_ignore_case( name.substr( 0, 5), "Gamma"))
+        return nullptr;
+
+    errno = 0;
+    char* end = nullptr;
+    mi::Float32 gamma = std::strtof( name.c_str() + 5, &end);
+    if(    errno == ERANGE
+        || end != name.c_str() + name.size()
+        || !std::isfinite( gamma)
+        || gamma <= 0.0f)
+        return nullptr;
+
+    return image_api->create_color_space(
+        PR_REC709.red,
+        PR_REC709.green,
+        PR_REC709.blue,
+        WP_D65,
+        gamma,
+        LB_NONE,
+        WP_D65,
+        nullptr);
+}
+
+mi::neuraylib::IColor_space* get_color_space(
+    mi::neuraylib::IImage_api* image_api, const OIIO::ImageSpec& spec)
+{
+    assert( image_api);
+    if( !image_api)
+        return nullptr;
+
+    std::string name = spec.get_string_attribute( "oiio:ColorSpace");
+    mi::neuraylib::IColor_space* color_space = get_color_space( image_api, name);
+    if( color_space)
+        return color_space;
+
+    return image_api->create_color_space( get_gamma( spec, /*support_cs_legacy*/ false));
 }
 
 OIIO::TypeDesc::BASETYPE get_base_type( IMAGE::Pixel_type pixel_type)
@@ -260,9 +470,9 @@ OIIO::ImageSpec get_image_spec(
 
 namespace {
 
-constexpr double get_bound( mi::Uint8 dummy)   { return   255.0; }
-constexpr double get_bound( mi::Uint16 dummy)  { return 65535.0; }
-constexpr double get_bound( mi::Float32 dummy) { return     1.0; }
+double get_bound( mi::Uint8 dummy)   { return   255.0; }
+double get_bound( mi::Uint16 dummy)  { return 65535.0; }
+double get_bound( mi::Float32 dummy) { return     1.0; }
 
 // Convert to associated alpha, arbitrary gamma.
 template <class T>
@@ -272,7 +482,7 @@ void associate_alpha( mi::neuraylib::ITile* tile, mi::Float32 gamma)
     const mi::Uint32 tile_height  = tile->get_resolution_y();
     const mi::Size   nr_of_pixels = tile_width * static_cast<mi::Size>( tile_height);
 
-    constexpr auto inv_bound = static_cast<float>( (1.0 / get_bound( T())));
+    auto inv_bound = static_cast<float>( (1.0 / get_bound( T())));
 
     T* const __restrict data = static_cast<T*>( tile->get_data());
     for( mi::Size i = 0; i < 4*nr_of_pixels; i += 4) {
@@ -291,7 +501,7 @@ void associate_alpha( mi::neuraylib::ITile* tile)
     const mi::Uint32 tile_height  = tile->get_resolution_y();
     const mi::Size   nr_of_pixels = tile_width * static_cast<mi::Size>( tile_height);
 
-    constexpr auto inv_bound = static_cast<float>( (1.0 / get_bound( T())));
+    auto inv_bound = static_cast<float>( (1.0 / get_bound( T())));
 
     T* const __restrict data = static_cast<T*>( tile->get_data());
     for( mi::Size i = 0; i < 4*nr_of_pixels; i += 4) {
@@ -310,7 +520,7 @@ void unassociate_alpha( mi::neuraylib::ITile* tile, mi::Float32 gamma)
     const mi::Uint32 tile_height  = tile->get_resolution_y();
     const mi::Size   nr_of_pixels = tile_width * static_cast<mi::Size>( tile_height);
 
-    constexpr auto bound = static_cast<float>( get_bound( T()));
+    auto bound = static_cast<float>( get_bound( T()));
 
     T* const __restrict data = static_cast<T*>( tile->get_data());
     for( mi::Size i = 0; i < 4*nr_of_pixels; i += 4) {
@@ -346,7 +556,7 @@ void unassociate_alpha( mi::neuraylib::ITile* tile)
     const mi::Uint32 tile_height  = tile->get_resolution_y();
     const mi::Size   nr_of_pixels = tile_width * static_cast<mi::Size>( tile_height);
 
-    constexpr auto bound = static_cast<float>( get_bound( T()));
+    auto bound = static_cast<float>( get_bound( T()));
 
     T* const __restrict data = static_cast<T*>( tile->get_data());
     for( mi::Size i = 0; i < 4*nr_of_pixels; i += 4) {
@@ -405,7 +615,7 @@ const mi::neuraylib::ITile* associate_alpha(
     // Convert pixel type "Rgbea" to "Color".
     mi::base::Handle<mi::neuraylib::ITile> tile2;
     if( pixel_type_enum == IMAGE::PT_RGBEA)
-        tile2 = image_api->convert( tile, "Color");
+        tile2 = image_api->convert_pixel_type( tile, "Color");
     else
         tile2 = image_api->clone_tile( tile);
     tile = nullptr; // prevent accidental misuse
@@ -428,7 +638,7 @@ const mi::neuraylib::ITile* associate_alpha(
 
     // Convert back to pixel type "Rgbea" if necessary.
     if( pixel_type_enum == IMAGE::PT_RGBEA)
-        tile2 = image_api->convert( tile2.get(), pixel_type);
+        tile2 = image_api->convert_pixel_type( tile2.get(), pixel_type);
 
     return tile2.extract();
 }
@@ -462,7 +672,7 @@ mi::neuraylib::ITile* unassociate_alpha(
     // Convert pixel type "Rgbea" to "Color".
     mi::base::Handle<mi::neuraylib::ITile> tile2;
     if( pixel_type_enum == IMAGE::PT_RGBEA)
-        tile2 = image_api->convert( tile, "Color");
+        tile2 = image_api->convert_pixel_type( tile, "Color");
     else
         tile2 = image_api->clone_tile( tile);
     tile = nullptr; // prevent accidental misuse
@@ -485,7 +695,7 @@ mi::neuraylib::ITile* unassociate_alpha(
 
     // Convert back to pixel type "Rgbea" if necessary.
     if( pixel_type_enum == IMAGE::PT_RGBEA)
-        tile2 = image_api->convert( tile2.get(), pixel_type);
+        tile2 = image_api->convert_pixel_type( tile2.get(), pixel_type);
 
     return tile2.extract();
 }
@@ -571,7 +781,7 @@ OIIO::Filesystem::IOProxy* create_input_proxy(
 {
     if( use_buffer) {
         assert( buffer);
-        constexpr size_t chunk = 65536;
+        size_t chunk = 65536;
         mi::Size size = 0;
         while( true) {
             buffer->resize( size + chunk);
@@ -826,6 +1036,7 @@ OIIO::ImageSpec extract_channels(
 } // namespace
 
 bool compute_properties(
+    mi::neuraylib::IImage_api* image_api,
     OIIO::ImageInput* input,
     const char* selector,
     mi::Uint32& subimage,
@@ -833,12 +1044,14 @@ bool compute_properties(
     mi::Uint32& resolution_y,
     mi::Uint32& resolution_z,
     IMAGE::Pixel_type& pixel_type,
-    mi::Float32& gamma,
+    mi::base::Handle<const mi::neuraylib::IColor_space>& color_space,
+    mi::Float32& legacy_gamma,
     std::vector<std::string>& channel_names,
     mi::Sint32& channel_start,
     mi::Sint32& channel_end)
 {
     assert( input);
+    assert( image_api);
 
     // No selector, use first subimage.
     if( !selector) {
@@ -847,11 +1060,13 @@ bool compute_properties(
         resolution_x  = spec.width;
         resolution_y  = spec.height;
         resolution_z  = spec.depth;
-        std::tie( pixel_type, gamma) = get_pixel_type_and_gamma( spec);
+        pixel_type    = get_pixel_type( spec);
+        color_space   = get_color_space( image_api, spec);
+        legacy_gamma  = get_gamma( spec, /*support_cs_legacy*/ true);
         channel_names = spec.channelnames;
         channel_start = 0;
         channel_end   = IMAGE::get_components_per_pixel( pixel_type);
-        return (pixel_type != IMAGE::PT_UNDEF) && (gamma != 0.0f);
+        return (pixel_type != IMAGE::PT_UNDEF) && color_space && (legacy_gamma != 0.0f);
     }
 
     std::string selector_prefix = std::string( selector) + '.';
@@ -877,11 +1092,13 @@ bool compute_properties(
                 std::string strip_prefix = selector + part_prefix.size();
                 OIIO::ImageSpec modified_spec
                     = extract_channels( spec, channel, channel+1, strip_prefix);
-                std::tie( pixel_type, gamma) = get_pixel_type_and_gamma( modified_spec);
+                pixel_type    = get_pixel_type( modified_spec);
+                color_space   = get_color_space( image_api, modified_spec);
+                legacy_gamma  = get_gamma( modified_spec, /*support_cs_legacy*/ true);
                 channel_names = modified_spec.channelnames;
                 channel_start = channel;
                 channel_end   = channel+1;
-                return (pixel_type != IMAGE::PT_UNDEF) && (gamma != 0.0f);
+                return (pixel_type != IMAGE::PT_UNDEF) && color_space && (legacy_gamma != 0.0f);
             }
 
             // Check whether selector matches a layer
@@ -894,11 +1111,13 @@ bool compute_properties(
                 std::string strip_prefix = selector_prefix.substr( part_prefix.size());
                 OIIO::ImageSpec modified_spec
                     = extract_channels( spec, range.first, range.second, strip_prefix);
-                std::tie( pixel_type, gamma) = get_pixel_type_and_gamma( modified_spec);
+                pixel_type    = get_pixel_type( modified_spec);
+                color_space   = get_color_space( image_api, modified_spec);
+                legacy_gamma  = get_gamma( modified_spec, /*support_cs_legacy*/ true);
                 channel_names = modified_spec.channelnames;
                 channel_start = range.first;
                 channel_end   = range.second;
-                return (pixel_type != IMAGE::PT_UNDEF) && (gamma != 0.0f);
+                return (pixel_type != IMAGE::PT_UNDEF) && color_space && (legacy_gamma != 0.0f);
             }
 
         }
@@ -913,7 +1132,8 @@ bool compute_properties(
     resolution_y  = 1;
     resolution_z  = 1;
     pixel_type    = IMAGE::PT_UNDEF;
-    gamma         = 0.0f;
+    color_space.reset();
+    legacy_gamma  = 0.0f;
     channel_names.clear();
     channel_start = -1;
     channel_end   = -1;
@@ -932,6 +1152,22 @@ std::string get_oiio_colorspace( float gamma)
     char buffer[22];
     snprintf( buffer, sizeof( buffer), "Gamma%.9g", gamma);
     return buffer;
+}
+
+std::string get_oiio_colorspace(
+    mi::neuraylib::IImage_api* image_api, const mi::neuraylib::IColor_space* color_space)
+{
+    if( g_simplified_color_space_metadata_on_export)
+        return get_oiio_colorspace( image_api->project_to_gamma( color_space));
+
+    if( !color_space)
+        return {};
+
+    for( auto& mapping: COLOR_SPACE_MAPPINGS)
+        if( matches( color_space, mapping))
+            return mapping.oiio_name;
+
+    return get_oiio_colorspace( image_api->project_to_gamma( color_space));
 }
 
 bool option_to_flag(

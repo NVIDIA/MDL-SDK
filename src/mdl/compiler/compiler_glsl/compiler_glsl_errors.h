@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #ifndef MDL_COMPILER_GLSL_ERRORS_H
@@ -69,8 +45,8 @@ enum GLSL_compiler_error {
     EMPTY_PRAGMA,
     RESERVED_STDGL_PRAGMA,
     MALFORMED_PRAGMA,
-    ERROR_PRAGMA,
-    WARNING_PRAGMA,
+    ERROR_DIRECTIVE,
+    WARNING_DIRECTIVE,
     WRONG_MACRO_NAME,
     PREDEFINED_NAME_DEFINE,
     RESERVED_NAME_DEFINE,
@@ -85,6 +61,10 @@ enum GLSL_compiler_error {
     WRONG_MACRO_ARGUMENT_COUNT,
     CONCAT_CANNOT_APPEAR_AT_BORDER,
     PASTING_DOES_NOT_GIVE_VALID_TOKEN,
+    HASH_NOT_FOLLOWED_BY_MACRO_PARAMETER,
+    RESERVED_MACRO_NAME,
+    VA_ARGS_OUTSIDE_VARIADIC_MACRO,
+    INCLUDE_NESTED_TOO_DEEPLY,
     ELSE_WITHOUT_IF,
     ELIF_WITHOUT_IF,
     ENDIF_WITHOUT_IF,
@@ -108,8 +88,21 @@ enum GLSL_compiler_error {
     INCLUDE_NEEDS_FILE,
     INCLUDE_MISSING_TERMINAL,
     CANNOT_OPEN_INCLUDE,
+    ELSE_AFTER_ELSE,
+    ELIF_AFTER_ELSE,
+    UNTERMINATED_CONDITIONAL,
+    IF_WITHOUT_EXPRESSION,
+    INVALID_TOKEN_IN_IF_EXPRESSION,
+    MISSING_BINARY_OPERATOR_IN_IF,
+    MISSING_OPERAND_IN_IF,
+    MISSING_PAREN_IN_IF_EXPRESSION,
+    MISSING_COLON_IN_IF_EXPRESSION,
+    DIVISION_BY_ZERO_IN_IF,
+    DEFINED_WITHOUT_IDENTIFIER,
+    UNDEFINED_IDENTIFIER_IN_IF,
+    INVALID_PREPROCESSING_DIRECTIVE,
 
-    MAX_ERROR_NUM = CANNOT_OPEN_INCLUDE,
+    MAX_ERROR_NUM = INVALID_PREPROCESSING_DIRECTIVE,
     INTERNAL_COMPILER_ERROR = 999,
 };
 

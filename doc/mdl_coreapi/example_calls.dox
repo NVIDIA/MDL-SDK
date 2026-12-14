@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2024 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 namespace mi {
@@ -99,12 +75,12 @@ This example uses a helper class \c Material_instance to create calls which auto
 Values are created via \c "create_*" methods of IValue_factory.
 
 Next we create a 2D texture value that represents the \c "nvidia_logo.png" file via IValue_factory::create_texture().
-Note, that the \c tag and \c tag_version fields don't have any semantics and can be used freely by your application.
+Note, that the \c tag and \c tag_version fields do not have any semantics and can be used freely by your application.
 
 To access the texture data, we will use the \c "::base::file_texture()" function.
 Apart from the texture itself, it supports several arguments to influence the texture lookup process.
 In this example, we just set the texture value and leave the other arguments at their defaults.
-We don't provide the exact (pretty long) signature of the function here, but just the prefix of the signature.
+We do not provide the exact (pretty long) signature of the function here, but just the prefix of the signature.
 The \c Material_instance helper class will choose the first function definition matching this prefix.
 Using this method frees one from providing the exact signature if there is only one overload.
 

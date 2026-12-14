@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2022-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /// \file
@@ -1525,13 +1501,12 @@ bool Axf_reader::handle_svbrdf_representation(
             }
 
             if (is_aniso_rotation) {
-                // source values are in [-pi/2,pi/2], we want [0,1].
-                for (size_t i = 0; i < tex_buffer.size(); ++i) {
-                    const float angle = tex_buffer[i] >= 0.0f
-                        ? tex_buffer[i]
-                        : (float)(2.0 * M_PI) + tex_buffer[i];
-                    tex_buffer[i] = angle * (float)(0.5 / M_PI);
-                }
+                // source values are in [-pi/2,pi/2], we want [0,1] with 1 = 2pi for base::anisotropy_conversion
+                // - naive mapping would offset negative values by 2pi
+                // - this gives issues with texture interpolation at 0/1 (as the result has a discontinuity there)
+                //  -> map linearly to [0.25,0.75] - the offset of 0.5 (= pi) keeps the anisotropy axis intact
+                for (size_t i = 0; i < tex_buffer.size(); ++i)
+                    tex_buffer[i] = tex_buffer[i] * (float)(0.5 / M_PI) + 0.5f;
             }
 
             if (is_normal || is_clearcoat_normal)
@@ -1972,7 +1947,10 @@ string Axf_reader::write_texture(
     mi::base::Handle<mi::neuraylib::ITexture> tex(
         m_transaction->create<mi::neuraylib::ITexture>("Texture"));
     tex->set_image(img_name.c_str());
-    tex->set_gamma(1.0f);
+    // The pixel data written above is linear, so tag the texture as cs_lin_rec709.
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        image_api->create_color_space("::color_space::cs_lin_rec709"));
+    tex->set_color_space(color_space.get());
     m_transaction->store(tex.get(), texture_name.c_str(), privacy);
     tex = 0;
 
@@ -3086,8 +3064,7 @@ static const mi::neuraylib::IAnnotation_block* copy_annotations(
 
         new_annos->add_annotation(new_anno.get());
     }
-    new_annos->retain();
-    return new_annos.get();
+    return new_annos.extract();
 }
 
 unsigned int Axf_reader::handle_collected_variants(

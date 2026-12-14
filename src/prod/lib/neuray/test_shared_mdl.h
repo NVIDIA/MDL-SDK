@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2024-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // Code shared by MDL-related unit tests
@@ -130,6 +106,36 @@ const char* src_rus = reinterpret_cast<const char*>( u8"mdl 1.6;\n"
     "    surface: material_surface(\n"
     "        scattering : df::diffuse_reflection_bsdf(tint : color(a)))\n"
     ");\n");
+
+const char* src_test_resource_color_spaces_1_11 =
+    "mdl 1.11;\n"
+    "\n"
+    "import ::df::*;\n"
+    "import ::tex::*;\n"
+    "\n"
+    "export material m(\n"
+    "    uniform texture_2d t = texture_2d(\n"
+    "        \"/mdl_elements/resources/test1001.png\", ::tex::gamma_srgb, \"G\"))\n"
+    "= material(\n"
+    "    surface: material_surface(\n"
+    "        scattering: df::diffuse_reflection_bsdf(\n"
+    "            tint: tex::lookup_color(t, float2(0.0)))));\n";
+const char* src_test_resource_color_spaces_1_12 =
+    "mdl 1.12;\n"
+    "\n"
+    "import ::color_space::*;\n"
+    "import ::df::*;\n"
+    "import ::tex::*;\n"
+    "\n"
+    "export material m(\n"
+    "    uniform texture_2d t = texture_2d(\n"
+    "        \"/mdl_elements/resources/test1001.png\",\n"
+    "        ::color_space::cs_srgb_rec709,\n"
+    "        \"B\"))\n"
+    "= material(\n"
+    "    surface: material_surface(\n"
+    "        scattering: df::diffuse_reflection_bsdf(\n"
+    "            tint: tex::lookup_color(t, float2(0.0)))));\n";
 
 // === General utilities ===========================================================================
 
@@ -415,7 +421,7 @@ void install_external_resolver( mi::neuraylib::INeuray* neuray, bool enable_user
     // Uninstall a pontentially already installed entity resolver to avoid wrapping it twice.
     mdl_configuration->set_entity_resolver( nullptr);
     mi::base::Handle<mi::neuraylib::IMdl_entity_resolver> resolver(
-        mdl_configuration->get_entity_resolver());
+        mdl_configuration->get_builtin_entity_resolver());
     // Wrap the resolver returned by the API, such that we can easily intercept all calls (and
     // e.g. modify them if RESOLVE_RESOURCES_WITHOUT_FILENAMES is defined).
     auto* my_resolver = new My_resolver( resolver.get());

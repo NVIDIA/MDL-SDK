@@ -1,0 +1,167 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// Keep in sync with src/io/image/image/i_image.h and
+// src/shaders/plugin/openimageio/openimageio_utilities.cpp.
+
+mdl 1.12;
+
+export struct color_space {
+    float2 red_primary;
+    float2 green_primary;
+    float2 blue_primary;
+    // White point used to normalize the RGB-to-XYZ matrix.
+    float2 white_point;
+    float gamma;
+    // Additive bias of the non-linear transfer-curve section.
+    float linear_bias;
+    // White point used for chromatic adaptation.
+    float2 adaptation_white_point = white_point;
+};
+
+export const color_space cs_lin_ap1 = color_space(
+    float2(0.713, 0.293),
+    float2(0.165, 0.830),
+    float2(0.128, 0.044),
+    float2(0.32168, 0.33767),
+    1.0,
+    0.0);
+
+export const color_space cs_lin_ap0 = color_space(
+    float2(0.73470, 0.26530),
+    float2(0.0, 1.0),
+    float2(0.00010, -0.07700),
+    float2(0.32168, 0.33767),
+    1.0,
+    0.0);
+
+export const color_space cs_lin_rec709 = color_space(
+    float2(0.640, 0.330),
+    float2(0.300, 0.600),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    1.0,
+    0.0);
+
+export const color_space cs_lin_p3d65 = color_space(
+    float2(0.680, 0.320),
+    float2(0.265, 0.690),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    1.0,
+    0.0);
+
+export const color_space cs_lin_rec2020 = color_space(
+    float2(0.708, 0.292),
+    float2(0.170, 0.797),
+    float2(0.131, 0.046),
+    float2(0.3127, 0.3290),
+    1.0,
+    0.0);
+
+export const color_space cs_lin_adobergb = color_space(
+    float2(0.640, 0.330),
+    float2(0.210, 0.710),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    1.0,
+    0.0);
+
+export const color_space cs_lin_ciexyzd65 = color_space(
+    float2(1.0, 0.0),
+    float2(0.0, 1.0),
+    float2(0.0, 0.0),
+    float2(1.0 / 3.0),
+    1.0,
+    0.0,
+    adaptation_white_point: float2(0.3127, 0.3290));
+
+export const color_space cs_srgb_rec709 = color_space(
+    float2(0.640, 0.330),
+    float2(0.300, 0.600),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    2.4,
+    0.055);
+
+export const color_space cs_g24_rec709 = color_space(
+    float2(0.640, 0.330),
+    float2(0.300, 0.600),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    2.4,
+    0.0);
+
+export const color_space cs_g22_rec709 = color_space(
+    float2(0.640, 0.330),
+    float2(0.300, 0.600),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    2.2,
+    0.0);
+
+export const color_space cs_g18_rec709 = color_space(
+    float2(0.640, 0.330),
+    float2(0.300, 0.600),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    1.8,
+    0.0);
+
+export const color_space cs_srgb_ap1 = color_space(
+    float2(0.713, 0.293),
+    float2(0.165, 0.830),
+    float2(0.128, 0.044),
+    float2(0.32168, 0.33767),
+    2.4,
+    0.055);
+
+export const color_space cs_g22_ap1 = color_space(
+    float2(0.713, 0.293),
+    float2(0.165, 0.830),
+    float2(0.128, 0.044),
+    float2(0.32168, 0.33767),
+    2.2,
+    0.0);
+
+export const color_space cs_srgb_p3d65 = color_space(
+    float2(0.680, 0.320),
+    float2(0.265, 0.690),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    2.4,
+    0.055);
+
+export const color_space cs_g22_adobergb = color_space(
+    float2(0.640, 0.330),
+    float2(0.210, 0.710),
+    float2(0.150, 0.060),
+    float2(0.3127, 0.3290),
+    // Adobe RGB (1998) uses an exponent of 563/256, not a rounded 2.2.
+    2.19921875,
+    0.0);
+
+export const color_space cs_data = color_space(
+    float2(0.0),
+    float2(0.0),
+    float2(0.0),
+    float2(0.0),
+    0.0,
+    0.0);
+
+export const color_space cs_metadata = color_space(
+    float2(0.0),
+    float2(0.0),
+    float2(0.0),
+    float2(0.0),
+    -1.0,
+    0.0);
+
+export const color_space cs_legacy = color_space(
+    float2(0.0),
+    float2(0.0),
+    float2(0.0),
+    float2(0.0),
+    -2.0,
+    0.0);

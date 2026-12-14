@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_values.h
 /// \brief Interfaces for MDL values in the AST and in the DAG IR
@@ -32,6 +8,7 @@
 
 #include <cstddef>
 
+#include <mi/base/assert.h>
 #include <mi/mdl/mdl_iowned.h>
 #include <mi/mdl/mdl_types.h>
 
@@ -561,6 +538,21 @@ public:
     /// \param name     The name of the field.
     /// \returns        The value of the field.
     virtual IValue const *get_field(char const *name) const = 0;
+
+    /// Get the origin identifier of this struct value.
+    ///
+    /// For a color space struct value (a struct whose type has the predefined id
+    /// #mi::mdl::IType_struct::SID_COLOR_SPACE) that is the initializer bound to a top-level
+    /// constant declaration, this returns the fully-qualified name of that constant (for example
+    /// "::color_space::cs_lin_rec709"). Standard color spaces produced by converting legacy
+    /// texture gamma modes also return the corresponding constant name. Structs that are not color
+    /// spaces return NULL. The origin identifier is metadata and is ignored by value equality and
+    /// hashing. Consequently, an anonymous or custom color space that is numerically equal to a
+    /// canonical value shares that value and the origin identifier with which the canonical value
+    /// was first created. A later origin identifier does not modify an existing value.
+    ///
+    /// \returns    The fully-qualified origin identifier, or NULL if there is none.
+    virtual char const *get_origin_identifier() const = 0;
 };
 
 /// A string or tag valued resource base class.
@@ -624,8 +616,11 @@ public:
     /// Get the type of this value.
     virtual IType_texture const *get_type() const = 0;
 
-    /// Get the gamma mode.
-    virtual gamma_mode get_gamma_mode() const = 0;
+    /// Get the color space.
+    ///
+    /// All texture values, including BSDF data textures, have a color space. This never returns
+    /// NULL.
+    virtual IValue_struct const *get_color_space() const = 0;
 
     /// Get the channel selector value of this texture.
     virtual char const *get_selector() const = 0;
@@ -901,31 +896,41 @@ public:
 
     /// Create a new value of type struct.
     ///
-    /// \param type    The type of the struct.
-    /// \param values  The values for the fields of the struct.
-    /// \param size    The number of values, must match the number of fields.
+    /// \param type               The type of the struct.
+    /// \param values             The values for the fields of the struct.
+    /// \param size               The number of values, must match the number of fields.
+    /// \param origin_identifier  The fully-qualified name of the top-level constant this value is
+    ///                           bound to, or NULL if there is none. This is non-identifying
+    ///                           metadata and is ignored by value equality and hashing. If an equal
+    ///                           canonical value already exists, its origin is retained unchanged.
     virtual IValue_struct const *create_struct(
         IType_struct const   *type,
         IValue const * const values[],
-        size_t               size) = 0;
+        size_t               size,
+        char const           *origin_identifier = NULL) = 0;
+
+    /// Get the cached canonical linear Rec. 709 color space owned by this factory.
+    virtual IValue_struct const *get_cs_lin_rec709() const = 0;
 
     /// Create a new texture value.
     ///
     /// \param type            The type of the texture.
     /// \param value           The string value of the texture, NULL is not allowed.
-    /// \param gamma           The gamma override value of the texture.
+    /// \param color_space     The color space of the texture, NULL is not allowed.
     /// \param selector        The channel selector of the texture, NULL is not allowed.
     /// \param tag_value       The tag value of the texture.
     /// \param tag_version     The version of the tag value.
     virtual IValue_texture const *create_texture(
-        IType_texture const            *type,
-        char const                     *value,
-        IValue_texture::gamma_mode     gamma,
-        char const                     *selector,
-        int                            tag_value,
-        unsigned                       tag_version) = 0;
+        IType_texture const  *type,
+        char const           *value,
+        IValue_struct const  *color_space,
+        char const           *selector,
+        int                  tag_value,
+        unsigned             tag_version) = 0;
 
     /// Create a new bsdf_data texture value.
+    ///
+    /// The texture uses the cached linear Rec. 709 color space owned by this factory.
     ///
     /// \param bsdf_data_kind  The BSDF data kind.
     /// \param tag_value       The tag value of the texture.
@@ -995,6 +1000,35 @@ public:
     /// Get the allocator of the value factory.
     virtual IAllocator *get_allocator() = 0;
 };
+
+/// Project a color space onto the legacy texture gamma representation.
+///
+/// Gamma values 0 (data) and 1 project to #mi::mdl::IValue_texture::gamma_linear. Gamma 2.2 or a
+/// non-zero linear bias projects to #mi::mdl::IValue_texture::gamma_srgb. All other values project
+/// to #mi::mdl::IValue_texture::gamma_default.
+///
+/// \param color_space  The color space to project, NULL is not allowed.
+inline IValue_texture::gamma_mode get_texture_gamma_mode(IValue_struct const *color_space)
+{
+    mi_base_assert_msg(color_space != NULL, "textures must have a color space");
+
+    IValue_float const *gamma = as<IValue_float>(color_space->get_value("gamma"));
+    IValue_float const *linear_bias =
+        as<IValue_float>(color_space->get_value("linear_bias"));
+    if (gamma != NULL && linear_bias != NULL) {
+        if ((gamma->is_zero() || gamma->is_one()) && linear_bias->is_zero())
+            return IValue_texture::gamma_linear;
+        if (gamma->get_value() == 2.2f || !linear_bias->is_zero())
+            return IValue_texture::gamma_srgb;
+    }
+    return IValue_texture::gamma_default;
+}
+
+/// Project a texture's color space onto the legacy texture gamma representation.
+inline IValue_texture::gamma_mode get_texture_gamma_mode(IValue_texture const *texture)
+{
+    return get_texture_gamma_mode(texture->get_color_space());
+}
 
 }  // mdl
 }  // mi

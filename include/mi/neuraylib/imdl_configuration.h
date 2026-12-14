@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief API component for MDL related settings.
@@ -286,6 +262,20 @@ public:
     ///
     /// \note The built-in entity resolver is only available after \neurayProductName has been
     ///       started.
+    ///
+    /// \see #get_entity_resolver(), #set_entity_resolver()
+    virtual IMdl_entity_resolver* get_builtin_entity_resolver() const = 0;
+
+    /// Returns the currently active entity resolver.
+    ///
+    /// If an external entity resolver has been installed using #set_entity_resolver(), that
+    /// resolver is returned. Otherwise, this method behaves like #get_builtin_entity_resolver()
+    /// and returns a new instance of the built-in entity resolver.
+    ///
+    /// \note The built-in entity resolver is only available after \neurayProductName has been
+    ///       started.
+    ///
+    /// \see #get_builtin_entity_resolver(), #set_entity_resolver()
     virtual IMdl_entity_resolver* get_entity_resolver() const = 0;
 
     /// Installs an external entity resolver.
@@ -294,8 +284,10 @@ public:
     ///                   resolver. Pass \c nullptr to uninstall a previously installed external
     ///                   entity resolver.
     ///
-    /// \note MDL archive creation is not supported with an external entity resolver ( see
+    /// \note MDL archive creation is not supported with an external entity resolver (see
     ///       #mi::neuraylib::IMdl_archive_api::create_archive()).
+    ///
+    /// \see #get_builtin_entity_resolver(), #get_entity_resolver()
     virtual void set_entity_resolver( IMdl_entity_resolver* resolver) = 0;
 
     //@}

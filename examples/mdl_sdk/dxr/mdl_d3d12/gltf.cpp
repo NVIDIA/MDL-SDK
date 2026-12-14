@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2019-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "gltf.h"
@@ -1070,6 +1046,23 @@ void add_anisotropy(
 }
 
 
+// ------------------------------------------------------------------------------------------------
+
+void add_retroreflection(
+    const fx::gltf::Document& doc,
+    IScene_loader::Material::Model_data_materials_retroreflection& material_retroreflection,
+    const fx::gltf::Material::KHR_MaterialsRetroreflection& gltf_retroreflection,
+    const IScene_loader::Scene& scene)
+{
+    if (gltf_retroreflection.empty())
+        return;
+
+    material_retroreflection.retroreflection_factor = gltf_retroreflection.retroreflectionFactor;
+    material_retroreflection.retroreflection_texture =
+        get_texture(doc, gltf_retroreflection.retroreflectionTexture, scene);
+}
+
+
 } // anonymous
 
 // ------------------------------------------------------------------------------------------------
@@ -1653,6 +1646,8 @@ bool Loader_gltf::load(Mdl_sdk& sdk, const std::string& file_name, const Scene_o
             mat.metallic_roughness.ior.ior = m.materialsIOR.ior;
             add_volume(doc, mat.metallic_roughness.volume, m.materialsVolume);
             add_iridescence(doc, mat.metallic_roughness.iridescence, m.materialsIridescence, *m_scene);
+            add_retroreflection(
+                doc, mat.metallic_roughness.retroreflection, m.materialsRetroreflection, *m_scene);
             mat.emissive_strength.emissive_strength = m.materialEmissiveStrength.emissiveStrength;
         }
 

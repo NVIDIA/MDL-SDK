@@ -1,0 +1,7 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Bad_split_attribute_begin topdown {
+    node() [ [ attr ]] --> node(); // expect-error: expected '-->'
+}

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -100,10 +76,10 @@ char const *get_error_template(GLSL_compiler_error err)
         return "reserved #pragma STDGL";
     case MALFORMED_PRAGMA:
         return "malformed #pragma $0: only '#pragma $0 (on|off)' is allowed";
-    case ERROR_PRAGMA:
-        return "#error$0";
-    case WARNING_PRAGMA:
-        return "#warning$0";
+    case ERROR_DIRECTIVE:
+        return "#error $0";
+    case WARNING_DIRECTIVE:
+        return "#warning $0";
     case WRONG_MACRO_NAME:
         return "macro names must be identifiers";
     case PREDEFINED_NAME_DEFINE:
@@ -132,6 +108,14 @@ char const *get_error_template(GLSL_compiler_error err)
         return "'##' cannot appear at either end of a macro expansion";
     case PASTING_DOES_NOT_GIVE_VALID_TOKEN:
         return "pasting '$0' and '$1' does not give a valid preprocessing token";
+    case HASH_NOT_FOLLOWED_BY_MACRO_PARAMETER:
+        return "'#' is not followed by a macro parameter";
+    case RESERVED_MACRO_NAME:
+        return "'$0' cannot be used as a macro name";
+    case VA_ARGS_OUTSIDE_VARIADIC_MACRO:
+        return "'__VA_ARGS__' can only appear in the expansion of a variadic macro";
+    case INCLUDE_NESTED_TOO_DEEPLY:
+        return "#include nested too deeply, cannot include '$0'";
     case ELSE_WITHOUT_IF:
         return "#else without #if";
     case ELIF_WITHOUT_IF:
@@ -178,6 +162,32 @@ char const *get_error_template(GLSL_compiler_error err)
         return "#include missing terminating > character";
     case CANNOT_OPEN_INCLUDE:
         return "Fatal: cannot open include file '$0'";
+    case ELSE_AFTER_ELSE:
+        return "#else after #else";
+    case ELIF_AFTER_ELSE:
+        return "#elif after #else";
+    case UNTERMINATED_CONDITIONAL:
+        return "unterminated conditional directive";
+    case IF_WITHOUT_EXPRESSION:
+        return "#$0 with no expression";
+    case INVALID_TOKEN_IN_IF_EXPRESSION:
+        return "token \"$0\" is not valid in preprocessor expressions";
+    case MISSING_BINARY_OPERATOR_IN_IF:
+        return "missing binary operator before token \"$0\"";
+    case MISSING_OPERAND_IN_IF:
+        return "operator '$0' has no $1 operand";
+    case MISSING_PAREN_IN_IF_EXPRESSION:
+        return "missing '$0' in expression";
+    case MISSING_COLON_IN_IF_EXPRESSION:
+        return "'?' without following ':'";
+    case DIVISION_BY_ZERO_IN_IF:
+        return "division by zero in #$0";
+    case DEFINED_WITHOUT_IDENTIFIER:
+        return "operator \"defined\" requires an identifier";
+    case UNDEFINED_IDENTIFIER_IN_IF:
+        return "undefined identifier '$0' in preprocessor expression";
+    case INVALID_PREPROCESSING_DIRECTIVE:
+        return "invalid preprocessing directive #$0";
 
     // ------------------------------------------------------------- //
     case INTERNAL_COMPILER_ERROR:

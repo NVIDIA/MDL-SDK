@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2007-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 /// \file
@@ -33,28 +9,112 @@
 
 #include "i_texture.h"
 
-#include <base/lib/log/i_log_stream.h>
-#include <base/data/serial/i_serializer.h>
-
 #include <mi/base/handle.h>
+#include <mi/mdl/mdl_generated_code.h>
 #include <mi/neuraylib/icanvas.h>
 #include <mi/neuraylib/ireader.h>
-#include <base/system/main/access_module.h>
-#include <base/util/string_utils/i_string_lexicographic_cast.h>
+
 #include <base/data/db/i_db_access.h>
 #include <base/data/db/i_db_transaction.h>
+#include <base/data/serial/i_serializer.h>
+#include <base/lib/log/i_log_stream.h>
+#include <base/system/main/access_module.h>
+#include <io/image/image/i_image.h>
+#include <io/image/image/image_color_space_impl.h>
 #include <io/scene/dbimage/i_dbimage.h>
 #include <io/image/image/i_image_mipmap.h>
 #include <io/scene/scene/i_scene_journal_types.h>
 #include <io/scene/mdl_elements/mdl_elements_detail.h>
+#include <io/scene/mdl_elements/i_mdl_elements_value.h> // Resource_mode
 
 
 namespace MI {
 
 namespace TEXTURE {
 
+namespace {
+
+Color_space create_color_space( const IMAGE::Color_space_definition& definition)
+{
+    Color_space result;
+    result.origin_identifier.clear();
+    result.red_primary            = definition.primaries.red;
+    result.green_primary          = definition.primaries.green;
+    result.blue_primary           = definition.primaries.blue;
+    result.white_point            = definition.white_point;
+    result.gamma                  = definition.gamma;
+    result.linear_bias            = definition.linear_bias;
+    result.adaptation_white_point = definition.adaptation_white_point;
+    if( definition.origin_identifier)
+        result.origin_identifier = definition.origin_identifier;
+    return result;
+}
+
+Color_space create_color_space( const char* origin_identifier)
+{
+    const IMAGE::Color_space_definition* definition
+        = IMAGE::get_color_space_definition( origin_identifier);
+    MI_ASSERT( definition);
+    return create_color_space( *definition);
+}
+
+} // anonymous namespace
+
+Color_space Color_space::create_lin_rec709()
+{
+    return TEXTURE::create_color_space( IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LIN_REC709);
+}
+
+Color_space Color_space::create_srgb_rec709()
+{
+    return TEXTURE::create_color_space( IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_SRGB_REC709);
+}
+
+Color_space Color_space::create_g22_rec709()
+{
+    return TEXTURE::create_color_space( IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_G22_REC709);
+}
+
+Color_space Color_space::create_data()
+{
+    return TEXTURE::create_color_space( IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_DATA);
+}
+
+Color_space Color_space::create_metadata()
+{
+    return TEXTURE::create_color_space( IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_METADATA);
+}
+
+Color_space Color_space::create_legacy()
+{
+    return TEXTURE::create_color_space( IMAGE::COLOR_SPACE_ORIGIN_IDENTIFIER_LEGACY);
+}
+
+Color_space Color_space::create_from_gamma( mi::Float32 gamma)
+{
+    return TEXTURE::create_color_space( IMAGE::get_color_space_definition( gamma));
+}
+
+mi::neuraylib::IColor_space* Color_space::create_interface() const
+{
+    return IMAGE::create_color_space(
+        red_primary,
+        green_primary,
+        blue_primary,
+        white_point,
+        gamma,
+        linear_bias,
+        adaptation_white_point,
+        origin_identifier.empty() ? nullptr : origin_identifier.c_str());
+}
+
+mi::Float32 Color_space::project_to_gamma() const
+{
+    return IMAGE::project_to_gamma( gamma, linear_bias);
+}
+
 Texture::Texture()
-  : m_gamma( 0.f),
+  : m_color_space( Color_space::create_metadata()),
     m_compression{ TEXTURE_NO_COMPRESSION}
 {
 }
@@ -81,33 +141,42 @@ DB::Tag Texture::get_volume_data() const
     return m_volume_data;
 }
 
-void Texture::set_gamma( mi::Float32 gamma)
+void Texture::set_color_space( const Color_space& color_space)
 {
-    m_gamma = gamma;
+    m_color_space = color_space;
 }
 
-mi::Float32 Texture::get_gamma() const
+const Color_space& Texture::get_color_space() const
 {
-    return m_gamma;
+    return m_color_space;
 }
 
-mi::Float32 Texture::get_effective_gamma(
+Color_space Texture::get_effective_color_space(
     DB::Transaction* transaction, mi::Size frame_id, mi::Size uvtile_id) const
 {
-    if( !m_image || m_gamma != 0.0)
-        return m_gamma;
+    if( !m_image)
+        return m_color_space;
 
-    if( transaction->get_class_id( m_image) != DBIMAGE::ID_IMAGE)
-        return m_gamma;
+    if( !m_color_space.is_legacy() && !m_color_space.is_metadata())
+        return m_color_space;
 
     DB::Access<DBIMAGE::Image> image( m_image, transaction);
+    if( !image)
+        return m_color_space;
+
+    if( m_color_space.is_legacy())
+        return Color_space::create_from_gamma(
+            image->get_legacy_gamma( transaction, frame_id, uvtile_id));
+
     mi::base::Handle<const IMAGE::IMipmap> mipmap(
         image->get_mipmap( transaction, frame_id, uvtile_id));
     if( !mipmap)
-        return m_gamma;
+        return m_color_space;
 
     mi::base::Handle<const mi::neuraylib::ICanvas> canvas( mipmap->get_level( 0));
-    return canvas->get_gamma();
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space(
+        canvas->get_color_space());
+    return Color_space::create_from_interface( color_space.get()).value_or( m_color_space);
 }
 
 void Texture::set_compression( Texture_compression compression)
@@ -119,6 +188,7 @@ Texture_compression Texture::get_compression() const
 {
     return m_compression;
 }
+
 
 std::string Texture::get_selector( DB::Transaction* transaction) const
 {
@@ -135,7 +205,7 @@ const SERIAL::Serializable* Texture::serialize( SERIAL::Serializer* serializer) 
 
     serializer->write( m_image);
     serializer->write( m_volume_data);
-    serializer->write( m_gamma);
+    TEXTURE::write( serializer, m_color_space);
     serializer->write( static_cast<Uint>( m_compression));
     return this + 1;
 }
@@ -146,7 +216,7 @@ SERIAL::Serializable *Texture::deserialize( SERIAL::Deserializer* deserializer)
 
     deserializer->read( &m_image);
     deserializer->read( &m_volume_data);
-    deserializer->read( &m_gamma);
+    TEXTURE::read( deserializer, &m_color_space);
     Uint value;
     deserializer->read( &value);
     m_compression = static_cast<Texture_compression>( value);
@@ -157,11 +227,11 @@ void Texture::dump() const
 {
     LOG::MESSAGE::Info log{M_SCENE, LOG::Mod_log::C_DATABASE};
 
-    if (m_volume_data)
+    if( m_volume_data)
         log << "Volume: tag " << m_volume_data.get_uint() << std::endl;
     else
         log << "Image: tag " << m_image.get_uint() << std::endl;
-    log << "Gamma: " << m_gamma << "\n"
+    log << "Color_space: " << m_color_space.dump() << "\n"
            "Compression: " << m_compression << std::endl;
 }
 
@@ -169,7 +239,8 @@ size_t Texture::get_size() const
 {
     return sizeof( *this)
         + SCENE::Scene_element<Texture, ID_TEXTURE>::get_size()
-            - sizeof( SCENE::Scene_element<Texture, ID_TEXTURE>);
+            - sizeof( SCENE::Scene_element<Texture, ID_TEXTURE>)
+        + dynamic_memory_consumption( m_color_space);
 }
 
 DB::Journal_type Texture::get_journal_flags() const
@@ -199,11 +270,14 @@ void Texture::get_scene_element_references( DB::Tag_set* result) const
 DB::Tag load_mdl_texture(
     DB::Transaction* transaction,
     DBIMAGE::Image_set* image_set,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     bool shared_proxy,
-    mi::Float32 gamma,
+    const Color_space& color_space,
     mi::Sint32& result)
 {
+    ASSERT( M_BSDF_MEASUREMENT, mode != MDL::NOT_RESOLVED);
+
     if( !image_set) {
         result = -1;
         return {};
@@ -238,14 +312,22 @@ DB::Tag load_mdl_texture(
         shared_proxy = false;
     }
 
+    std::string color_space_name = color_space.get_db_name_component();
     const char* selector = image_set->get_selector();
     if( !selector)
         selector = "";
 
+    // Avoid false sharing between different resource modes.
+    bool not_loaded = mode == MDL::NOT_LOADED;
+    const mi::base::Uuid invalid_hash{0,0,0,0};
+    const mi::base::Uuid& effective_impl_hash = not_loaded ? invalid_hash : impl_hash;
+    const char* mode_suffix = not_loaded ? "_nl" : "";
+
     std::string db_texture_name = shared_proxy ? "MI_default_" : "";
     db_texture_name += "texture_" + identifier
-        + "_" + std::string( STRING::lexicographic_cast_s<std::string>( gamma).value())
-        + "_" + selector;
+        + "_" + color_space_name
+        + "_" + selector
+        + mode_suffix;
     if( !shared_proxy)
         db_texture_name
             = MDL::DETAIL::generate_unique_db_name( transaction, db_texture_name.c_str());
@@ -260,14 +342,15 @@ DB::Tag load_mdl_texture(
 
     std::string db_image_name = shared_proxy ? "MI_default_" : "";
     db_image_name += "image_" + identifier
-        + "_" + selector;
+        + "_" + selector
+        + mode_suffix;
     if( !shared_proxy)
         db_image_name = MDL::DETAIL::generate_unique_db_name( transaction, db_image_name.c_str());
 
     DB::Tag image_tag = transaction->name_to_tag( db_image_name.c_str());
     if( !image_tag) {
         auto image = std::make_unique<DBIMAGE::Image>();
-        result = image->reset_image_set( transaction, image_set, impl_hash);
+        result = image->reset_image_set( transaction, image_set, mode, effective_impl_hash);
         if( result != 0)
             return {};
         image_tag = transaction->store_for_reference_counting(
@@ -276,7 +359,7 @@ DB::Tag load_mdl_texture(
 
     auto texture = std::make_unique<TEXTURE::Texture>();
     texture->set_image( image_tag);
-    texture->set_gamma( gamma);
+    texture->set_color_space( color_space);
     texture_tag = transaction->store_for_reference_counting(
         texture.release(), db_texture_name.c_str(), privacy_level);
 

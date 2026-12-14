@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2013-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_SCENE_BSDF_MEASUREMENT_I_BSDF_MEASUREMENT_H
@@ -38,6 +14,7 @@ namespace mi { namespace neuraylib { class IBuffer; class IBsdf_isotropic_data; 
 namespace MI {
 
 namespace DB { class Transaction; }
+namespace MDL { enum Resource_mode : mi::Uint32; }
 namespace SERIAL { class Serializer; class Deserializer; }
 
 namespace BSDFM {
@@ -108,6 +85,7 @@ public:
     /// \param container_membername  The relative filename of the BSDF measuement in the container
     ///                              (for container-based BSDF measurements).
     /// \param mdl_file_path         The MDL file path.
+    /// \param mode                  The resource mode to be used.
     /// \param impl_hash             Hash of the data in the implementation class. Use {0,0,0,0} if
     ///                              hash is not known.
     /// \return
@@ -120,6 +98,7 @@ public:
         const std::string& container_filename,
         const std::string& container_membername,
         const std::string& mdl_file_path,
+        MDL::Resource_mode mode,
         const mi::base::Uuid& impl_hash);
 
     const std::string& get_filename() const { return m_resolved_filename; }
@@ -127,6 +106,8 @@ public:
     const std::string& get_original_filename() const { return m_original_filename; }
 
     const std::string& get_mdl_file_path() const { return m_mdl_file_path; }
+
+    bool is_loaded() const { return m_cached_is_loaded; }
 
     void set_reflection(
         DB::Transaction* transaction, const mi::neuraylib::IBsdf_isotropic_data* reflection);
@@ -219,12 +200,16 @@ private:
     /// Implements the common functionality for all \c reset_*() and \c set_*() methods above.
     void reset_shared(
         DB::Transaction* transaction,
+        bool is_loaded,
         const mi::neuraylib::IBsdf_isotropic_data* reflection,
         const mi::neuraylib::IBsdf_isotropic_data* transmission,
         const mi::base::Uuid& impl_hash);
 
     /// Set up all cached values based on the values in \p impl.
     void setup_cached_values( const Bsdf_measurement_impl* impl);
+
+    /// Checks whether the BSDF measurement has been loaded and emits a warning if not.
+    void check_is_loaded() const;
 
     /// The file (or MDL file path) that contains the data of this DB element.
     ///
@@ -262,6 +247,7 @@ private:
     // Non-filename related properties from the implementation class (cached here for efficiency).
     //@{
 
+    bool m_cached_is_loaded;
     bool m_cached_is_valid;
 
     //@}
@@ -291,6 +277,7 @@ public:
 
     /// Constructor.
     Bsdf_measurement_impl(
+        bool is_loaded,
         const mi::neuraylib::IBsdf_isotropic_data* reflection,
         const mi::neuraylib::IBsdf_isotropic_data* transmission);
 
@@ -310,6 +297,8 @@ public:
     ~Bsdf_measurement_impl();
 
     // methods of mi::neuraylib::IBsdf_measurement
+
+    bool is_loaded() const { return m_is_loaded; }
 
     const mi::base::IInterface* get_reflection() const;
 
@@ -365,7 +354,6 @@ public:
         return m_reflection || m_transmission;
     }
 
-
 private:
     /// Serializes an instance of #mi::neuraylib::IBsdf_isotropic_data.
     static void serialize_bsdf_data(
@@ -376,6 +364,10 @@ private:
         SERIAL::Deserializer* deserializer);
 
     // All members below are essentially const, but cannot be declared as such due to deserialize().
+
+    /// Indicates wether the data has been regularly loaded (resource mode DEFAULT) or dummy data
+    /// has been used (resource mode NOT_LOADED).
+    bool m_is_loaded = true;
 
     /// The BSDF data for the reflection.
     mi::base::Handle<const mi::neuraylib::IBsdf_isotropic_data> m_reflection;
@@ -452,6 +444,7 @@ mi::neuraylib::IBuffer* create_buffer_from_bsdf_measurement(
 /// \param container_membername  The relative filename of the BSDF measuement in the container (for
 ///                              container-based BSDF measurements).
 /// \param mdl_file_path         The MDL file path.
+/// \param mode                  The resource mode to be used.
 /// \param impl_hash             Hash of the data in the implementation DB element. Use {0,0,0,0} if
 ///                              hash is not known.
 /// \param shared_proxy          Indicates whether a possibly already existing proxy DB element for
@@ -472,6 +465,7 @@ DB::Tag load_mdl_bsdf_measurement(
     const std::string& container_filename,
     const std::string& container_membername,
     const std::string& mdl_file_path,
+    MDL::Resource_mode mode,
     const mi::base::Uuid& impl_hash,
     bool shared_proxy,
     mi::Sint32& result);

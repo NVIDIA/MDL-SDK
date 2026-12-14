@@ -400,7 +400,7 @@ Pass *createMergeICmpsLegacyPass();
 //
 // ValuePropagation - Propagate CFG-derived value information
 //
-Pass *createCorrelatedValuePropagationPass();
+Pass *createCorrelatedValuePropagationPass(bool AllowNarrowDivRem = true);
 
 //===----------------------------------------------------------------------===//
 //

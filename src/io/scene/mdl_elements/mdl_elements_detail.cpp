@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief      Module-internal low-level utilities related to MDL scene
@@ -47,6 +23,7 @@
 #include <mi/mdl/mdl_encapsulator.h>
 #include <mi/mdl/mdl_entity_resolver.h>
 #include <mi/mdl/mdl_mdl.h>
+#include <mi/mdl/mdl_messages.h>
 #include <mi/mdl/mdl_streams.h>
 #include <mi/neuraylib/imdl_entity_resolver.h>
 
@@ -73,6 +50,91 @@ namespace MDL {
 using mi::mdl::as;
 using mi::mdl::cast;
 
+namespace {
+
+IType::Kind core_resource_kind_to_int_type_kind( mi::mdl::Resource_tag_tuple::Kind kind)
+{
+    switch( kind) {
+        case mi::mdl::Resource_tag_tuple::RK_TEXTURE:
+        case mi::mdl::Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_GGX_SMITH_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_GGX_VC_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
+        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
+            return IType::TK_TEXTURE;
+        case mi::mdl::Resource_tag_tuple::RK_LIGHT_PROFILE:
+            return IType::TK_LIGHT_PROFILE;
+        case mi::mdl::Resource_tag_tuple::RK_BSDF_MEASUREMENT:
+            return IType::TK_BSDF_MEASUREMENT;
+        case mi::mdl::Resource_tag_tuple::RK_STRING:
+            return IType::TK_STRING;
+        case mi::mdl::Resource_tag_tuple::RK_BAD:
+        case mi::mdl::Resource_tag_tuple::RK_INVALID_REF:
+            return IType::TK_TEXTURE;
+    }
+
+    ASSERT( M_SCENE, false);
+    return IType::TK_TEXTURE;
+}
+
+IType_texture::Shape core_resource_kind_to_int_texture_shape(
+    const mi::mdl::Resource_tag_tuple& t)
+{
+    if( t.m_kind == mi::mdl::Resource_tag_tuple::RK_TEXTURE)
+        return DETAIL::core_shape_to_int_shape( t.m_tex_shape);
+
+    switch( t.m_kind) {
+        case mi::mdl::Resource_tag_tuple::RK_SIMPLE_GLOSSY_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_BACKSCATTERING_GLOSSY_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_SMITH_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_GGX_SMITH_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_BECKMANN_VC_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_GGX_VC_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_WARD_GEISLER_MORODER_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_SHEEN_MULTISCATTER:
+        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_GENERAL:
+        case mi::mdl::Resource_tag_tuple::RK_MICROFLAKE_SHEEN_MULTISCATTER:
+            return IType_texture::TS_BSDF_DATA;
+        case mi::mdl::Resource_tag_tuple::RK_TEXTURE:
+        case mi::mdl::Resource_tag_tuple::RK_LIGHT_PROFILE:
+        case mi::mdl::Resource_tag_tuple::RK_BSDF_MEASUREMENT:
+        case mi::mdl::Resource_tag_tuple::RK_STRING:
+        case mi::mdl::Resource_tag_tuple::RK_BAD:
+        case mi::mdl::Resource_tag_tuple::RK_INVALID_REF:
+            return IType_texture::TS_2D;
+    }
+
+    ASSERT( M_SCENE, false);
+    return IType_texture::TS_2D;
+}
+
+} // anonymous namespace
+
+// Implemented here to avoid cyclic dependency related to core_shape_to_int_shape().
+Resource_tag_tuple::Resource_tag_tuple( const mi::mdl::Resource_tag_tuple& t)
+  : Resource_tag_tuple( core_resource_kind_to_int_type_kind( t.m_kind), t)
+{
+}
+
+Resource_tag_tuple::Resource_tag_tuple(
+    IType::Kind kind, const mi::mdl::Resource_tag_tuple& t)
+  : m_kind( kind),
+    m_core_kind( t.m_kind),
+    m_mdl_file_path( t.m_url),
+    m_tex_shape( core_resource_kind_to_int_texture_shape( t)),
+    m_tex_color_space( mi::mdl::Resource_tag_tuple::has_color_space( t.m_kind)
+        ? convert_color_space( t.m_color_space)
+        : TEXTURE::Color_space{}),
+    m_tex_selector( t.m_selector),
+    m_tag( t.m_tag)
+{
+}
+
 namespace DETAIL {
 
 namespace {
@@ -88,7 +150,7 @@ std::string convert_os_separators_to_slashes( const std::string& s)
 #endif
 }
 
-/// Calls the MDL entity resolver with the given arguments and returns the file name set, or
+/// Calls the MDL entity resolver with the given arguments and returns the resource set, or
 /// \c nullptr in case of failure. The flag \c do_log_messages indicates whether error messages
 /// should be logged. This method supports all three kinds of resources, including animated and/or
 /// uvtile textures.
@@ -115,36 +177,17 @@ mi::mdl::IMDL_resource_set* get_resource_set(
     return res_set;
 }
 
-/// Calls the MDL entity resolver with the given arguments and returns the resulting reader, or
-/// \c nullptr in case of failure. The flag \c do_log_messages indicates whether error messages
-/// should be logged. This method does not support animated nor uvtile textures. It should only be
-/// used for light profiles and BSDF measurements.
-mi::mdl::IMDL_resource_reader* get_reader(
-    const char* file_path,
-    const char* module_file_system_path,
-    const char* module_name,
-    bool do_log_messages,
-    Execution_context* context)
+/// Returns the sole element of a resource set. This rejects animated or uvtile resources and is
+/// intended for resource types that do not support resource sets, such as light profiles and BSDF
+/// measurements.
+const mi::mdl::IMDL_resource_element* get_single_resource_element(
+    mi::mdl::IMDL_resource_set* resource_set)
 {
-    ASSERT( M_SCENE, file_path);
-
-    SYSTEM::Access_module<MDLC::Mdlc_module> mdlc_module( false);
-    mi::base::Handle<mi::mdl::IMDL> mdl( mdlc_module->get_mdl());
-    mi::base::Handle<mi::mdl::IEntity_resolver> resolver(
-        mdl->get_entity_resolver( /*module_cache*/ nullptr));
-    mi::base::Handle<mi::mdl::IThread_context> ctx( create_thread_context( mdl.get(), context));
-
-    mi::base::Handle<mi::mdl::IMDL_resource_set> res_set( resolver->resolve_resource_file_name(
-        file_path, module_file_system_path, module_name, /*pos*/ nullptr, ctx.get()));
-
-    if( do_log_messages)
-        log_messages( resolver->access_messages());
-    if( !res_set)
+    if( !resource_set)
         return nullptr;
-    if( res_set->get_count() != 1 || res_set->get_udim_mode() != mi::mdl::NO_UDIM)
+    if( resource_set->get_count() != 1 || resource_set->get_udim_mode() != mi::mdl::NO_UDIM)
         return nullptr;
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( res_set->get_element( 0));
-    return elem->open_reader( 0);
+    return resource_set->get_element( 0);
 }
 
 /// Calls the MDL entity resolver with the given arguments and returns the result of
@@ -161,11 +204,61 @@ std::string resolve_resource_filename(
     if( !name_set)
         return "";
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( name_set->get_element( 0));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( name_set->get_element( 0));
     if( !elem)
         return "";
     const char* resolved_filename = elem->get_filename( 0);
     return std::string( resolved_filename ? resolved_filename : "");
+}
+
+/// Resolves a thumbnail annotation using the file path rules of the owning module's MDL version.
+std::string resolve_thumbnail_filename(
+    const char* file_path,
+    const char* module_filename,
+    const char* module_name,
+    mi::neuraylib::Mdl_version module_version)
+{
+    std::string path( file_path);
+    if( path.empty())
+        return {};
+
+    bool is_weak_relative = path[0] != '/'
+        && path.compare( 0, 2, "./") != 0
+        && path.compare( 0, 3, "../") != 0
+        && path.find( ".mdle:") == std::string::npos;
+    if( is_weak_relative)
+        path = "./" + path;
+
+    SYSTEM::Access_module<MDLC::Mdlc_module> mdlc_module( false);
+    mi::base::Handle<mi::mdl::IMDL> mdl( mdlc_module->get_mdl());
+    mi::base::Handle<mi::mdl::IEntity_resolver> resolver(
+        mdl->get_entity_resolver( /*module_cache*/ nullptr));
+    Execution_context context;
+    mi::base::Handle<mi::mdl::IThread_context> ctx( create_thread_context( mdl.get(), &context));
+
+    mi::base::Handle<mi::mdl::IMDL_resource_set> resource_set(
+        resolver->resolve_resource_file_name(
+            path.c_str(), module_filename, module_name, /*pos*/ nullptr, ctx.get()));
+
+    // Match the compatibility retry and error-count guard used for resources in the compiler.
+    if( is_weak_relative
+        && !resource_set
+        && module_version <= mi::neuraylib::MDL_VERSION_1_5
+        && resolver->access_messages().get_error_message_count() == 1) {
+        resource_set = resolver->resolve_resource_file_name(
+            path.c_str() + 1, module_filename, module_name, /*pos*/ nullptr, ctx.get());
+    }
+    log_messages( resolver->access_messages());
+
+    if( !resource_set)
+        return {};
+
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( resource_set->get_element( 0));
+    if( !elem)
+        return {};
+
+    const char* filename = elem->get_filename( 0);
+    return filename ? filename : "";
 }
 
 /// Decomposes a resolved filename of a resource into the various pieces:
@@ -387,7 +480,10 @@ DB::Tag core_texture_to_tag(
 
     mi::mdl::IType_texture::Shape shape
         = as<mi::mdl::IType_texture>( value->get_type())->get_shape();
-    mi::Float32 gamma = convert_gamma_enum_to_float( value->get_gamma_mode());
+    std::optional<TEXTURE::Color_space> color_space = convert_color_space(
+        value->get_color_space());
+    if( !color_space)
+        return {};
     const char* selector = value->get_selector();
     if( selector && !selector[0])
         selector = nullptr;
@@ -400,7 +496,7 @@ DB::Tag core_texture_to_tag(
         module_name,
         errors_are_warnings,
         shape,
-        gamma,
+        color_space.value(),
         selector,
         /*shared*/ true,
         context);
@@ -413,7 +509,7 @@ DB::Tag core_texture_to_tag(
     const char* module_name,
     bool errors_are_warnings,
     mi::mdl::IType_texture::Shape shape,
-    mi::Float32 gamma,
+    const TEXTURE::Color_space& color_space,
     const char* selector,
     bool shared,
     Execution_context* context)
@@ -430,6 +526,7 @@ DB::Tag core_texture_to_tag(
                 module_filename,
                 module_name,
                 errors_are_warnings,
+                color_space,
                 selector,
                 /*shared*/ true,
                 context);
@@ -438,9 +535,9 @@ DB::Tag core_texture_to_tag(
 
     mi::base::Handle<mi::mdl::IMDL_resource_set> resource_set( get_resource_set(
         file_path, module_filename, module_name, /*do_log_messages*/ true, context));
-    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem(
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> element(
         resource_set ? resource_set->get_element( 0) : nullptr);
-    if( !elem) {
+    if( !element) {
         std::string decoded_mdl_module_name = get_module_name_for_error_msg( module_name);
         std::string msg = std::string( "Failed to resolve \"") + file_path
             + "\" in \"" + decoded_mdl_module_name + "\".";
@@ -453,7 +550,7 @@ DB::Tag core_texture_to_tag(
         return {};
     }
 
-    const char* first_filename = elem->get_filename( 0);
+    const char* first_filename = element->get_filename( 0);
     if( !first_filename)
         first_filename = "(no filename)";
     LOG::mod_log->debug( M_SCENE, LOG::Mod_log::C_IO,
@@ -476,8 +573,12 @@ DB::Tag core_texture_to_tag(
 
     Transaction_lock lock( transaction);
 
+    Resource_mode mode = convert_context_options_to_mode( context);
+    ASSERT( M_SCENE, mode != NOT_RESOLVED);
+
     mi::Sint32 result = 0;
-    DB::Tag tag = TEXTURE::load_mdl_texture( transaction, &image_set, hash, shared, gamma, result);
+    DB::Tag tag = TEXTURE::load_mdl_texture(
+        transaction, &image_set, mode, hash, shared, color_space, result);
     ASSERT( M_SCENE, result == 0 || result == -3 || result == -5 || result == -7 || result == -10);
     ASSERT( M_SCENE, tag.is_valid() ^ (result != 0));
 
@@ -521,6 +622,7 @@ DB::Tag core_volume_texture_to_tag(
     const char* module_filename,
     const char* module_name,
     bool errors_are_warnings,
+    const TEXTURE::Color_space& color_space,
     const char* selector,
     bool shared,
     Execution_context* context)
@@ -589,9 +691,12 @@ DB::Tag core_light_profile_to_tag(
         return {};
     }
 
-    mi::base::Handle<mi::mdl::IMDL_resource_reader> reader(
-        get_reader( file_path, module_filename, module_name, /*do_log_messages*/ true, context));
-    if( !reader) {
+    mi::base::Handle<mi::mdl::IMDL_resource_set> resource_set( get_resource_set(
+        file_path, module_filename, module_name, /*do_log_messages*/ true, context));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> element(
+        get_single_resource_element( resource_set.get()));
+
+    if( !element) {
         std::string decoded_mdl_module_name = get_module_name_for_error_msg( module_name);
         std::string msg = std::string( "Failed to resolve \"") + file_path
             + "\" in \"" + decoded_mdl_module_name + "\".";
@@ -604,13 +709,13 @@ DB::Tag core_light_profile_to_tag(
         return {};
     }
 
-    const char* resolved_filename = reader->get_filename();
+    const char* resolved_filename = element->get_filename( 0);
     LOG::mod_log->debug( M_SCENE, LOG::Mod_log::C_IO,
         R"(Resolved "%s" in "%s" to "%s".)",
         file_path, module_name, resolved_filename ? resolved_filename : "(no filename)");
 
-    const std::string& absolute_mdl_file_path = reader->get_mdl_url();
-    mi::base::Uuid hash = get_hash( reader.get());
+    const std::string& absolute_mdl_file_path = element->get_mdl_url( 0);
+    mi::base::Uuid hash = get_hash( resource_set.get());
 
     std::string filename;
     std::string container_filename;
@@ -620,7 +725,10 @@ DB::Tag core_light_profile_to_tag(
 
     Transaction_lock lock( transaction);
 
-    Resource_reader_impl wrapped_reader( reader.get());
+    Resource_reader_impl wrapped_reader( element.get());
+    Resource_mode mode = convert_context_options_to_mode( context);
+    ASSERT( M_SCENE, mode != NOT_RESOLVED);
+
     mi::Sint32 result = 0;
     DB::Tag tag = LIGHTPROFILE::load_mdl_lightprofile(
         transaction,
@@ -629,6 +737,7 @@ DB::Tag core_light_profile_to_tag(
         container_filename,
         container_membername,
         absolute_mdl_file_path,
+        mode,
         hash,
         shared,
         result);
@@ -713,9 +822,12 @@ DB::Tag core_bsdf_measurement_to_tag(
         return {};
     }
 
-    mi::base::Handle<mi::mdl::IMDL_resource_reader> reader(
-        get_reader( file_path, module_filename, module_name, /*do_log_messages*/ true, context));
-    if( !reader) {
+    mi::base::Handle<mi::mdl::IMDL_resource_set> resource_set( get_resource_set(
+        file_path, module_filename, module_name, /*do_log_messages*/ true, context));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> element(
+        get_single_resource_element( resource_set.get()));
+
+    if( !element) {
         std::string decoded_mdl_module_name = get_module_name_for_error_msg( module_name);
         std::string msg = std::string( "Failed to resolve \"") + file_path
             + "\" in \"" + decoded_mdl_module_name + "\".";
@@ -728,13 +840,13 @@ DB::Tag core_bsdf_measurement_to_tag(
         return {};
     }
 
-    const char* resolved_filename = reader->get_filename();
+    const char* resolved_filename = element->get_filename( 0);
     LOG::mod_log->debug( M_SCENE, LOG::Mod_log::C_IO,
         R"(Resolved "%s" in "%s" to "%s".)",
         file_path, module_name, resolved_filename ? resolved_filename : "(no filename)");
 
-    const std::string& absolute_mdl_file_path = reader->get_mdl_url();
-    mi::base::Uuid hash = get_hash( reader.get());
+    const std::string& absolute_mdl_file_path = element->get_mdl_url( 0);
+    mi::base::Uuid hash = get_hash( resource_set.get());
 
     std::string filename;
     std::string container_filename;
@@ -744,7 +856,10 @@ DB::Tag core_bsdf_measurement_to_tag(
 
     Transaction_lock lock( transaction);
 
-    Resource_reader_impl wrapped_reader( reader.get());
+    Resource_reader_impl wrapped_reader( element.get());
+    Resource_mode mode = convert_context_options_to_mode( context);
+    ASSERT( M_SCENE, mode != NOT_RESOLVED);
+
     mi::Sint32 result = 0;
     DB::Tag tag = BSDFM::load_mdl_bsdf_measurement(
         transaction,
@@ -753,6 +868,7 @@ DB::Tag core_bsdf_measurement_to_tag(
         container_filename,
         container_membername,
         absolute_mdl_file_path,
+        mode,
         hash,
         shared,
         result);
@@ -952,52 +1068,73 @@ bool Output_stream_impl::unput( char c)
 }
 
 Resource_reader_impl::Resource_reader_impl( mi::mdl::IMDL_resource_reader* reader)
-  : m_reader( reader, mi::base::DUP_INTERFACE)
+  : m_reader( reader, mi::base::DUP_INTERFACE),
+    m_reader_opened( true)
+{
+}
+
+Resource_reader_impl::Resource_reader_impl( const mi::mdl::IMDL_resource_element* element)
+  : m_element( element, mi::base::DUP_INTERFACE)
 {
 }
 
 bool Resource_reader_impl::eof() const
 {
-    return tell_absolute() == get_file_size();
+    return !get_reader() || tell_absolute() == get_file_size();
 }
 
 bool Resource_reader_impl::rewind()
 {
-    return m_reader->seek( 0, mi::mdl::IMDL_resource_reader::MDL_SEEK_SET);
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    return reader && reader->seek( 0, mi::mdl::IMDL_resource_reader::MDL_SEEK_SET);
 }
 
 mi::Sint64 Resource_reader_impl::tell_absolute() const
 {
-    return m_reader->tell();
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    return reader ? reader->tell() : 0;
 }
 
 bool Resource_reader_impl::seek_absolute( mi::Sint64 pos)
 {
-    return m_reader->seek( pos, mi::mdl::IMDL_resource_reader::MDL_SEEK_SET);
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    return reader && reader->seek( pos, mi::mdl::IMDL_resource_reader::MDL_SEEK_SET);
 }
 
 mi::Sint64 Resource_reader_impl::get_file_size() const
 {
-    mi::Uint64 pos = m_reader->tell();
-    m_reader->seek( 0, mi::mdl::IMDL_resource_reader::MDL_SEEK_END);
-    mi::Uint64 size = m_reader->tell();
-    m_reader->seek( pos, mi::mdl::IMDL_resource_reader::MDL_SEEK_SET);
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    if( !reader)
+        return 0;
+
+    mi::Uint64 pos = reader->tell();
+    reader->seek( 0, mi::mdl::IMDL_resource_reader::MDL_SEEK_END);
+    mi::Uint64 size = reader->tell();
+    reader->seek( pos, mi::mdl::IMDL_resource_reader::MDL_SEEK_SET);
     return size;
 }
 
 bool Resource_reader_impl::seek_end()
 {
-    return m_reader->seek( 0, mi::mdl::IMDL_resource_reader::MDL_SEEK_END);
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    return reader && reader->seek( 0, mi::mdl::IMDL_resource_reader::MDL_SEEK_END);
 }
 
 mi::Sint64 Resource_reader_impl::read( char* buffer, mi::Sint64 size)
 {
-    return m_reader->read( buffer, size);
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    if( !reader)
+        return -1;
+    return reader->read( buffer, size);
 }
 
 bool Resource_reader_impl::readline( char* buffer, mi::Sint32 size)
 {
     if( size == 0)
+        return false;
+
+    mi::mdl::IMDL_resource_reader* reader = get_reader();
+    if( !reader)
         return false;
 
     mi::Size data_size    = get_file_size();
@@ -1007,7 +1144,7 @@ bool Resource_reader_impl::readline( char* buffer, mi::Sint32 size)
     bool more_output      = offset < static_cast<mi::Size>( size-1);
     bool newline_not_seen = true;
     while( more_input && more_output && newline_not_seen) {
-        m_reader->read( buffer + offset, 1);
+        reader->read( buffer + offset, 1);
         newline_not_seen  = buffer[offset] != '\n';
         ++current;
         ++offset;
@@ -1016,6 +1153,16 @@ bool Resource_reader_impl::readline( char* buffer, mi::Sint32 size)
     }
     buffer[offset] = '\0';
     return true;
+}
+
+mi::mdl::IMDL_resource_reader* Resource_reader_impl::get_reader() const
+{
+    if( !m_reader_opened && m_element) {
+        m_reader = mi::base::Handle<mi::mdl::IMDL_resource_reader>( m_element->open_reader( 0));
+        m_reader_opened = true;
+    }
+
+    return m_reader.get();
 }
 
 Input_stream_impl::Input_stream_impl( mi::neuraylib::IReader* reader, std::string filename)
@@ -1138,8 +1285,8 @@ Mdl_image_set::Mdl_image_set(
     m_selector( selector ? selector : ""),
     m_is_container( false)
 {
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem(set->get_element(0));
-    const char* first_filename = elem ? elem->get_filename(0) : nullptr;
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> element( set->get_element( 0));
+    const char* first_filename = element ? element->get_filename( 0) : nullptr;
     if( first_filename) {
         m_container_filename = MDL::get_container_filename( first_filename);
         m_is_container = !m_container_filename.empty();
@@ -1199,7 +1346,7 @@ mi::Size Mdl_image_set::get_frame_number( mi::Size f) const
 {
     ASSERT( M_SCENE, f < get_length());
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( m_resource_set->get_element( f));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( m_resource_set->get_element( f));
     return elem->get_frame_number();
 }
 
@@ -1207,7 +1354,7 @@ mi::Size Mdl_image_set::get_frame_length( mi::Size f) const
 {
     ASSERT( M_SCENE, f < get_length());
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( m_resource_set->get_element( f));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( m_resource_set->get_element( f));
     return elem->get_count();
 }
 
@@ -1216,7 +1363,7 @@ void Mdl_image_set::get_uvtile_uv( mi::Size f, mi::Size i, mi::Sint32 &u, mi::Si
     ASSERT( M_SCENE, f < get_length());
     ASSERT( M_SCENE, i < get_frame_length( f));
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( m_resource_set->get_element( f));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( m_resource_set->get_element( f));
     if( m_resource_set->get_udim_mode() == mi::mdl::NO_UDIM) {
         u = 0;
         v = 0;
@@ -1233,7 +1380,7 @@ const char* Mdl_image_set::get_resolved_filename( mi::Size f, mi::Size i) const
     if( m_is_container)
         return "";
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( m_resource_set->get_element( f));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( m_resource_set->get_element( f));
     const char* s = elem->get_filename( i);
     return s ? s : "";
 }
@@ -1246,7 +1393,7 @@ const char* Mdl_image_set::get_container_membername( mi::Size f, mi::Size i) con
     if( !m_is_container)
         return "";
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( m_resource_set->get_element( f));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( m_resource_set->get_element( f));
     const char* filename = elem->get_filename( i);
     const char* membername = MDL::get_container_membername( filename);
     ASSERT( M_SCENE, membername[0] != '\0');
@@ -1258,7 +1405,7 @@ mi::neuraylib::IReader* Mdl_image_set::open_reader( mi::Size f, mi::Size i) cons
     ASSERT( M_SCENE, f < get_length());
     ASSERT( M_SCENE, i < get_frame_length( f));
 
-    mi::base::Handle<mi::mdl::IMDL_resource_element const> elem( m_resource_set->get_element( f));
+    mi::base::Handle<const mi::mdl::IMDL_resource_element> elem( m_resource_set->get_element( f));
     mi::base::Handle<mi::mdl::IMDL_resource_reader> reader( elem->open_reader( i));
     return reader ? new Resource_reader_impl( reader.get()) : nullptr;
 }
@@ -1271,6 +1418,7 @@ mi::neuraylib::ICanvas* Mdl_image_set::get_canvas( mi::Size f, mi::Size i) const
 std::string lookup_thumbnail(
     const std::string& module_filename,
     const std::string& module_name,
+    mi::neuraylib::Mdl_version module_version,
     const std::string& def_simple_name,
     const IAnnotation_block* annotations,
     mi::mdl::IArchive_tool* archive_tool)
@@ -1297,13 +1445,11 @@ std::string lookup_thumbnail(
          ASSERT( M_SCENE, vstr);
 
          // lookup file
-         Execution_context context;
-         std::string file = resolve_resource_filename(
+         std::string file = resolve_thumbnail_filename(
              vstr->get_value(),
              module_filename.c_str(),
              module_name.c_str(),
-             /*do_log_messages*/ true,
-             &context);
+             module_version);
          if( !file.empty())
              return file;
          break;

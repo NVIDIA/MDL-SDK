@@ -95,3 +95,27 @@ Changes:
    change the calling convention (the triple stays Darwin, so DarwinPCS is preserved for calls
    between JIT'd code and the host-compiled MDL runtime).
    See mdl/jit/llvm/aarch64-mcinstlower-elf-on-darwin.patch
+ - neuray-local change (no LLVM source change): the JIT no longer forces ELF output on macOS. It
+   used to set the object format to ELF unconditionally (in generator_jit/generator_jit_llvm.cpp)
+   to get a uniform RuntimeDyld path, but forcing ELF on arm64-apple-darwin caused strange runtime
+   crashes. The JIT now keeps the host's native format (Mach-O on macOS, still forced ELF instead
+   of COFF on Windows). Consequences: the three AArch64 ELF fixes above (PR #70178, PR #71968 and
+   the MCInstLower dispatch change) are no longer exercised on macOS, since the AArch64 backend now
+   emits and RuntimeDyldMachO consumes native Mach-O relocations there. They remain applied and
+   still matter for any forced-ELF AArch64 target (e.g. AArch64 Linux). The MCInstLower dispatch by
+   container format also stays correct under Mach-O: isOSBinFormatMachO() is now true, so it selects
+   lowerSymbolOperandDarwin, matching upstream behavior. As part of this revert the module marker
+   note (".note.nvidia.mdl") is now also emitted on Mach-O, where the object writer requires a
+   "segment,section" name: the note is placed in "__DATA,__mdl_note" and the reader matches the bare
+   Mach-O section name ("__mdl_note"); the descriptor bytes are identical across ELF/COFF/Mach-O.
+ - add an "AllowNarrowDivRem" option to CorrelatedValuePropagation (legacy pass) to allow disabling
+   the narrowing of sdiv/srem/udiv/urem to a smaller bit width (trunc operands, narrow div/rem,
+   sext/zext result). The option guards narrowSDivOrSRem() and processUDivOrURem() in
+   lib/Transforms/Scalar/CorrelatedValuePropagation.cpp (the latter is also reached from
+   processSRem()/processSDiv() after their sdiv/srem -> udiv/urem conversion, which is kept).
+   createCorrelatedValuePropagationPass() got a parameter "bool AllowNarrowDivRem = true" in
+   include/llvm/Transforms/Scalar.h; the default and the new pass manager version keep the upstream
+   behavior (narrowing enabled). Option also made available via PassManagerBuilder
+   (default: true), which now passes it to all CorrelatedValuePropagation instances it creates.
+   Set to false for structured languages in LLVM_code_generator::optimize() in
+   generator_jit/generator_jit_llvm.cpp.

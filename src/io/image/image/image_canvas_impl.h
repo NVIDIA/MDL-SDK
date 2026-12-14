@@ -1,35 +1,12 @@
 /***************************************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 
 #ifndef IO_IMAGE_IMAGE_IMAGE_CANVAS_IMPL_H
 #define IO_IMAGE_IMAGE_IMAGE_CANVAS_IMPL_H
 
 #include <mi/neuraylib/icanvas.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/itile.h>
 
 #include <mi/base/interface_implement.h>
@@ -95,16 +72,16 @@ public:
     /// \param height             The desired height.
     /// \param layers             The desired number of layers (depth).
     /// \param is_cubemap         Flag that indicates whether this mipmap represents a cubemap.
-    /// \param gamma              The desired gamma value. The special value 0.0 represents the
-    ///                           default gamma which is 1.0 for HDR pixel types and 2.2 for LDR
-    ///                           pixel types.
+    /// \param color_space        The desired color space. The special value \p nullptr represents
+    ///                           the default color space which is \c cs_lin_rec709 for HDR pixel
+    ///                           types and \c cs_g22_rec709 for LDR pixel types.
     Canvas_impl(
         Pixel_type pixel_type,
         mi::Uint32 width,
         mi::Uint32 height,
         mi::Uint32 layers,
         bool is_cubemap,
-        mi::Float32 gamma);
+        const mi::neuraylib::IColor_space* color_space);
 
     /// Constructor (cloning another canvas).
     ///
@@ -258,13 +235,13 @@ public:
     ///
     /// \param tile         The array of tiles the canvas will be made of (in z-direction). Note
     ///                     that the tiles are not copied, but shared. See
-    ///                     Image_module::copy_tile() if sharing is not desired.
-    /// \param gamma        The desired gamma value. The special value 0.0 represents the default
-    ///                     gamma which is 1.0 for HDR pixel types and 2.2 for LDR pixel types.
-    ///                     Note that the pixel data itself is not changed.
+    ///                     Image_module::clone_tile() if sharing is not desired.
+    /// \param color_space  The desired color space. A null pointer selects the default color
+    ///                     space for the pixel type. Note that the pixel data itself is not
+    ///                     changed.
     Canvas_impl(
         const std::vector<mi::base::Handle<mi::neuraylib::ITile>>& tiles,
-        mi::Float32 gamma = 0.0f);
+        const mi::neuraylib::IColor_space* color_space = nullptr);
 
     // methods of mi::neuraylib::ICanvas_base
 
@@ -276,9 +253,9 @@ public:
 
     mi::Uint32 get_layers_size() const { return m_nr_of_layers; }
 
-    mi::Float32 get_gamma() const { return m_gamma; }
+    mi::Sint32 set_color_space( const mi::neuraylib::IColor_space* color_space);
 
-    void set_gamma( mi::Float32 gamma);
+    const mi::neuraylib::IColor_space* get_color_space() const;
 
     // methods of mi::neuraylib::ICanvas
 
@@ -374,8 +351,8 @@ private:
     mi::Uint32 m_miplevel;
     /// Flag for cubemaps
     bool m_is_cubemap;
-    /// Gamma value
-    mi::Float32 m_gamma;
+    /// Color space
+    mi::base::Handle<const mi::neuraylib::IColor_space> m_color_space;
 
     /// The tiles of this canvas.
     ///

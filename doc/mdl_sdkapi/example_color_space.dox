@@ -1,0 +1,124 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+/*! \page mi_neuray_example_color_space Handling Textures in General Color Spaces
+
+<div align="right">
+    [\link mi_neuray_example_entity_resolver Previous\endlink]
+    [\link mi_neuray_examples Up\endlink]
+</div>
+
+This topic shows how the examples handle textures whose pixel data is encoded in a
+general color space, as introduced with MDL 1.12.
+
+\section mi_neuray_example_color_space_new New Topics
+
+  - Color space of a texture, replacing the MDL 1.11 gamma mode
+  - Converting texture data into the operating color space
+  - Recognizing and preserving data textures (cs_data)
+
+\section mi_neuray_example_color_space_descr Detailed Description
+
+<dl>
+    <dt><b>
+        Color space of a texture, replacing the MDL 1.11 gamma mode
+    </b></dt>
+    <dd><br>
+        Up to MDL 1.11 the encoding of a texture was described by a single
+        \htmlonly<code>::tex::gamma_mode</code>\endhtmlonly argument, which selected between a linear encoding, an
+        sRGB-like encoding, and "whatever the file says". MDL 1.12 replaces this with the
+        \htmlonly<code>::color_space::color_space</code>\endhtmlonly struct, which describes the encoding completely:
+        the red, green and blue primaries, the white point, the gamma value, and a linear
+        bias for transfer curves that have a linear segment near zero.<br><br>
+        This means a texture can now carry colors that a gamma value alone cannot express
+        — ACEScg, Adobe RGB, Rec. 2020 or CIE XYZ data, for example. Consequently a
+        renderer can no longer reproduce a texture correctly by applying a power function
+        to its channels; it has to perform a real color space conversion, which also
+        transforms between different primaries and adapts between different white points.
+        <!-- Workaround to prevent a layout problem after dd tags. -->
+    </dd>
+    <dt><b>
+        Converting texture data into the operating color space
+    </b></dt>
+    <dd><br>
+        Before a renderer can filter, blend or otherwise do arithmetic on texture data, all
+        of that data has to be in one common color space, which the MDL specification calls
+        the \em operating color space. The specification leaves it unspecified beyond
+        requiring it to be linear, and there is no API to query the one in use, but it is
+        not a free choice either: the MDL SDK operates in \c cs_lin_rec709, which is also
+        the default color space of the MDL color constructors. The examples therefore use
+        it as well, and obtain it once from
+        #mi::neuraylib::IImage_api::create_color_space(const char*)const.<br><br>
+        For simplicity the examples convert the pixel data once, when the texture is
+        uploaded, rather than converting on the fly in the texture lookup.<br><br>
+        The source color space of a texture in the database is obtained from
+        #mi::neuraylib::ITexture::get_effective_color_space(). Using the \em effective
+        color space matters: it already resolves the two sentinel values \c cs_metadata
+        (take the color space from the image file's own metadata) and \c cs_legacy
+        (reconstruct it from the file's legacy gamma value), so the caller always receives
+        a color space describing an explicit, numerical transformation.<br><br>
+        The conversion itself is a single call to
+        #mi::neuraylib::IImage_api::convert_color_space(). Note that the pixel type has to
+        be a floating-point one first: converting an 8-bit texture in place would quantize
+        away most of the precision that the conversion is trying to preserve, and values
+        outside the destination gamut — which wide-gamut sources routinely produce — are
+        legitimately negative and cannot be stored in an unsigned integer format at all.
+        <!-- Workaround to prevent a layout problem after dd tags. -->
+    </dd>
+    <dt><b>
+        Recognizing and preserving data textures (cs_data)
+    </b></dt>
+    <dd><br>
+        Not every texture holds colors. Roughness maps, masks, height fields and normal maps
+        hold numbers, and applying a color space conversion to them would corrupt them. Such
+        textures use the \c cs_data color space, and the examples detect it and leave the
+        pixel values untouched — they also avoid re-tagging the canvas, so the texture keeps
+        describing itself as data.<br><br>
+        \c cs_data is one of the color spaces that
+        #mi::neuraylib::IImage_api::convert_color_space() explicitly rejects, together with
+        \c cs_metadata and \c cs_legacy, because none of them describes a numerical
+        transformation. The method validates its arguments before it touches any pixel data,
+        so checking for \c cs_data up front is a convenience rather than a necessity: calling
+        the method and ignoring the error it returns for \c cs_data (-2) would leave the pixel
+        values equally untouched. Whenever a conversion fails for some other reason, the
+        examples report which color space was involved using
+        #mi::neuraylib::IColor_space::get_origin_identifier(), which returns the name of the
+        originating MDL constant, such as \c "::color_space::cs_lin_ap1".
+        <!-- Workaround to prevent a layout problem after dd tags. -->
+    </dd>
+    <dt><b>
+        Trying it out
+    </b></dt>
+    <dd><br>
+        The module \htmlonly<code>::nvidia::sdk_examples::tutorials_color_space</code>\endhtmlonly
+        demonstrates this. It
+        exports materials showing the same test image encoded as linear ACEScg, sRGB
+        Rec. 709, gamma 2.2 Adobe RGB and linear CIE XYZ, all of which must look the same
+        once each has been converted correctly.<br><br>
+        It also declares a custom color space whose red and green primaries are exchanged,
+        and pairs it with a texture whose red and green channels are exchanged. The two
+        cancel out exactly, so \c swapped_red_green_corrected must reproduce
+        \c reference_lin_rec709, and \c reference_vs_corrected_difference — which shows the
+        amplified difference between them — must be black. This gives a correctness check
+        that needs no reference image. Any example that takes a material name can render
+        them, for example:
+        \code
+        df_native ::nvidia::sdk_examples::tutorials_color_space::reference_vs_corrected_split
+        \endcode
+        <!-- Workaround to prevent a layout problem after dd tags. -->
+    </dd>
+</dl>
+
+\section mi_neuray_example_color_space_source Example Source
+
+All MDL SDK examples share one implementation of the conversion described above.
+
+\include shared/example_color_space_shared.h
+
+<div align="right">
+    [\link mi_neuray_example_entity_resolver Previous\endlink]
+    [\link mi_neuray_examples Up\endlink]
+</div>
+
+*/

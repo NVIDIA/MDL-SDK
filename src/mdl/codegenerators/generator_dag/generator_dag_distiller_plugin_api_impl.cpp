@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2021-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -1645,7 +1621,7 @@ mi::mdl::DAG_node const *Normalize_mixers_rules::matcher(
     case DS_DIST_BSDF_MIX_3:  // match for bsdf_mix_3, edf_mix_3, vdf_mix_3
     case DS_DIST_EDF_MIX_3:
     case DS_DIST_VDF_MIX_3:
-        // deadrule RUID 2
+        // RUID 2
         if (true) {
             DAG_node const *v_w0 = api.get_remapped_argument(node, 0);
             DAG_node const *v_b0 = api.get_remapped_argument(node, 1);
@@ -1678,7 +1654,7 @@ mi::mdl::DAG_node const *Normalize_mixers_rules::matcher(
     case DS_DIST_BSDF_MIX_4:  // match for bsdf_mix_4, edf_mix_4, vdf_mix_4
     case DS_DIST_EDF_MIX_4:
     case DS_DIST_VDF_MIX_4:
-        // deadrule RUID 5
+        // RUID 5
         if (true) {
             DAG_node const *v_w0 = api.get_remapped_argument(node, 0);
             DAG_node const *v_b0 = api.get_remapped_argument(node, 1);
@@ -1715,7 +1691,7 @@ mi::mdl::DAG_node const *Normalize_mixers_rules::matcher(
         break;
     case DS_DIST_BSDF_COLOR_MIX_2:  // match for ..._color_mix_2
     case DS_DIST_EDF_COLOR_MIX_2:
-        // deadrule RUID 3
+        // RUID 3
         if (true) {
             DAG_node const *v_w0 = api.get_remapped_argument(node, 0);
             DAG_node const *v_b0 = api.get_remapped_argument(node, 1);
@@ -1741,7 +1717,7 @@ mi::mdl::DAG_node const *Normalize_mixers_rules::matcher(
         break;
     case DS_DIST_BSDF_COLOR_MIX_3:  // match for ..._color_mix_3
     case DS_DIST_EDF_COLOR_MIX_3:
-        // deadrule RUID 4
+        // RUID 4
         if (true) {
             DAG_node const *v_w0 = api.get_remapped_argument(node, 0);
             DAG_node const *v_b0 = api.get_remapped_argument(node, 1);
@@ -1773,7 +1749,7 @@ mi::mdl::DAG_node const *Normalize_mixers_rules::matcher(
         break;
     case DS_DIST_BSDF_COLOR_MIX_4:  // match for ..._color_mix_4
     case DS_DIST_EDF_COLOR_MIX_4:
-        // deadrule RUID 6
+        // RUID 6
         if (true) {
             DAG_node const *v_w0 = api.get_remapped_argument(node, 0);
             DAG_node const *v_b0 = api.get_remapped_argument(node, 1);
@@ -4492,6 +4468,8 @@ DAG_node const *Distiller_plugin_api_impl::replace_constant_by_call(DAG_node con
                 return conv_material_geometry_value(s);
             case IType_struct::SID_MATERIAL:
                 return conv_material_value(s);
+            case IType_struct::SID_COLOR_SPACE:
+                break;
             case IType_struct::SID_USER:
                 if (0 == strcmp("::df::bsdf_component", s->get_type()->get_symbol()->get_name())) {
                     DAG_call::Call_argument args[2];
@@ -4506,6 +4484,8 @@ DAG_node const *Distiller_plugin_api_impl::replace_constant_by_call(DAG_node con
                         get_bsdf_component_type(),
                         NO_DBG);
                 }
+                break;
+            default:
                 break;
             }
         }

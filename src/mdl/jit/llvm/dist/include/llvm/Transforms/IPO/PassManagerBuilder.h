@@ -174,6 +174,7 @@ public:
   bool AvoidPointerPHIs;    // this will disable sinking loads and stores in SimplifyCFG
   bool EnableVectorizer;    // allow to disable the vectorizer completely
   bool SimplifyCondBranch;  // allow to disable optimization of conditional branches in SimplifyCFG
+  bool AllowNarrowDivRem;   // allow to disable narrowing of div/rem instructions in CorrelatedValuePropagation
   unsigned LicmMssaOptCap;
   unsigned LicmMssaNoAccForPromotionCap;
 

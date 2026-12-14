@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2025-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/dependency_inspector/example_dependency_inspector.cpp
@@ -152,7 +128,8 @@ void Dependency_inspector::list_dependencies( const mi::mdl::IModule* module)
             // A get_count() > 1 means it's a tiled resource which consists of multiple files.
             for (mi::Size i = 0; i < resource_set->get_count(); ++i)
             {
-                const mi::mdl::IMDL_resource_element *res_element = resource_set->get_element(i);
+                mi::base::Handle<const mi::mdl::IMDL_resource_element> res_element(
+                    resource_set->get_element(i));
                 for (mi::Size j = 0; j < res_element->get_count(); ++j)
                 {
                     const char *filename = res_element->get_filename(j);
@@ -283,6 +260,7 @@ bool Options::parse(int argc, char* argv[])
     // Get MDL search root for the MDL Core examples
     m_mdl_paths.push_back(get_examples_mdl_root());
 
+    bool module_seen = false;
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -290,7 +268,8 @@ bool Options::parse(int argc, char* argv[])
         {
             if (arg == "-h" || arg == "--help")
             {
-                return false;
+                print_usage(std::cout);
+                exit(EXIT_SUCCESS);
             }
             else if (arg == "-p" || arg == "--mdl_path")
             {
@@ -347,8 +326,13 @@ bool Options::parse(int argc, char* argv[])
         }
         else
         {
-            if (i == argc - 1)
-                m_qualified_module_name = arg;
+            if (module_seen)
+            {
+                std::cerr << "error: Unexpected argument \"" << arg << "\"." << std::endl;
+                return false;
+            }
+            m_qualified_module_name = arg;
+            module_seen = true;
         }
     }
 

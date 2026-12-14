@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "mdlc.h"
@@ -114,6 +90,7 @@ static void print_messages(Messages const &msgs, IPrinter *printer)
 Mdlc::Mdlc(char const *program_name)
 : m_program(program_name)
 , m_opt_level('2')
+, m_debug_info(false)
 , m_mat_ior_is_varying(true)
 , m_dump_dag(false)
 , m_dump_dg(false)
@@ -131,6 +108,7 @@ Mdlc::Mdlc(char const *program_name)
 , m_target_lang(TL_NONE)
 , m_input_modules()
 , m_inline(false)
+, m_syntax_only(false)
 {
 }
 
@@ -218,6 +196,14 @@ void Mdlc::usage()
         "  --inline\n"
         "  -i\n"
         "\tInlines the given module (if target is set to MDL).\n"
+        "  --syntax-only\n"
+        "\tLoad the modules in syntax-only mode: the compiler does not rewrite them, so they\n"
+        "\tstay as written, and their comments are collected. If the target is MDL, the\n"
+        "\tcomments are printed again.\n"
+        "\tOnly possible with the targets NONE and MDL, and not together with --inline.\n"
+        "  --debug-info\n"
+        "  -g\n"
+        "\tEnable emission of full debug information by backends that support it\n"
         "  --plugin <filename>\n"
         "  -l <filename>\n"
         "\tLoads the given plugin.\n"
@@ -229,6 +215,13 @@ void Mdlc::usage()
 
 int Mdlc::run(int argc, char *argv[])
 {
+    // The value that getopt returns for an option that has no short name. It is not a character,
+    // so it does not clash with the short options. The other long-only options are found by their
+    // index in the table below, a new one must not change that index.
+    enum Long_only_option {
+        OPT_SYNTAX_ONLY = 256
+    };
+
     static mi::getopt::option const long_options[] = {
         /* 0*/ { "optimize",               mi::getopt::REQUIRED_ARGUMENT, NULL, 'O' },
         /* 1*/ { "warn",                   mi::getopt::REQUIRED_ARGUMENT, NULL, 'W' },
@@ -253,8 +246,10 @@ int Mdlc::run(int argc, char *argv[])
         /*20*/ { "plugin",                 mi::getopt::REQUIRED_ARGUMENT, NULL, 'l' },
         /*21*/ { "varying-ior",            mi::getopt::NO_ARGUMENT,       NULL, 0 },
         /*22*/ { "uniform-ior",            mi::getopt::NO_ARGUMENT,       NULL, 0 },
-        /*22*/ { "help",                   mi::getopt::NO_ARGUMENT,       NULL, '?' },
-        /*23*/ { NULL,                     0,                             NULL, 0 }
+        /*23*/ { "debug-info",             mi::getopt::NO_ARGUMENT,       NULL, 'g' },
+        /*25*/ { "syntax-only",            mi::getopt::NO_ARGUMENT,       NULL, OPT_SYNTAX_ONLY },
+        /*26*/ { "help",                   mi::getopt::NO_ARGUMENT,       NULL, '?' },
+        /*27*/ { NULL,                     0,                             NULL, 0 }
     };
 
     bool opt_error = false;
@@ -269,7 +264,7 @@ int Mdlc::run(int argc, char *argv[])
     std::vector<std::string> plugin_filenames;
 
     while (
-        (c = mi::getopt::getopt_long(argc, argv, "O:W:Vvip:Ct:d:B:l:Ne?", long_options, &longidx)) != -1
+        (c = mi::getopt::getopt_long(argc, argv, "O:W:Vvip:Ct:d:B:l:Neg?", long_options, &longidx)) != -1
     ) {
         switch (c) {
         case 'O':
@@ -389,6 +384,12 @@ int Mdlc::run(int argc, char *argv[])
         case 'i':
             m_inline = true;
             break;
+        case OPT_SYNTAX_ONLY:
+            m_syntax_only = true;
+            break;
+        case 'g':
+            m_debug_info = true;
+            break;
         case 'l':
             plugin_filenames.push_back(mi::getopt::optarg);
             break;
@@ -457,6 +458,26 @@ int Mdlc::run(int argc, char *argv[])
         }
     }
 
+    if (m_syntax_only) {
+        // A module that the compiler did not rewrite can not be used to generate code, and the
+        // inliner needs the rewritten module.
+        if (m_target_lang != TL_NONE && m_target_lang != TL_MDL) {
+            fprintf(
+                stderr,
+                "%s error: option '--syntax-only' is only possible with the target languages "
+                "'none' and 'mdl'\n",
+                argv[0]);
+            opt_error = true;
+        }
+        if (m_inline) {
+            fprintf(
+                stderr,
+                "%s error: option '--syntax-only' can not be used together with '--inline'\n",
+                argv[0]);
+            opt_error = true;
+        }
+    }
+
     if (opt_error) {
         return EXIT_FAILURE;
     }
@@ -485,6 +506,8 @@ int Mdlc::run(int argc, char *argv[])
         MDL_OPTION_MDL_NEXT, mdl_next ? "true" : "false");
     comp_options.set_option(
         MDL_OPTION_EXPERIMENTAL_FEATURES, experimental_features ? "true" : "false");
+    comp_options.set_option(
+        MDL_OPTION_SYNTAX_ONLY, m_syntax_only ? "true" : "false");
 
     if (!warn_options.empty()) {
         std::string s(warn_options);
@@ -735,6 +758,7 @@ bool Mdlc::backend(IModule const *module)
             jit_opts.set_option(MDL_CG_OPTION_INTERNAL_SPACE, m_internal_space.c_str());
             jit_opts.set_option(MDL_JIT_OPTION_ENABLE_RO_SEGMENT, "true");
             jit_opts.set_option(MDL_JIT_OPTION_USE_BITANGENT, "true");
+            jit_opts.set_option(MDL_JIT_OPTION_FULL_DEBUG, m_debug_info ? "true" : "false");
 
             apply_backend_options(jit_opts);
 

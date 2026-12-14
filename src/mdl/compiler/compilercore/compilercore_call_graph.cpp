@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -57,6 +33,7 @@ bool Call_graph::Def_line_less::operator() (Definition const *d1, Definition con
 // private Constructor.
 Call_node::Call_node(Memory_arena *arena, Definition *def)
  : m_call_sites(arena)
+ , m_call_positions(arena)
  , m_def(def)
  , m_visit_count(0)
  , m_dfs_num(0)
@@ -67,16 +44,39 @@ Call_node::Call_node(Memory_arena *arena, Definition *def)
 }
 
 // Add a callee.
-void Call_node::add_callee(Call_node *callee)
+void Call_node::add_callee(Call_node *callee, Position const *position)
 {
     // check if we hasn't set it already
-    for (Callee_iterator it = m_call_sites.begin(), end = m_call_sites.end(); it != end; ++it) {
+    Arena_position_list::iterator pos_it = m_call_positions.begin();
+    for (Callee_iterator it = m_call_sites.begin(), end = m_call_sites.end();
+         it != end;
+         ++it, ++pos_it)
+    {
         if (*it == callee) {
-            // already here
+            // already here, keep the first position unless it was not known
+            if (position != NULL && pos_it->is_invalid()) {
+                *pos_it = Position_impl(position);
+            }
             return;
         }
     }
     m_call_sites.push_back(callee);
+    m_call_positions.push_back(Position_impl(position));
+}
+
+// Get the position of the first call of a callee inside the function of this node.
+Position const *Call_node::get_call_position(Call_node const *callee) const
+{
+    Arena_position_list::const_iterator pos_it = m_call_positions.begin();
+    for (Arena_call_node_list::const_iterator it = m_call_sites.begin(), end = m_call_sites.end();
+         it != end;
+         ++it, ++pos_it)
+    {
+        if (*it == callee) {
+            return pos_it->is_invalid() ? NULL : &*pos_it;
+        }
+    }
+    return NULL;
 }
 
 // Default constructor.
@@ -149,12 +149,12 @@ void Call_graph::remove_node(Definition const *def)
 }
 
 // Add a call from caller to callee to the call graph.
-void Call_graph::add_call(Definition *caller, Definition *callee)
+void Call_graph::add_call(Definition *caller, Definition *callee, Position const *position)
 {
     MDL_ASSERT(caller != NULL && callee != NULL);
     Call_node *caller_node = get_call_node(caller);
     Call_node *callee_node = get_call_node(callee);
-    caller_node->add_callee(callee_node);
+    caller_node->add_callee(callee_node, position);
 }
 
 // Return the call graph for a material.

@@ -1,9 +1,9 @@
 /*
   zip_source_pkware_encode.c -- Traditional PKWARE encryption routines
-  Copyright (C) 2009-2020 Dieter Baron and Thomas Klausner
+  Copyright (C) 2009-2025 Dieter Baron and Thomas Klausner
 
   This file is part of libzip, a library to manipulate ZIP archives.
-  The authors can be contacted at <libzip@nih.at>
+  The authors can be contacted at <info@libzip.org>
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -31,17 +31,19 @@
   IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include "zipint.h"
+
+#include "zip_random.h"
 
 #include <stdlib.h>
 #include <string.h>
-
-#include "zipint.h"
 
 struct trad_pkware {
     char *password;
     zip_pkware_keys_t keys;
     zip_buffer_t *buffer;
     bool eof;
+    zip_dostime_t dostime;
     zip_error_t error;
 };
 
@@ -51,9 +53,7 @@ static zip_int64_t pkware_encrypt(zip_source_t *, void *, void *, zip_uint64_t, 
 static void trad_pkware_free(struct trad_pkware *);
 static struct trad_pkware *trad_pkware_new(const char *password, zip_error_t *error);
 
-
-zip_source_t *
-zip_source_pkware_encode(zip_t *za, zip_source_t *src, zip_uint16_t em, int flags, const char *password) {
+zip_source_t *zip_source_pkware_encode(zip_t *za, zip_source_t *src, zip_uint16_t em, int flags, const char *password) {
     struct trad_pkware *ctx;
     zip_source_t *s2;
 
@@ -67,7 +67,22 @@ zip_source_pkware_encode(zip_t *za, zip_source_t *src, zip_uint16_t em, int flag
     }
 
     if ((ctx = trad_pkware_new(password, &za->error)) == NULL) {
+        zip_error_set(&za->error, ZIP_ER_MEMORY, 0);
         return NULL;
+    }
+
+    if (zip_source_get_dos_time(src, &ctx->dostime) <= 0) {
+        zip_stat_t st;
+
+        if (zip_source_stat(src, &st) < 0) {
+            zip_error_set_from_source(&za->error, src);
+            trad_pkware_free(ctx);
+            return NULL;
+        }
+        if (_zip_u2d_time((st.valid & ZIP_STAT_MTIME) ? st.mtime : time(NULL), &ctx->dostime, &za->error) < 0) {
+            trad_pkware_free(ctx);
+            return NULL;
+        }
     }
 
     if ((s2 = zip_source_layered(za, src, pkware_encrypt, ctx)) == NULL) {
@@ -79,18 +94,8 @@ zip_source_pkware_encode(zip_t *za, zip_source_t *src, zip_uint16_t em, int flag
 }
 
 
-static int
-encrypt_header(zip_source_t *src, struct trad_pkware *ctx) {
-    struct zip_stat st;
-    unsigned short dostime, dosdate;
+static int encrypt_header(zip_source_t *src, struct trad_pkware *ctx) {
     zip_uint8_t *header;
-
-    if (zip_source_stat(src, &st) != 0) {
-        _zip_error_set_from_source(&ctx->error, src);
-        return -1;
-    }
-
-    _zip_u2d_time(st.mtime, &dostime, &dosdate);
 
     if ((ctx->buffer = _zip_buffer_new(NULL, ZIP_CRYPTO_PKWARE_HEADERLEN)) == NULL) {
         zip_error_set(&ctx->error, ZIP_ER_MEMORY, 0);
@@ -107,7 +112,7 @@ encrypt_header(zip_source_t *src, struct trad_pkware *ctx) {
         ctx->buffer = NULL;
         return -1;
     }
-    header[ZIP_CRYPTO_PKWARE_HEADERLEN - 1] = (zip_uint8_t)((dostime >> 8) & 0xff);
+    header[ZIP_CRYPTO_PKWARE_HEADERLEN - 1] = (zip_uint8_t)((ctx->dostime.time >> 8) & 0xff);
 
     _zip_pkware_encrypt(&ctx->keys, header, header, ZIP_CRYPTO_PKWARE_HEADERLEN);
 
@@ -115,8 +120,7 @@ encrypt_header(zip_source_t *src, struct trad_pkware *ctx) {
 }
 
 
-static zip_int64_t
-pkware_encrypt(zip_source_t *src, void *ud, void *data, zip_uint64_t length, zip_source_cmd_t cmd) {
+static zip_int64_t pkware_encrypt(zip_source_t *src, void *ud, void *data, zip_uint64_t length, zip_source_cmd_t cmd) {
     struct trad_pkware *ctx;
     zip_int64_t n;
     zip_uint64_t buffer_n;
@@ -124,6 +128,9 @@ pkware_encrypt(zip_source_t *src, void *ud, void *data, zip_uint64_t length, zip
     ctx = (struct trad_pkware *)ud;
 
     switch (cmd) {
+    case ZIP_SOURCE_AT_EOF:
+        return ctx->eof;
+
     case ZIP_SOURCE_OPEN:
         ctx->eof = false;
 
@@ -156,7 +163,7 @@ pkware_encrypt(zip_source_t *src, void *ud, void *data, zip_uint64_t length, zip
         }
 
         if ((n = zip_source_read(src, data, length)) < 0) {
-            _zip_error_set_from_source(&ctx->error, src);
+            zip_error_set_from_source(&ctx->error, src);
             return -1;
         }
 
@@ -192,14 +199,24 @@ pkware_encrypt(zip_source_t *src, void *ud, void *data, zip_uint64_t length, zip
             zip_error_set(&ctx->error, ZIP_ER_INVAL, 0);
             return -1;
         }
-        attributes->valid |= ZIP_FILE_ATTRIBUTES_VERSION_NEEDED;
+        attributes->valid |= ZIP_FILE_ATTRIBUTES_VERSION_NEEDED | ZIP_FILE_ATTRIBUTES_GENERAL_PURPOSE_BIT_FLAGS;
         attributes->version_needed = 20;
+        attributes->general_purpose_bit_flags = ZIP_GPBF_DATA_DESCRIPTOR;
+        attributes->general_purpose_bit_mask = ZIP_GPBF_DATA_DESCRIPTOR;
 
         return 0;
     }
 
+    case ZIP_SOURCE_GET_DOS_TIME:
+        if (length < sizeof(ctx->dostime)) {
+            zip_error_set(&ctx->error, ZIP_ER_INVAL, 0);
+            return -1;
+        }
+        (void)memcpy_s(data, sizeof(ctx->dostime), &ctx->dostime, sizeof(ctx->dostime));
+        return sizeof(ctx->dostime);
+
     case ZIP_SOURCE_SUPPORTS:
-        return zip_source_make_command_bitmap(ZIP_SOURCE_OPEN, ZIP_SOURCE_READ, ZIP_SOURCE_CLOSE, ZIP_SOURCE_STAT, ZIP_SOURCE_ERROR, ZIP_SOURCE_FREE, ZIP_SOURCE_GET_FILE_ATTRIBUTES, -1);
+        return zip_source_make_command_bitmap(ZIP_SOURCE_AT_EOF, ZIP_SOURCE_OPEN, ZIP_SOURCE_READ, ZIP_SOURCE_CLOSE, ZIP_SOURCE_STAT, ZIP_SOURCE_ERROR, ZIP_SOURCE_FREE, ZIP_SOURCE_GET_FILE_ATTRIBUTES, ZIP_SOURCE_GET_DOS_TIME, -1);
 
     case ZIP_SOURCE_ERROR:
         return zip_error_to_data(&ctx->error, data, length);
@@ -209,14 +226,12 @@ pkware_encrypt(zip_source_t *src, void *ud, void *data, zip_uint64_t length, zip
         return 0;
 
     default:
-        zip_error_set(&ctx->error, ZIP_ER_INVAL, 0);
-        return -1;
+        return zip_source_pass_to_lower_layer(src, data, length, cmd);
     }
 }
 
 
-static struct trad_pkware *
-trad_pkware_new(const char *password, zip_error_t *error) {
+static struct trad_pkware *trad_pkware_new(const char *password, zip_error_t *error) {
     struct trad_pkware *ctx;
 
     if ((ctx = (struct trad_pkware *)malloc(sizeof(*ctx))) == NULL) {
@@ -236,12 +251,12 @@ trad_pkware_new(const char *password, zip_error_t *error) {
 }
 
 
-static void
-trad_pkware_free(struct trad_pkware *ctx) {
+static void trad_pkware_free(struct trad_pkware *ctx) {
     if (ctx == NULL) {
         return;
     }
 
+    _zip_crypto_clear(ctx->password, strlen(ctx->password));
     free(ctx->password);
     _zip_buffer_free(ctx->buffer);
     zip_error_fini(&ctx->error);

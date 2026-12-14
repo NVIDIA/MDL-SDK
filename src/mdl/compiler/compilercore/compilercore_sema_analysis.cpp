@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -56,7 +32,7 @@ Stmt_info &Stmt_info_data::get_stmt_info(IStatement const *stmt)
 }
 
 // Get the analysis info for a statement.
-Stmt_info const &Stmt_info_data::get_stmt_info(IStatement const *stmt) const 
+Stmt_info const &Stmt_info_data::get_stmt_info(IStatement const *stmt) const
 {
     Stmt_map::const_iterator it = m_stmt_map.find(stmt);
     if (it == m_stmt_map.end()) {
@@ -654,24 +630,25 @@ bool Sema_analysis::has_one_case_reachable_exit(
         }
 
         if (IExpression const *label = case_stmt->get_label()) {
-            if (IExpression_literal const *lit = as<IExpression_literal>(label)) {
+            if (IValue const *value = get_value(label)) {
                 Stmt_info const &info = get_stmt_info(case_stmt);
                 if (info.m_case_has_break) {
                     // case has a reachable break
                     return true;
                 }
 
-                if (IValue_enum const *val = as<IValue_enum>(lit->get_value())) {
+                if (IValue_enum const *enum_val = as<IValue_enum>(value)) {
                     // remember this case
-                    case_set.insert(val->get_value());
+                    case_set.insert(enum_val->get_value());
                 }
             } else {
                 // should not happen here, a previous error
                 has_error = true;
             }
         } else {
-            if (def_node != NULL)
+            if (def_node != NULL) {
                 has_error = true;
+            }
             def_node = case_stmt;
         }
     }
@@ -2437,9 +2414,12 @@ IExpression *Sema_analysis::post_visit(IExpression_call *expr)
                                         expr->fold(&m_module, m_module.get_value_factory(), NULL);
 
                                     if (!is<IValue_bad>(val)) {
-                                        Position const *pos = &lit_expr->access_position();
-                                        lit_expr = m_module.create_literal(val, pos);
-                                        const_cast<IArgument *>(lit_arg)->set_argument_expr(expr);
+                                        if (!m_syntax_only_mode) {
+                                            Position const *pos = &lit_expr->access_position();
+                                            lit_expr = m_module.create_literal(val, pos);
+                                            const_cast<IArgument *>(lit_arg)
+                                                ->set_argument_expr(expr);
+                                        }
                                     } else {
                                         MDL_ASSERT(
                                             is_invalid && "Const fold failed for valid const_expr");

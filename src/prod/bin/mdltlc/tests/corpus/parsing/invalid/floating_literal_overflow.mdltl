@@ -1,0 +1,8 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+// This must be diagnosed here, before emitting an overflowing C++ literal.
+rules Floating_overflow bottomup {
+    bsdf() --> bsdf() [[ value = 1.0e1000 ]]; // expect-error: overflow
+}

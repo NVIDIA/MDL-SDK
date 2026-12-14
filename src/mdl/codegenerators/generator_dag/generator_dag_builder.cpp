@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -109,16 +85,21 @@ private:
         case IValue::VK_TEXTURE:
             {
                 IValue_texture const *tex = cast<IValue_texture>(r);
+                IValue_struct const *source_color_space = tex->get_color_space();
+                MDL_ASSERT(source_color_space != NULL);
                 if (tex->get_type()->get_shape() == IType_texture::TS_BSDF_DATA) {
+                    // The factory assigns its cached linear Rec. 709 color space.
                     return vf.create_bsdf_data_texture(
                         tex->get_bsdf_data_kind(),
                         tag,
                         0);
                 }
+                IValue_struct const *color_space =
+                    cast<IValue_struct>(vf.import(source_color_space));
                 return vf.create_texture(
                     tex->get_type(),
                     tex->get_string_value(),
-                    tex->get_gamma_mode(),
+                    color_space,
                     tex->get_selector(),
                     tag,
                     0);
@@ -1433,13 +1414,13 @@ void DAG_builder::get_file_id_table(DAG_unit const &src_unit)
     MDL_ASSERT(
         unit.get_file_name_count() == 0 && m_file_2_id_map.empty() &&
         "cannot merge into non-empty file ID table");
-    for (size_t i = 0, n = src_unit.get_file_name_count(); i < n; ++i) {
-        char const *fname = src_unit.get_fname(i);
+    // The file name table of the unit is empty, hence all file IDs stay identical.
+    bool same_file_ids = unit.copy_fname_table(src_unit);
+    MDL_ASSERT(same_file_ids && "file IDs changed while copying into an empty file name table");
+    (void)same_file_ids;
 
-        size_t ID = unit.register_file_name(fname);
-        m_file_2_id_map[fname] = ID;
-
-        MDL_ASSERT(ID == i + 1);
+    for (size_t i = 0, n = unit.get_file_name_count(); i < n; ++i) {
+        m_file_2_id_map[unit.get_fname(i)] = i + 1;
     }
 }
 

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2024 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /*! \page mi_neuray_example_distilling Example for Material Distilling and Baking
@@ -68,9 +44,9 @@ and showcases how to bake material sub-expressions to a texture.
         we first lookup a pointer to the call expression associated with the \c surface.scattering
         sub-expression of the distilled material and extract the semantic of that function for
         later use.
-        Depending of the target model, we set up a simple container storing material parameter
-        names and associated parameter values. We then analyze the distilled material and extract
-        material sub-expressions that match our parameters and collect them for later baking.
+        Depending on the target model, we set up a simple container mapping material parameter
+        names to bake paths and explicit default values. We then analyze the distilled material
+        and collect the paths of material sub-expressions that match our parameters for later baking.
         <!-- Workaround to prevent a layout problem after dd tags. -->
     </dd>
     <dt><b>
@@ -84,13 +60,22 @@ and showcases how to bake material sub-expressions to a texture.
         #mi::neuraylib::IMdl_distiller_api::create_baker() for the given bake-path. If the function
         #mi::neuraylib::IBaker::is_uniform returns \c true the expression attached to the path
         is constant in the sense that it does not depend on texture coordinates. Therefore,
-        it is sufficient to bake a constant value. We call #mi::neuraylib::IBaker::bake_constant()
-        and store the computed value in the material parameter struct.<br>
+        it is sufficient to bake a constant value. We create an #mi::IData value via
+        #mi::neuraylib::ITransaction::create() using the type name reported by
+        #mi::neuraylib::IBaker::get_type_name() and pass it to
+        #mi::neuraylib::IBaker::bake_constant().<br>
         In case of a varying bake path, we use the #mi::neuraylib::IImage_api to create a canvas
-        of the appropriate type, pass it to
-        mi::neuraylib::IBaker::bake_texture() and store it in the material parameter structure.
-        Back in main we call \c process_target_material. In this simple example we loop over all
-        material parameters again, print some information to stdout and save the baked textures.
+        using the pixel type reported by #mi::neuraylib::IBaker::get_pixel_type() and pass it to
+        #mi::neuraylib::IBaker::bake_texture(). When constant detection is enabled for a bake
+        without UV tiles or animation frames, we instead call
+        #mi::neuraylib::IBaker::bake_texture_with_constant_detection(), which can return a
+        constant value instead of a texture.<br>
+        Baked values, textures, and frame and UV tile canvases are local to each parameter's
+        baking iteration. The function \c process_parameter prints the result to stdout and,
+        when texture saving is enabled, queues the baked textures in a \c Canvas_exporter.
+        The inputs needed to calculate \c f0 for the specular-glossy target are kept until
+        after the loop, when \c f0 is calculated and processed. Back in main, we call
+        \c Canvas_exporter::do_export() to save the queued textures.
         <!-- Workaround to prevent a layout problem after dd tags. -->
     </dd>
 </dl>

@@ -300,6 +300,11 @@ void Errors::Error(Token const *t, const char *s) {
 	count++;
 }
 
+void Errors::Error(Token const *t, int code, Error_params const &params) {
+	printf("-- line %d col %d: Error code %d\n", t->line, t->col, code);
+	count++;
+}
+
 void Errors::Warning(int line, int col, char const *s) {
 	printf("-- line %d col %d: %s\n", line, col, s);
 }

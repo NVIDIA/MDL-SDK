@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /// \file
@@ -61,7 +37,7 @@ struct Mdl_browser_command_line_options
             {
                 // options without argument
                 if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0)
-                    print_usage();
+                    print_usage(EXIT_SUCCESS);
 
                 else if (strcmp(opt, "-c") == 0 || strcmp(opt, "--cache_rebuild") == 0)
                     cache_rebuild = true;
@@ -73,17 +49,27 @@ struct Mdl_browser_command_line_options
                     no_qt_mode = true;
 
                 // options with one argument
-                else if (i < argc - 1)
+                else if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0)
                 {
-                    if (strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0)
-                        search_paths.emplace_back(argv[++i]);
-
-                    if (strcmp(opt, "-l") == 0 || strcmp(opt, "--locale") == 0)
-                        locale = argv[++i];
+                    if (i == argc - 1)
+                    {
+                        std::cerr << "Argument for " << opt << " missing." << std::endl;
+                        print_usage();
+                    }
+                    search_paths.emplace_back(argv[++i]);
+                }
+                else if (strcmp(opt, "-l") == 0 || strcmp(opt, "--locale") == 0)
+                {
+                    if (i == argc - 1)
+                    {
+                        std::cerr << "Argument for " << opt << " missing." << std::endl;
+                        print_usage();
+                    }
+                    locale = argv[++i];
                 }
                 else
                 {
-                    std::cerr << "Invalid number of arguments." << std::endl;
+                    std::cerr << "Unknown option: \"" << opt << "\"." << std::endl;
                     print_usage();
                     exit(EXIT_FAILURE);
                 }
@@ -100,7 +86,7 @@ struct Mdl_browser_command_line_options
     }
 
     // print print_usage to help specifying the options correctly
-    void print_usage()
+    void print_usage(int exit_code = EXIT_FAILURE)
     {
         std::cout
             << "Usage: " << prog_name.c_str() << " [options] [<value>]\n"
@@ -112,7 +98,7 @@ struct Mdl_browser_command_line_options
             << "  -l|--locale <val>             localization code (see ISO 639-1 standard).\n"
             << "  --no_qt_mode                  show the standalone use-case.\n"
             << std::endl;
-        exit(EXIT_FAILURE);
+        exit(exit_code);
     }
 
 private:

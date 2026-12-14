@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_code_generators.h
 /// \brief Interfaces for MDL code generators
@@ -373,11 +349,7 @@ public:
     };
 
 public:
-    /// Get the DAG_unit of this lambda function.
-    virtual DAG_unit &get_dag_unit() = 0;
-
-    /// Get the DAG_unit of this lambda function.
-    virtual DAG_unit const &get_dag_unit() const = 0;
+    // Note: get_dag_unit() is inherited from IDag_builder.
 
     /// Get the type factory of this function.
     virtual IType_factory *get_type_factory() = 0;
@@ -512,7 +484,8 @@ public:
     /// \param res_kind        the kind of the resource (texture or invalid reference)
     /// \param res_url         the URL of the texture resource if any
     /// \param res_sel         the selector of the texture resource if any
-    /// \param gamma           the gamma mode of this resource
+    /// \param color_space     the color space associated with this texture mapping, including an
+    ///                        invalid-reference mapping; NULL is not allowed
     /// \param bsdf_data_kind  the kind of BSDF data in case of BSDF data textures
     /// \param shape           the shape of this resource
     /// \param res_tag         the tag of the texture resource
@@ -525,7 +498,7 @@ public:
         IValue::Kind                   res_kind,
         char const                     *res_url,
         char const                     *res_sel,
-        IValue_texture::gamma_mode     gamma,
+        IValue_struct const            *color_space,
         IValue_texture::Bsdf_data_kind bsdf_data_kind,
         IType_texture::Shape           shape,
         int                            res_tag,
@@ -684,11 +657,16 @@ public:
     /// \param res_kind        the resource kind
     /// \param res_url         the resource url
     /// \param res_sel         the resource selector (for textures) or NULL
+    /// \param tex_shape       the texture shape
+    /// \param color_space     the texture color-space snapshot; its origin identifier is copied
+    ///                         before this method returns
     /// \param tag             the tag value
     virtual void set_resource_tag(
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
         char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space,
         int                            tag) = 0;
 
     /// Remap a resource value according to the resource map.
@@ -804,11 +782,16 @@ public:
     /// \param res_kind        the resource kind
     /// \param res_url         the resource url
     /// \param res_sel         the resource selector (for textures) or NULL
+    /// \param tex_shape       the texture shape
+    /// \param color_space     the texture color-space snapshot; its origin identifier is copied
+    ///                         before this method returns
     /// \param tag             the tag value
     virtual void set_resource_tag(
         Resource_tag_tuple::Kind const res_kind,
         char const                     *res_url,
         char const                     *res_sel,
+        IType_texture::Shape            tex_shape,
+        Resource_texture_color_space const &color_space,
         int                            tag) = 0;
 };
 
@@ -1040,6 +1023,19 @@ class ICode_generator_jit : public
     /// The name of the option to disable exception handling in the JIT code generator.
     #define MDL_JIT_OPTION_DISABLE_EXCEPTIONS "jit_disable_exceptions"
 
+    /// The name of the option to make the JIT code generator emit full debug
+    /// information (Using DWARF, including debug info for libBSDF).
+    #define MDL_JIT_OPTION_FULL_DEBUG "jit_full_debug"
+
+    /// The name of the option that tells the JIT code generator that the
+    /// generated module is intended to be executed with floating-point
+    /// exception trapping enabled. When set, the emitter tags the produced
+    /// object file with a small ELF note section so that the crash reporter
+    /// (and other consumers of \c notifyObjectLoaded) can identify modules
+    /// that opted into FP-trap mode without having to track that state out
+    /// of band. This option does not by itself enable any trap behaviour.
+    #define MDL_JIT_OPTION_TRAP_FP_EXCEPTIONS "jit_trap_fp_exceptions"
+
     /// The name of the option to let the the JIT code generator create a read-only
     /// constant segment.
     #define MDL_JIT_OPTION_ENABLE_RO_SEGMENT "jit_enable_ro_segment"
@@ -1050,6 +1046,10 @@ class ICode_generator_jit : public
 
     /// The name of the option to set the fast-math optimization of the JIT code generator.
     #define MDL_JIT_OPTION_FAST_MATH "jit_fast_math"
+
+    /// The name of the option to set the allow fused float point operations optimization
+    /// in the JIT code generator.
+    #define MDL_JIT_OPTION_ALLOW_FUSED_FP_OPS "jit_allow_fused_fp_ops"
 
     /// The name of the option to include the uniform state in the MDL state.
     #define MDL_JIT_OPTION_INCLUDE_UNIFORM_STATE "jit_include_uniform_state"

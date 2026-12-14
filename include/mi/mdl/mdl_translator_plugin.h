@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 /// \file mi/mdl/mdl_translator_plugin.h
 /// \brief Interfaces for the MDL core compiler translator plugin.
@@ -35,6 +11,7 @@
 namespace mi {
 namespace mdl {
 
+class IInput_stream;
 class IModule;
 class IModule_cache;
 class IThread_context;
@@ -64,6 +41,21 @@ public:
 
     /// If this translator puts converted modules into a virtual root package, return its name.
     virtual char const *get_virtual_root_package() const = 0;
+
+    /// Get the source content of a module owned by this translator.
+    ///
+    /// This is the translator-side counterpart of MDL::get_builtin_file().
+    /// MDL falls back to iterating all registered translators when it cannot
+    /// resolve a module against its own builtin table -- this lets a
+    /// translator expose source bytes it keeps baked in.
+    ///
+    /// \param module_name  an absolute MDL module name
+    ///
+    /// \return  an input stream over the module's source, or NULL if this
+    ///          translator does not own source for \p module_name. The
+    ///          caller owns the returned interface and is responsible for
+    ///          releasing it.
+    virtual IInput_stream *get_builtin_file(char const *module_name) = 0;
 };
 
 } // mdl

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2011-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
@@ -42,6 +18,7 @@
 
 #include <mi/base/handle.h>
 #include <mi/math/color.h>
+#include <mi/neuraylib/icolor_space.h>
 
 #include <base/system/main/access_module.h>
 #include <base/lib/mem/mem.h>
@@ -84,6 +61,13 @@ mi::Float32 rand_float32()
 {
     static std::mt19937 prng;
     return static_cast<float>(static_cast<double>(prng()) / prng.max());
+}
+
+
+mi::Float32 project_canvas_color_space_to_gamma( const mi::neuraylib::ICanvas* canvas)
+{
+    mi::base::Handle<const mi::neuraylib::IColor_space> color_space( canvas->get_color_space());
+    return g_image_module->project_to_gamma( color_space.get());
 }
 
 
@@ -260,8 +244,9 @@ void test_gamma()
 
     // generate the source pixels in PT_COLOR format
     mi::base::Handle<mi::neuraylib::ICanvas> input(
-        new IMAGE::Canvas_impl( IMAGE::PT_COLOR, N, 1, 1, false, 1.0f));
-    MI_CHECK_EQUAL( input->get_gamma(), 1.0f);
+        new IMAGE::Canvas_impl(
+            IMAGE::PT_COLOR, N, 1, 1, false, /*color_space*/ nullptr));
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( input.get()), 1.0f);
 
     mi::base::Handle<mi::neuraylib::ITile> input_tile( input->get_tile());
     for( mi::Uint32 i = 0; i < N; ++i) {
@@ -281,24 +266,29 @@ void test_gamma()
     // generate the source pixels in Type format
     mi::base::Handle<mi::neuraylib::ICanvas> tmp1(
         g_image_module->convert_canvas( input.get(), Type));
-    MI_CHECK_EQUAL( tmp1->get_gamma(), 1.0f);
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( tmp1.get()), 1.0f);
 
     // encode for gamma 2.2 (LDR)
-    mi::base::Handle<mi::neuraylib::ICanvas> tmp2( g_image_module->copy_canvas( tmp1.get()));
-    MI_CHECK_EQUAL( tmp2->get_gamma(), 1.0f);
-    g_image_module->adjust_gamma( tmp2.get(), 2.2f);
-    MI_CHECK_EQUAL( tmp2->get_gamma(), 2.2f);
+    mi::base::Handle<mi::neuraylib::ICanvas> tmp2( g_image_module->clone_canvas( tmp1.get()));
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( tmp2.get()), 1.0f);
+    mi::base::Handle<mi::neuraylib::IColor_space> gamma_2_2(
+        g_image_module->create_color_space( 2.2f));
+    MI_CHECK_EQUAL( g_image_module->convert_color_space( tmp2.get(), gamma_2_2.get()), 0);
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( tmp2.get()), 2.2f);
 
     // encode for gamma 1.0 (HDR, linear)
-    mi::base::Handle<mi::neuraylib::ICanvas> tmp3( g_image_module->copy_canvas( tmp2.get()));
-    MI_CHECK_EQUAL( tmp3->get_gamma(), 2.2f);
-    g_image_module->adjust_gamma( tmp3.get(), 1.0f);
-    MI_CHECK_EQUAL( tmp3->get_gamma(), 1.0f);
+    mi::base::Handle<mi::neuraylib::ICanvas> tmp3( g_image_module->clone_canvas( tmp2.get()));
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( tmp3.get()), 2.2f);
+    mi::base::Handle<mi::neuraylib::IColor_space> gamma_1_0(
+        g_image_module->create_color_space( 1.0f));
+    MI_CHECK_EQUAL( g_image_module->convert_color_space(
+        tmp3.get(), gamma_2_2.get(), gamma_1_0.get()), 0);
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( tmp3.get()), 1.0f);
 
     // convert the dest pixel in PT_COLOR format
     mi::base::Handle<mi::neuraylib::ICanvas> output(
         g_image_module->convert_canvas( tmp3.get(), IMAGE::PT_COLOR));
-    MI_CHECK_EQUAL( output->get_gamma(), 1.0f);
+    MI_CHECK_EQUAL( project_canvas_color_space_to_gamma( output.get()), 1.0f);
 
     // compare with source pixels
     mi::base::Handle<mi::neuraylib::ITile> tmp1_tile( tmp1->get_tile());

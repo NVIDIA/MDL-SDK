@@ -1,35 +1,10 @@
 /******************************************************************************
- * Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 #include "pch.h"
 
 #include <cctype>
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -216,6 +191,10 @@ public:
         , m_error_line(1)
         , m_error_column(1)
     {
+        // An optional UTF-8 BOM is not part of the source's character columns.
+        if (m_length >= 3 && std::memcmp(m_source, "\xEF\xBB\xBF", 3) == 0) {
+            m_pos = 3;
+        }
     }
 
     Token next()
@@ -264,6 +243,14 @@ public:
             return token;
         }
 
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            // Validate the encoding before diagnosing a character forbidden here.
+            advance_char();
+            token.kind = TK_ERROR;
+            set_error("non-ASCII character outside string or comment", token.line, token.column);
+            return token;
+        }
+
         token.kind = scan_operator();
         token.text.assign(m_source + start, m_pos - start);
         if (token.kind != TK_ERROR) {
@@ -296,13 +283,69 @@ private:
         return m_pos + len <= m_length && std::strncmp(m_source + m_pos, s, len) == 0;
     }
 
+    // Return the byte width of a Unicode scalar value, or zero for malformed
+    // UTF-8. Do not replace or discard bytes: token text keeps the original UTF-8.
+    size_t utf8_width() const
+    {
+        unsigned char lead = static_cast<unsigned char>(peek());
+        size_t width;
+        unsigned value, minimum;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            width = 2;
+            value = lead & 0x1F;
+            minimum = 0x80;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            width = 3;
+            value = lead & 0x0F;
+            minimum = 0x800;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            width = 4;
+            value = lead & 0x07;
+            minimum = 0x10000;
+        } else {
+            return 0;
+        }
+        if (width > m_length - m_pos)
+            return 0;
+        for (size_t i = 1; i < width; ++i) {
+            unsigned char byte = static_cast<unsigned char>(peek(i));
+            if ((byte & 0xC0) != 0x80)
+                return 0;
+            value = (value << 6) | (byte & 0x3F);
+        }
+        if (value < minimum || value > 0x10FFFF ||
+            (value >= 0xD800 && value <= 0xDFFF))
+            return 0;
+        return width;
+    }
+
     void advance_char()
     {
         if (eof()) {
             return;
         }
 
-        char c = m_source[m_pos++];
+        unsigned char c = static_cast<unsigned char>(peek());
+        if (c == 0) {
+            set_error("embedded NUL byte in source", m_line, m_column);
+            // A source byte is not the end-of-input sentinel. Stop scanning
+            // before it can reach the AST's null-terminated strings.
+            m_pos = m_length;
+            return;
+        }
+        if (c >= 0x80) {
+            size_t width = utf8_width();
+            if (width == 0) {
+                set_error("invalid UTF-8 sequence", m_line, m_column);
+                // Stop all scanning loops while preserving the first error.
+                m_pos = m_length;
+                return;
+            }
+            m_pos += width;
+            ++m_column;
+            return;
+        }
+        ++m_pos;
         if (c == '\r') {
             if (!eof() && peek() == '\n') {
                 ++m_pos;
@@ -876,11 +919,8 @@ private:
             if (!expect(TK_STRING_LITERAL, "string literal")) {
                 return false;
             }
-            std::string dname = m_curr.text;
-            if (dname.size() >= 2) {
-                dname = dname.substr(1, dname.size() - 2);
-            }
-            rule_name = m_symtab->get_symbol(dname.c_str());
+            Value_string *dname = m_value_factory->get_string_literal(m_curr.text.c_str());
+            rule_name = m_symtab->get_symbol(dname->get_value());
         }
 
         while (m_la.kind == TK_DEBUG_PRINT) {
@@ -1663,8 +1703,9 @@ private:
             kind == TK_STRING_LITERAL;
     }
 
-    static unsigned integer_value(char const *val)
+    static unsigned integer_value(char const *val, bool &overflow)
     {
+        overflow = false;
         unsigned base = 0;
         unsigned res = 0;
 
@@ -1705,6 +1746,11 @@ private:
             case 'f': case 'F': digit = 15; break;
             default: return res;
             }
+            // Check before multiplying, retaining all valid 32-bit bit patterns.
+            if (res > (0xffffffffu - digit) / base) {
+                overflow = true;
+                return 0;
+            }
             res *= base;
             res += digit;
             ++s;
@@ -1714,16 +1760,30 @@ private:
     bool parse_literal(Expr *&expr)
     {
         if (accept(TK_INTEGER_LITERAL)) {
-            unsigned u = integer_value(m_curr.text.c_str());
+            bool overflow = false;
+            unsigned u = integer_value(m_curr.text.c_str(), overflow);
+            if (overflow) {
+                set_error("Integer constant overflow", m_curr.line, m_curr.column);
+                return false;
+            }
             Value *v = m_value_factory->get_int(int(u));
             expr = m_expr_factory->create_literal(curr_loc(), v);
             return true;
         }
         if (accept(TK_FLOATING_LITERAL)) {
             char *end = nullptr;
-            errno = 0;
             float value = std::strtof(m_curr.text.c_str(), &end);
-            (void)end;
+            // ERANGE also covers valid subnormal results; reject overflow only.
+            if (!std::isfinite(value)) {
+                set_error("Floating point constant overflow", m_curr.line, m_curr.column);
+                return false;
+            }
+            if (*end == 'f' || *end == 'F' || *end == 'd' || *end == 'D')
+                ++end;
+            if (*end != '\0') {
+                set_error("Invalid floating point constant", m_curr.line, m_curr.column);
+                return false;
+            }
             Value *v = m_value_factory->get_float(value, m_curr.text.c_str());
             expr = m_expr_factory->create_literal(curr_loc(), v);
             return true;
@@ -1739,7 +1799,7 @@ private:
             return true;
         }
         if (accept(TK_STRING_LITERAL)) {
-            Value *v = m_value_factory->get_string(m_curr.text.c_str());
+            Value *v = m_value_factory->get_string_literal(m_curr.text.c_str());
             expr = m_expr_factory->create_literal(curr_loc(), v);
             return true;
         }

@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_core/calls/example_calls.cpp
@@ -35,6 +11,7 @@
 #include <vector>
 
 #include "example_shared.h"
+#include "example_shared_color_space.h"
 
 using Call_argument = mi::mdl::DAG_call::Call_argument;
 
@@ -61,11 +38,20 @@ void create_textured_material(Material_compiler &mc, bool use_class_compilation)
     //       ::tex::gamma_default)).tint
     //
 
+    // Look up the color space for the texture value in the ::color_space standard
+    // module. "cs_legacy" reproduces the behavior of the former legacy default
+    // gamma mode (zero primaries, gamma -2.0).
+    mi::base::Handle<mi::mdl::IModule const> cs_module(mc.load_module("::color_space"));
+    check_success(cs_module && cs_module->is_valid());
+    mi::mdl::IValue_struct const *color_space =
+        create_stdlib_color_space(cs_module.get(), *vf, "cs_legacy");
+    check_success(color_space != nullptr);
+
     // Create the texture value for the ::base::file_texture() call
     mi::mdl::IValue_texture const *tex = vf->create_texture(
         tf->create_texture(mi::mdl::IType_texture::TS_2D),
         "/nvidia/sdk_examples/resources/example.png",
-        mi::mdl::IValue_texture::gamma_default,
+        color_space,
         /*selector=*/ "",
         /*tag=*/ 0,
         /*tag_version=*/ 0);
@@ -105,16 +91,17 @@ void create_textured_material(Material_compiler &mc, bool use_class_compilation)
     mc.get_printer()->print(mat_instance.get_material_instance().get());
 }
 
-void usage()
+void usage(int exit_code = EXIT_FAILURE)
 {
     std::cerr
         << "Usage: example_calls [options]\n"
-        << "--cc            use class compilation\n"
-        << "--mdl_path      mdl search path, can occur multiple times\n"
+        << "-h|--help            print this text and exit\n"
+        << "--cc                 use class compilation\n"
+        << "-p|--mdl_path <path> mdl search path, can occur multiple times\n"
         << std::endl;
 
     keep_console_open();
-    exit(EXIT_FAILURE);
+    exit(exit_code);
 }
 
 int MAIN_UTF8(int argc, char *argv[])
@@ -125,9 +112,11 @@ int MAIN_UTF8(int argc, char *argv[])
 
     bool use_class_compilation = false;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--cc") == 0)
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
+            usage(EXIT_SUCCESS);
+        else if (strcmp(argv[i], "--cc") == 0)
             use_class_compilation = true;
-        else if (strcmp(argv[i], "--mdl_path") == 0) {
+        else if (strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "--mdl_path") == 0) {
             if (i + 1 < argc)
                 mdl_paths.push_back(argv[++i]);
             else

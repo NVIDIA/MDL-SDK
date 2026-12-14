@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/optix7/optix7_mdl.cpp
@@ -74,6 +50,8 @@
 #include "utils/gl_display.h"
 
 #include "utils/profiling.h"
+
+using mi::examples::io::parse_number;
 using namespace mi::examples::profiling;
 
 #define WINDOW_TITLE "MDL SDK OptiX 7 Example"
@@ -456,10 +434,13 @@ bool initEnvironmentLight(PathTracerState &state, const std::string& env_path)
         state.params.env_light.size.x = rx;
         state.params.env_light.size.y = ry;
 
-        // Check, whether we need to convert the image
-        char const *image_type = image->get_type(0, 0);
-        if (strcmp(image_type, "Color") != 0 && strcmp(image_type, "Float32<4>") != 0) {
-            canvas = state.mdl_helper->get_image_api()->convert(canvas.get(), "Color");
+        // The environment map is a DB image rather than a DB texture, so the
+        // source color space is the one the image file reader tagged the canvas with.
+        if (mi::examples::color_space::convert_to_operating_color_space(
+                state.mdl_helper->get_image_api().get(), "Color", canvas,
+                env_path.c_str()) != 0)
+        {
+            return false;
         }
 
         // Copy the image data to a CUDA array
@@ -2244,14 +2225,14 @@ private:
 //
 //------------------------------------------------------------------------------
 
-void printUsageAndExit(const char* argv0)
+void printUsageAndExit(const char* argv0, int exit_code = EXIT_FAILURE)
 {
     std::cerr <<
         "Usage  : " << argv0 << " [options] [<material_name>]\n"
         "Options:\n"
-        " --help | -h             Print this usage message\n"
+        " --help | -h             Print this usage message and exit\n"
         " --file | -f <filename>  File for image output\n"
-        " --launch-samples | -s   Number of samples per pixel per launch (default: 1)\n"
+        " --launch-samples | -s <count> Number of samples per pixel per launch (default: 1)\n"
         " --mdl_path | -p <path>  MDL search path, can occur multiple times\n"
         " --device <id>           Run on CUDA device <id> (default: 0)\n"
         " --hdr <filename>        HDR environment map (default: data/environment.hdr)\n"
@@ -2260,10 +2241,10 @@ void printUsageAndExit(const char* argv0)
         " --model <name>          Can be \"sphere\" or \"cube\" (default: sphere)\n"
         " --nocc                  Disable class-compilation for MDL material\n"
         " --use-direct-call       Use OptiX direct callables to call MDL generated code\n"
-        " --iterations | -i       Number of iterations in file mode, does not improve image\n"
+        " --iterations | -i <count> Number of iterations in file mode (default: 1); does not improve image\n"
         "                         (for benchmarks)\n"
         " --disable-cache         Disable the OptiX shader cache (for benchmarks)\n";
-    exit(0);
+    exit(exit_code);
 }
 
 
@@ -2297,7 +2278,7 @@ int main(int argc, char* argv[])
         const std::string arg = argv[i];
         if (!arg.empty() && arg[0] == '-') {
             if (arg == "--help" || arg == "-h") {
-                printUsageAndExit(argv[0]);
+                printUsageAndExit(argv[0], EXIT_SUCCESS);
             } else if (arg == "--file" || arg == "-f") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
@@ -2305,7 +2286,7 @@ int main(int argc, char* argv[])
             } else if (arg == "--launch-samples" || arg == "-s") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
-                state.params.samples_per_launch = atoi(argv[++i]);
+                state.params.samples_per_launch = parse_number<int>(argv[++i], "--launch-samples", 1);
             } else if (arg == "--mdl_path" || arg == "-p") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
@@ -2317,16 +2298,17 @@ int main(int argc, char* argv[])
             } else if (arg == "--device") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
-                cuda_device_id = atoi(argv[++i]);
+                cuda_device_id = parse_number<int>(argv[++i], "--device", 0);
             } else if (arg == "--res") {
                 if (i >= argc - 2)
                     printUsageAndExit(argv[0]);
-                state.params.width  = atoi(argv[++i]);
-                state.params.height = atoi(argv[++i]);
+                state.params.width  = parse_number<int>(argv[++i], "--res", 1);
+                state.params.height = parse_number<int>(argv[++i], "--res", 1);
             } else if (arg == "--fov") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
-                state.fovH = float(atof(argv[++i]));
+                state.fovH = parse_number<float>(
+                    argv[++i], "--fov", (std::numeric_limits<float>::min)(), std::nextafter(180.0f, 0.0f));
             } else if (arg == "--model") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
@@ -2340,7 +2322,7 @@ int main(int argc, char* argv[])
             } else if (arg == "--iterations" || arg == "-i") {
                 if (i >= argc - 1)
                     printUsageAndExit(argv[0]);
-                iterations = atoi(argv[++i]);
+                iterations = parse_number<int>(argv[++i], "--iterations", 1);
             } else if (arg == "--disable-cache") {
                 disable_optix_cache = true;
             } else {
@@ -2457,11 +2439,13 @@ int main(int argc, char* argv[])
 
             // export canvas to file
             mi::base::Handle<mi::neuraylib::IFactory> factory(state.mdl_helper->get_factory());
-            mi::base::Handle<mi::IBoolean> option_force_default_gamma(
+            // Let the exporter pick the color space matching the exported pixel type
+            mi::base::Handle<mi::IBoolean> option_force_default_color_space(
                 factory->create<mi::IBoolean>());
-            option_force_default_gamma->set_value(true);
+            option_force_default_color_space->set_value(true);
             mi::base::Handle<mi::IMap> export_options(factory->create<mi::IMap>("Map<Interface>"));
-            export_options->insert("force_default_gamma", option_force_default_gamma.get());
+            export_options->insert(
+                "force_default_color_space", option_force_default_color_space.get());
             state.mdl_helper->get_impexp_api()->export_canvas(
                 outfile.c_str(), canvas.get(), export_options.get());
         }

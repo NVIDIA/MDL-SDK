@@ -1,0 +1,11 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *****************************************************************************/
+
+rules Scanner_longest_match_boundaries bottomup {
+    shift_ops() --> result()
+        if (a>>>b>>c<<d<=e>=f<g>h==i!=j&&k||l)
+        where
+            arrowish = pre-- + post++ + --before + ++after
+            attr_ok = option(opt@::type::Name)[[pattern ~ node(_), exact = other(_)]];
+}

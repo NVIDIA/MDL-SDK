@@ -1,0 +1,259 @@
+/******************************************************************************
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *  * Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ *  * Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *  * Neither the name of NVIDIA CORPORATION nor the names of its
+ *    contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *****************************************************************************/
+
+mdl 1.12;
+
+// This module demonstrates texture color-space conversion by exchanging the red and green
+// channels and primaries in small PNG test images. The examples provide an exact positive
+// result, an intentionally wrong negative control, and comparison views.
+
+// Try all five materials with the CUDA examples, from any directory.
+// Adapt the source/build paths and configuration to your CMake build. The MDL search
+// path must contain the nvidia directory. Copy the commands inside the block comments.
+//
+// Windows (PowerShell):
+/*
+$buildDir = "C:/path/to/build"
+$sourceDir = "C:/path/to/source"
+$config = "Debug"
+$dllDirs = @(
+    "$buildDir/prod/lib/mdl_core/$config",
+    "$buildDir/prod/lib/mdl_sdk/$config",
+    "$buildDir/shaders/plugin/openimageio/$config",
+    "$buildDir/shaders/plugin/dds/$config"
+)
+$env:PATH = ($dllDirs -join ';') + ';' + $env:PATH
+$mdlPath = "$sourceDir/prod/mdl_examples/mdl"
+$module = "::nvidia::sdk_examples::tutorials_color_space"
+$materials = @(
+    "${module}::reference_lin_rec709",
+    "${module}::swapped_red_green_uncorrected",
+    "${module}::swapped_red_green_corrected",
+    "${module}::reference_vs_corrected_split",
+    "${module}::reference_vs_corrected_difference"
+)
+
+# MDL Core:
+& "$buildDir/prod/mdl_examples/mdl_core/df_cuda/$config/df_cuda.exe" --mdl_path $mdlPath @materials
+& "$buildDir/prod/mdl_examples/mdl_core/execution_cuda/$config/execution_cuda.exe" --mdl_path $mdlPath -o color_space_core.png @materials
+
+# MDL SDK:
+& "$buildDir/prod/mdl_examples/mdl_sdk/df_cuda/$config/df_cuda.exe" --mdl_path $mdlPath @materials
+& "$buildDir/prod/mdl_examples/mdl_sdk/execution_cuda/$config/execution_cuda.exe" --mdl_path $mdlPath -o color_space_sdk.png @materials
+
+*/
+
+// Linux (Bash; config must match CMAKE_BUILD_TYPE for single-configuration builds):
+/*
+buildDir="/path/to/build"
+sourceDir="/path/to/source"
+config="Debug"
+mdlPath="$sourceDir/prod/mdl_examples/mdl"
+dllDirs=(
+    "$buildDir/prod/lib/mdl_core/$config"
+    "$buildDir/prod/lib/mdl_sdk/$config"
+    "$buildDir/shaders/plugin/openimageio/$config"
+    "$buildDir/shaders/plugin/dds/$config"
+)
+export LD_LIBRARY_PATH="$(IFS=:; echo "${dllDirs[*]}")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+module="::nvidia::sdk_examples::tutorials_color_space"
+materials=(
+    "${module}::reference_lin_rec709"
+    "${module}::swapped_red_green_uncorrected"
+    "${module}::swapped_red_green_corrected"
+    "${module}::reference_vs_corrected_split"
+    "${module}::reference_vs_corrected_difference"
+)
+
+# MDL Core:
+"$buildDir/prod/mdl_examples/mdl_core/df_cuda/$config/df_cuda" --mdl_path "$mdlPath" "${materials[@]}"
+"$buildDir/prod/mdl_examples/mdl_core/execution_cuda/$config/execution_cuda" --mdl_path "$mdlPath" -o color_space_core.png "${materials[@]}"
+
+# MDL SDK:
+"$buildDir/prod/mdl_examples/mdl_sdk/df_cuda/$config/df_cuda" --mdl_path "$mdlPath" "${materials[@]}"
+"$buildDir/prod/mdl_examples/mdl_sdk/execution_cuda/$config/execution_cuda" --mdl_path "$mdlPath" -o color_space_sdk.png "${materials[@]}"
+*/
+
+// df_cuda opens an interactive window; use the left/right arrow keys to switch materials.
+//
+// execution_cuda writes an image combining the materials in a checkerboard pattern,
+// evaluating surface.scattering.tint rather than rendering the full material.
+// Its 4x4 grid selects materials with (column ^ row) % material_count, so only the
+// first four materials appear when all five are supplied. To view the difference
+// material, run either execution_cuda command with $materials[4] instead of @materials
+// in PowerShell, or "${materials[4]}" instead of "${materials[@]}" in Bash.
+
+// These modules provide the texture lookup, color-space declarations, diffuse materials,
+// annotations, math operations, and texture-coordinate access used by the examples below.
+import ::anno::*;
+import ::color_space::*;
+import ::df::*;
+import ::math::*;
+import ::state::*;
+import ::tex::*;
+
+// Describes linear Rec. 709 with its red and green primaries intentionally exchanged.
+// A texture whose red and green channels are also exchanged represents the same colors as
+// the ordinary reference texture when both are converted to linear Rec. 709.
+export const color_space::color_space cs_lin_rec709_red_green_swapped =
+    color_space::color_space(
+        float2(0.300, 0.600),
+        float2(0.640, 0.330),
+        float2(0.150, 0.060),
+        float2(0.3127, 0.3290),
+        1.0,
+        0.0);
+
+// Repeats a texture over the material surface so the small PNG test pattern is easy to see.
+color sample_texture(
+    uniform texture_2d texture,
+    uniform float uv_scale)
+= let {
+    float3 tex_coord = state::texture_coordinate(0);
+}
+in tex::lookup_color(
+    texture,
+    float2(tex_coord.x, tex_coord.y) * uv_scale,
+    tex::wrap_repeat,
+    tex::wrap_repeat);
+
+// Establishes the expected appearance using ordinary channels and linear Rec. 709 primaries.
+export material reference_lin_rec709(
+    uniform texture_2d texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene.png",
+        color_space::cs_lin_rec709),
+    uniform float uv_scale = 16.0
+    [[ anno::hard_range(0.25, 16.0) ]]
+)
+[[
+    anno::display_name("Color space reference: linear Rec. 709"),
+    anno::description(
+        "Reference texture with ordinary RGB channels and linear Rec. 709 primaries.")
+]]
+= let {
+    color tint = sample_texture(texture, uv_scale);
+}
+in material(
+    surface: material_surface(
+        scattering: df::diffuse_reflection_bsdf(tint: tint)));
+
+// Provides a negative control by interpreting exchanged channels as ordinary linear Rec. 709.
+export material swapped_red_green_uncorrected(
+    uniform texture_2d texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene_swap_red_green.png",
+        color_space::cs_lin_rec709),
+    uniform float uv_scale = 16.0
+    [[ anno::hard_range(0.25, 16.0) ]]
+)
+[[
+    anno::display_name("Color space control: swapped channels, uncorrected"),
+    anno::description(
+        "Negative control: red and green texture channels are swapped but the primaries are not.")
+]]
+= let {
+    color tint = sample_texture(texture, uv_scale);
+}
+in material(
+    surface: material_surface(
+        scattering: df::diffuse_reflection_bsdf(tint: tint)));
+
+// Corrects the exchanged channels with exchanged primaries; this should match the reference.
+export material swapped_red_green_corrected(
+    uniform texture_2d texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene_swap_red_green.png",
+        cs_lin_rec709_red_green_swapped),
+    uniform float uv_scale = 16.0
+    [[ anno::hard_range(0.25, 16.0) ]]
+)
+[[
+    anno::display_name("Color space test: swapped channels and primaries"),
+    anno::description(
+        "Expected to match the reference after conversion to the linear Rec. 709 operating space.")
+]]
+= let {
+    color tint = sample_texture(texture, uv_scale);
+}
+in material(
+    surface: material_surface(
+        scattering: df::diffuse_reflection_bsdf(tint: tint)));
+
+// Places the reference and corrected textures side by side; their boundary should be invisible.
+export material reference_vs_corrected_split(
+    uniform texture_2d reference_texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene.png",
+        color_space::cs_lin_rec709),
+    uniform texture_2d corrected_texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene_swap_red_green.png",
+        cs_lin_rec709_red_green_swapped),
+    uniform float uv_scale = 16.0
+    [[ anno::hard_range(0.25, 16.0) ]]
+)
+[[
+    anno::display_name("Color space comparison: reference | corrected"),
+    anno::description(
+        "Reference on the left and corrected swapped-channel texture on the right; no seam is expected.")
+]]
+= let {
+    float3 tex_coord = state::texture_coordinate(0);
+    color reference = sample_texture(reference_texture, uv_scale);
+    color corrected = sample_texture(corrected_texture, uv_scale);
+    color tint = tex_coord.x < 0.5 ? reference : corrected;
+}
+in material(
+    surface: material_surface(
+        scattering: df::diffuse_reflection_bsdf(tint: tint)));
+
+// Amplifies any difference between the reference and corrected textures; black is expected.
+export material reference_vs_corrected_difference(
+    uniform texture_2d reference_texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene.png",
+        color_space::cs_lin_rec709),
+    uniform texture_2d corrected_texture = texture_2d(
+        "./resources/color_grid_4x4_lin_rec709_scene_swap_red_green.png",
+        cs_lin_rec709_red_green_swapped),
+    uniform float uv_scale = 16.0
+    [[ anno::hard_range(0.25, 16.0) ]],
+    uniform float difference_gain = 10.0
+    [[ anno::hard_range(1.0, 100.0) ]]
+)
+[[
+    anno::display_name("Color space comparison: amplified difference"),
+    anno::description(
+        "Amplified absolute difference between reference and corrected textures; black is expected.")
+]]
+= let {
+    color reference = sample_texture(reference_texture, uv_scale);
+    color corrected = sample_texture(corrected_texture, uv_scale);
+    color delta = math::abs(reference - corrected) * difference_gain;
+}
+in material(
+    surface: material_surface(
+        scattering: df::diffuse_reflection_bsdf(tint: delta),
+        emission: material_emission(
+            emission: df::diffuse_edf(),
+            intensity: delta)));

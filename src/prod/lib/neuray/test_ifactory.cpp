@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2010-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -71,6 +47,7 @@
 #include <mi/neuraylib/ivector.h>
 #include <mi/neuraylib/iuuid.h>
 
+#include <mi/neuraylib/iimage.h>
 
 #include "test_shared.h"
 
@@ -87,6 +64,10 @@
     MI_CHECK_EQUAL( -(result), factory->compare( rhs, lhs));
 
 using mi::neuraylib::IFactory;
+
+class Test_interface : public mi::base::Interface_implement<mi::base::IInterface>
+{
+};
 
 // for test_structural_mismatch()
 class Data_simple : public mi::base::Interface_implement<mi::IData_simple>
@@ -194,7 +175,21 @@ void test_no_conversion( mi::neuraylib::IFactory* factory, mi::neuraylib::ITrans
     CHECK_ASSIGN( IFactory::NO_CONVERSION, cpointer.get(), void_.get());
     CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cpointer.get(), pointer.get());
 
-
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, sint32.get(),   enum_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, string.get(),   enum_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, ref.get(),      enum_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, uuid.get(),     enum_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, void_.get(),    enum_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, pointer.get(),  enum_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, cpointer.get(), enum_.get());
+    CHECK_ASSIGN( 0                      , enum_.get(),    sint32.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, enum_.get(),    string.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, enum_.get(),    ref.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, enum_.get(),    uuid.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, enum_.get(),    void_.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, enum_.get(),    pointer.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, enum_.get(),    cpointer.get());
+    CHECK_ASSIGN( IFactory::NO_CONVERSION, cpointer.get(), enum_.get());
 }
 
 void test_key_missing( mi::neuraylib::IFactory* factory)
@@ -263,7 +258,10 @@ void test_different_collections( mi::neuraylib::IFactory* factory)
 
     CHECK_ASSIGN( IFactory::DIFFERENT_COLLECTIONS, map.get(), dynamic_array.get());
     CHECK_ASSIGN( IFactory::DIFFERENT_COLLECTIONS, dynamic_array.get(), map.get());
-
+    CHECK_ASSIGN( IFactory::DIFFERENT_COLLECTIONS, dynamic_array.get(), structure.get());
+    CHECK_ASSIGN( IFactory::DIFFERENT_COLLECTIONS, map.get(), structure.get());
+    CHECK_ASSIGN( IFactory::DIFFERENT_COLLECTIONS, structure.get(), dynamic_array.get());
+    CHECK_ASSIGN( IFactory::DIFFERENT_COLLECTIONS, structure.get(), map.get());
     MI_CHECK_EQUAL( 0, dynamic_array->push_back( dummy.get()));
     MI_CHECK_EQUAL( 0, map->insert( "0", dummy.get()));
 
@@ -285,11 +283,231 @@ void test_different_collections( mi::neuraylib::IFactory* factory)
 void test_non_idata_values(
     mi::neuraylib::IFactory* factory, mi::neuraylib::ITransaction* transaction)
 {
+    mi::base::Handle<Test_interface> interface1( new Test_interface);
+    mi::base::Handle<Test_interface> interface2( new Test_interface);
+    mi::base::Handle<mi::IRef> ref( transaction->create<mi::IRef>( "Ref"));
+
+    mi::base::Handle<mi::IMap> map1( factory->create<mi::IMap>( "Map<Interface>"));
+    mi::base::Handle<mi::IMap> map2( factory->create<mi::IMap>( "Map<Interface>"));
+    MI_CHECK_EQUAL( 0, map1->insert( "key", interface1.get()));
+    MI_CHECK_EQUAL( 0, map2->insert( "key", interface2.get()));
+    CHECK_ASSIGN( IFactory::NON_IDATA_VALUES, map1.get(), map2.get());
+
+    mi::base::Handle<mi::IArray> array1( factory->create<mi::IArray>( "Interface[1]"));
+    mi::base::Handle<mi::IArray> array2( factory->create<mi::IArray>( "Interface[1]"));
+    MI_CHECK_EQUAL( 0, array1->set_element( 0, interface1.get()));
+    MI_CHECK_EQUAL( 0, array2->set_element( 0, interface2.get()));
+    CHECK_ASSIGN( IFactory::NON_IDATA_VALUES, array1.get(), array2.get());
+
+    mi::base::Handle<mi::IDynamic_array> dynamic_array1(
+        factory->create<mi::IDynamic_array>( "Interface[]"));
+    mi::base::Handle<mi::IDynamic_array> dynamic_array2(
+        factory->create<mi::IDynamic_array>( "Interface[]"));
+    dynamic_array1->set_length( 1);
+    dynamic_array2->set_length( 1);
+    MI_CHECK_EQUAL( 0, dynamic_array1->set_element( 0, interface1.get()));
+    MI_CHECK_EQUAL( 0, dynamic_array2->set_element( 0, interface2.get()));
+    CHECK_ASSIGN( IFactory::NON_IDATA_VALUES, dynamic_array1.get(), dynamic_array2.get());
+
+    mi::base::Handle<mi::IStructure> structure1( factory->create<mi::IStructure>( "s_interface"));
+    mi::base::Handle<mi::IStructure> structure2( factory->create<mi::IStructure>( "s_interface"));
+    MI_CHECK_EQUAL( 0, structure1->set_value( zero_size, interface1.get()));
+    MI_CHECK_EQUAL( 0, structure2->set_value( zero_size, interface2.get()));
+    CHECK_ASSIGN( IFactory::NON_IDATA_VALUES, structure1.get(), structure2.get());
+
+    mi::base::Handle<mi::ISint32> sint32( factory->create<mi::ISint32>( "Sint32"));
+    mi::base::Handle<const mi::ISint32> csint32( factory->create<mi::ISint32>( "Sint32"));
+    mi::base::Handle<Test_interface> interface( new Test_interface);
+    mi::base::Handle<const Test_interface> cinterface( new Test_interface);
+    mi::base::Handle<mi::IPointer> p_1( factory->create<mi::IPointer>( "Pointer<Interface>"));
+    mi::base::Handle<mi::IPointer> p_2( factory->create<mi::IPointer>( "Pointer<Interface>"));
+    mi::base::Handle<mi::IConst_pointer> cp_2(
+        factory->create<mi::IConst_pointer>( "Const_pointer<Interface>"));
+
+    p_1->set_pointer( sint32.get());
+    p_2->set_pointer( interface.get());
+    cp_2->set_pointer( cinterface.get());
+    CHECK_ASSIGN_DEEP( IFactory::NON_IDATA_VALUES, p_2.get() , p_1.get());
+    CHECK_ASSIGN_DEEP( IFactory::NON_IDATA_VALUES, cp_2.get(), p_1.get());
+
+    p_1->set_pointer( interface.get());
+    p_2->set_pointer( sint32.get());
+    cp_2->set_pointer( csint32.get());
+    CHECK_ASSIGN_DEEP( IFactory::NON_IDATA_VALUES, p_2.get() , p_1.get());
+    CHECK_ASSIGN_DEEP( IFactory::NON_IDATA_VALUES, cp_2.get(), p_1.get());
+
+    // clone()
+    mi::base::Handle<mi::IMap> map1_clone( factory->clone<mi::IMap>( map1.get()));
+    MI_CHECK( !map1_clone);
+    mi::base::Handle<mi::IArray> array1_clone( factory->clone<mi::IArray>( array1.get()));
+    MI_CHECK( !array1_clone);
+    mi::base::Handle<mi::IDynamic_array> dynamic_array1_clone(
+        factory->clone<mi::IDynamic_array>( dynamic_array1.get()));
+    mi::base::Handle<mi::IStructure> structure1_clone(
+        factory->clone<mi::IStructure>( structure1.get()));
+    MI_CHECK( !structure1_clone);
+
+    // clone() with IRef, does work
+    mi::base::Handle<mi::IMap> map3( transaction->create<mi::IMap>( "Map<Ref>"));
+    mi::base::Handle<mi::IMap> map3_clone( factory->clone<mi::IMap>( map3.get()));
+    MI_CHECK( map3_clone); // empty map
+    map3->insert( "key", ref.get());
+    map3_clone = factory->clone<mi::IMap>( map3.get());
+    MI_CHECK( map3_clone); // non-empty map
+    MI_CHECK_EQUAL( 1, map3_clone->get_length());
+    mi::base::Handle<mi::IArray> array3( transaction->create<mi::IArray>( "Ref[1]"));
+    mi::base::Handle<mi::IArray> array3_clone( factory->clone<mi::IArray>( array3.get()));
+    MI_CHECK( array3_clone);
+    MI_CHECK_EQUAL( 1, array3_clone->get_length());
+    mi::base::Handle<mi::IDynamic_array> dynamic_array3(
+        transaction->create<mi::IDynamic_array>( "Ref[]"));
+    mi::base::Handle<mi::IDynamic_array> dynamic_array3_clone(
+        factory->clone<mi::IDynamic_array>( dynamic_array3.get()));
+    MI_CHECK( dynamic_array3_clone); // empty dynamic map
+    dynamic_array3->push_back( ref.get());
+    dynamic_array3_clone = factory->clone<mi::IDynamic_array>( dynamic_array3.get());
+    MI_CHECK( dynamic_array3_clone); // non-empty dynamic map
+    MI_CHECK_EQUAL( 1, dynamic_array3_clone->get_length());
+    mi::base::Handle<mi::IStructure> structure3( transaction->create<mi::IStructure>( "s_ref"));
+    mi::base::Handle<mi::IStructure> structure3_clone(
+       factory->clone<mi::IStructure>( structure3.get()));
+    MI_CHECK( structure3_clone);
+    MI_CHECK_EQUAL( 1, structure3_clone->get_length());
+
+    // clone() with "Interface[1]"
+    mi::base::Handle<mi::IString> array4_string( transaction->create<mi::IString>( "String"));
+    mi::base::Handle<mi::IArray> array4( transaction->create<mi::IArray>("Interface[1]"));
+    MI_CHECK_EQUAL( 0, array4->set_element( 0, array4_string.get()));
+    mi::base::Handle<mi::IArray> array4_clone( factory->clone<mi::IArray>( array4.get()));
+    MI_CHECK( array4_clone);
+    MI_CHECK_EQUAL( 1, array4_clone->get_length());
+    array4_string = array4_clone->get_element<mi::IString>( 0);
+    MI_CHECK( array4_string);
+
+    // clone() with "Interface[]"
+    mi::base::Handle<mi::IString> array5_string(
+        transaction->create<mi::IString>( "String"));
+    mi::base::Handle<mi::IDynamic_array> array5(
+        transaction->create<mi::IDynamic_array>("Interface[]"));
+    array5->set_length( 1);
+    MI_CHECK_EQUAL( 0, array5->set_element( 0, array5_string.get()));
+    mi::base::Handle<mi::IDynamic_array> array5_clone(
+        factory->clone<mi::IDynamic_array>( array5.get()));
+    MI_CHECK( array5_clone);
+    MI_CHECK_EQUAL( 1, array5_clone->get_length());
+    array5_string = array5_clone->get_element<mi::IString>( 0);
+    MI_CHECK( array5_string);
+
+    // clone() with map with "Interface[1]" (happens with im/exporter options)
+    mi::base::Handle<mi::IString> map4_string( transaction->create<mi::IString>( "String"));
+    mi::base::Handle<mi::IArray> map4_array( transaction->create<mi::IArray>("Interface[1]"));
+    MI_CHECK_EQUAL( 0, map4_array->set_element( 0, map4_string.get()));
+    mi::base::Handle<mi::IMap> map4( transaction->create<mi::IMap>( "Map<Interface>"));
+    MI_CHECK_EQUAL( 0, map4->insert( "foo", map4_array.get()));
+    mi::base::Handle<mi::IMap> map4_clone( factory->clone<mi::IMap>( map4.get()));
+    MI_CHECK( map4_clone);
+    MI_CHECK_EQUAL( 1, map4_clone->get_length());
+    map4_array = map4_clone->get_value<mi::IArray>( "foo");
+    MI_CHECK_EQUAL( 1, map4_array->get_length());
+    map4_string = map4_array->get_element<mi::IString>( 0);
+    MI_CHECK( map4_string);
+
+    // clone() with map with "Interface[]" (happens with im/exporter options)
+    mi::base::Handle<mi::IString> map5_string( transaction->create<mi::IString>( "String"));
+    mi::base::Handle<mi::IDynamic_array> map5_array(
+       transaction->create<mi::IDynamic_array>("Interface[]"));
+    map5_array->set_length( 1);
+    MI_CHECK_EQUAL( 0, map5_array->set_element( 0, map5_string.get()));
+    mi::base::Handle<mi::IMap> map5( transaction->create<mi::IMap>( "Map<Interface>"));
+    MI_CHECK_EQUAL( 0, map5->insert( "foo", map5_array.get()));
+    mi::base::Handle<mi::IMap> map5_clone( factory->clone<mi::IMap>( map5.get()));
+    MI_CHECK( map5_clone);
+    MI_CHECK_EQUAL( 1, map5_clone->get_length());
+    map5_array = map5_clone->get_value<mi::IDynamic_array>( "foo");
+    MI_CHECK_EQUAL( 1, map5_array->get_length());
+    map5_string = map5_array->get_element<mi::IString>( 0);
+    MI_CHECK( map5_string);
 }
 
-void test_incompatible_pointer_types(
-    mi::neuraylib::IFactory* factory, mi::neuraylib::ITransaction* transaction)
+void test_incompatible_pointer_types( mi::neuraylib::IFactory* factory)
 {
+    mi::base::Handle<mi::ISint32> sint32( factory->create<mi::ISint32>( "Sint32"));
+    mi::base::Handle<mi::IUint32> uint32( factory->create<mi::IUint32>( "Uint32"));
+    mi::base::Handle<Test_interface> interface( new Test_interface);
+    mi::base::Handle<mi::IPointer> p_sint32( factory->create<mi::IPointer>( "Pointer<Sint32>"));
+    mi::base::Handle<mi::IPointer> p_uint32( factory->create<mi::IPointer>( "Pointer<Uint32>"));
+    mi::base::Handle<mi::IPointer> p_image(
+        factory->create<mi::IPointer>( "Pointer<Interface>"));
+
+    mi::base::Handle<const mi::ISint32> csint32( factory->create<mi::ISint32>( "Sint32"));
+    mi::base::Handle<const mi::IUint32> cuint32( factory->create<mi::IUint32>( "Uint32"));
+    mi::base::Handle<const Test_interface> cinterface( new Test_interface);
+    mi::base::Handle<mi::IConst_pointer> cp_csint32(
+        factory->create<mi::IConst_pointer>( "Const_pointer<Sint32>"));
+    mi::base::Handle<mi::IConst_pointer> cp_cuint32(
+       factory->create<mi::IConst_pointer>( "Const_pointer<Uint32>"));
+    mi::base::Handle<mi::IConst_pointer> cp_cimage(
+        factory->create<mi::IConst_pointer>( "Const_pointer<Interface>"));
+
+    // from IPointer to IPointer, shallow
+    MI_CHECK_EQUAL( 0, p_sint32->set_pointer( sint32.get()));
+    MI_CHECK_EQUAL( 0, p_uint32->set_pointer( uint32.get()));
+    MI_CHECK_EQUAL( 0, p_image->set_pointer( interface.get()));
+
+    MI_CHECK_EQUAL( 0, cp_csint32->set_pointer( csint32.get()));
+    MI_CHECK_EQUAL( 0, cp_cuint32->set_pointer( cuint32.get()));
+    MI_CHECK_EQUAL( 0, cp_cimage->set_pointer( cinterface.get()));
+
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, p_uint32.get(), p_sint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, p_image.get(), p_sint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, p_sint32.get(), p_uint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, p_image.get(), p_uint32.get());
+
+    CHECK_ASSIGN( 0, p_sint32.get(), p_sint32.get());
+    CHECK_ASSIGN( 0, p_uint32.get(), p_uint32.get());
+    CHECK_ASSIGN( 0, p_image.get(), p_image.get());
+    CHECK_ASSIGN( 0, p_sint32.get(), p_image.get());
+    CHECK_ASSIGN( 0, p_uint32.get(), p_image.get());
+
+    // from IConst_pointer to IPointer, shallow
+    MI_CHECK_EQUAL( 0, p_sint32->set_pointer( sint32.get()));
+    MI_CHECK_EQUAL( 0, p_uint32->set_pointer( uint32.get()));
+    MI_CHECK_EQUAL( 0, p_image->set_pointer( interface.get()));
+
+    MI_CHECK_EQUAL( 0, cp_csint32->set_pointer( csint32.get()));
+    MI_CHECK_EQUAL( 0, cp_cuint32->set_pointer( cuint32.get()));
+    MI_CHECK_EQUAL( 0, cp_cimage->set_pointer( cinterface.get()));
+
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_csint32.get(), p_sint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cuint32.get(), p_sint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cimage.get(), p_sint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_csint32.get(), p_uint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cuint32.get(), p_uint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cimage.get(), p_uint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_csint32.get(), p_image.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cuint32.get(), p_image.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cimage.get(), p_image.get());
+
+    // to IConst_pointer, shallow
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cuint32.get(), cp_csint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cimage.get(), cp_csint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_csint32.get(), cp_cuint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES, cp_cimage.get(), cp_cuint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES,   p_uint32.get(), cp_csint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES,   p_image.get(), cp_csint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES,   p_sint32.get(), cp_cuint32.get());
+    CHECK_ASSIGN( IFactory::INCOMPATIBLE_POINTER_TYPES,   p_image.get(), cp_cuint32.get());
+
+    CHECK_ASSIGN( 0, cp_csint32.get(), cp_csint32.get());
+    CHECK_ASSIGN( 0, cp_cuint32.get(), cp_cuint32.get());
+    CHECK_ASSIGN( 0, cp_cimage.get(), cp_cimage.get());
+    CHECK_ASSIGN( 0, cp_csint32.get(), cp_cimage.get());
+    CHECK_ASSIGN( 0, cp_cuint32.get(), cp_cimage.get());
+    CHECK_ASSIGN( 0,   p_sint32.get(), cp_csint32.get());
+    CHECK_ASSIGN( 0,   p_uint32.get(), cp_cuint32.get());
+    CHECK_ASSIGN( 0,   p_image.get(), cp_cimage.get());
+    CHECK_ASSIGN( 0,   p_sint32.get(), cp_cimage.get());
+    CHECK_ASSIGN( 0,   p_uint32.get(), cp_cimage.get());
 }
 
 void test_deep_assignment_to_const_pointer(
@@ -327,6 +545,17 @@ void test_idata_simple( mi::neuraylib::IFactory* factory, mi::neuraylib::ITransa
     MI_CHECK_EQUAL_CSTR( string_1->get_c_str(), string_2->get_c_str());
     CHECK_COMPARE( 0, string_1.get(), string_2.get());
 
+    // IRef
+    mi::base::Handle<mi::IRef> ref_1( transaction->create<mi::IRef>( "Ref"));
+    mi::base::Handle<mi::IRef> ref_2( transaction->create<mi::IRef>( "Ref"));
+    ref_1->set_reference( "image_1");
+    ref_2->set_reference( "image_2");
+    CHECK_COMPARE( -1, ref_1.get(), ref_2.get());
+    CHECK_ASSIGN( 0, ref_1.get(), ref_2.get());
+    MI_CHECK_EQUAL_CSTR( ref_2->get_reference_name(), "image_1");
+    CHECK_COMPARE( 0, ref_1.get(), ref_2.get());
+    ref_1->set_reference( zero_string);
+    CHECK_COMPARE( -1, ref_1.get(), ref_2.get());
 
     // IUuid
     mi::base::Uuid uuid_small;
@@ -384,7 +613,18 @@ void test_idata_simple( mi::neuraylib::IFactory* factory, mi::neuraylib::ITransa
     cpointer_1->set_pointer( nullptr);
     CHECK_COMPARE( -1, cpointer_1.get(), cpointer_2.get());
 
-
+    // IEnum
+    mi::base::Handle<mi::IEnum> enum_1( factory->create<mi::IEnum>( "Test_enum"));
+    mi::base::Handle<mi::IEnum> enum_2( factory->create<mi::IEnum>( "Test_enum"));
+    enum_1->set_value_by_name( "EINS");
+    enum_2->set_value_by_name( "TWO");
+    MI_CHECK_NOT_EQUAL( enum_1->get_value(), enum_2->get_value());
+    MI_CHECK_NOT_EQUAL_CSTR( enum_1->get_value_by_name(), enum_2->get_value_by_name());
+    CHECK_COMPARE( -1, enum_1.get(), enum_2.get());
+    CHECK_ASSIGN( 0, enum_1.get(), enum_2.get());
+    MI_CHECK_EQUAL_CSTR( enum_2->get_value_by_name(), "EINS");
+    MI_CHECK_EQUAL( enum_2->get_value(), 1);
+    CHECK_COMPARE( 0, enum_1.get(), enum_2.get());
     // IFloat32 => ISint32 conversion
     mi::base::Handle<mi::IFloat32> float32( factory->create<mi::IFloat32>( "Float32"));
     float32->set_value( -42.42);
@@ -397,6 +637,8 @@ void test_idata_simple( mi::neuraylib::IFactory* factory, mi::neuraylib::ITransa
     MI_CHECK( sint32_1_clone);
     mi::base::Handle<mi::IString> string_1_clone( factory->clone<mi::IString>( string_1.get()));
     MI_CHECK( string_1_clone);
+    mi::base::Handle<mi::IRef> ref_1_clone( factory->clone<mi::IRef>( ref_1.get()));
+    MI_CHECK( ref_1_clone);
     mi::base::Handle<mi::IUuid> uuid_1_clone( factory->clone<mi::IUuid>( uuid_1.get()));
     MI_CHECK( uuid_1_clone);
     mi::base::Handle<mi::IVoid> void_1_clone( factory->clone<mi::IVoid>( void_1.get()));
@@ -406,6 +648,8 @@ void test_idata_simple( mi::neuraylib::IFactory* factory, mi::neuraylib::ITransa
     mi::base::Handle<mi::IConst_pointer> cpointer_1_clone(
         factory->clone<mi::IConst_pointer>( cpointer_1.get()));
     MI_CHECK( cpointer_1_clone);
+    mi::base::Handle<mi::IEnum> enum_1_clone( factory->clone<mi::IEnum>( enum_1.get()));
+    MI_CHECK( enum_1_clone);
 }
 
 void test_idata_collection( mi::neuraylib::IFactory* factory)
@@ -490,7 +734,20 @@ void test_idata_collection( mi::neuraylib::IFactory* factory)
     MI_CHECK_EQUAL( bbox_2->get_value<mi::Sint32>( 1, 2), bbox_1->get_value<mi::Sint32>( 1, 2));
     CHECK_COMPARE( 0, bbox_1.get(), bbox_2.get());
 
-
+    // IStructure
+    sint32_1->set_value( 1);
+    sint32_2->set_value( 2);
+    mi::base::Handle<mi::IStructure> structure_1( factory->create<mi::IStructure>( "s_sint32"));
+    mi::base::Handle<mi::IStructure> structure_2( factory->create<mi::IStructure>( "s_sint32"));
+    structure_1->set_value( zero_size, sint32_1.get());
+    structure_2->set_value( zero_size, sint32_2.get());
+    tmp = structure_2->get_value<mi::ISint32>( zero_size);
+    MI_CHECK_NOT_EQUAL( tmp->get_value<mi::Sint32>(), sint32_1->get_value<mi::Sint32>());
+    CHECK_COMPARE( -1, structure_1.get(), structure_2.get());
+    CHECK_ASSIGN( 0, structure_1.get(), structure_2.get());
+    tmp = structure_2->get_value<mi::ISint32>( zero_size);
+    MI_CHECK_EQUAL( tmp->get_value<mi::Sint32>(), sint32_1->get_value<mi::Sint32>());
+    CHECK_COMPARE( 0, structure_1.get(), structure_2.get());
     // clone()
     mi::base::Handle<mi::IArray> array_1_clone( factory->clone<mi::IArray>( array_1.get()));
     MI_CHECK( array_1_clone);
@@ -501,6 +758,9 @@ void test_idata_collection( mi::neuraylib::IFactory* factory)
     MI_CHECK( map_1_clone);
     mi::base::Handle<mi::ISint32_2> vector_1_clone( factory->clone<mi::ISint32_2>( vector_1.get()));
     MI_CHECK( vector_1_clone);
+    mi::base::Handle<mi::IStructure> structure_1_clone(
+        factory->clone<mi::IStructure>( structure_1.get()));
+    MI_CHECK( structure_1_clone);
 }
 
 template<class I>
@@ -676,6 +936,15 @@ void run_tests( mi::neuraylib::INeuray* neuray)
         mi::base::Handle<mi::neuraylib::ITransaction> transaction( scope->create_transaction());
         MI_CHECK( transaction);
 
+        {
+            // dummy objects to test IRef
+            mi::base::Handle<mi::neuraylib::IImage> image_1(
+                transaction->create<mi::neuraylib::IImage>( "Image"));
+            MI_CHECK_EQUAL( 0, transaction->store( image_1.get(), "image_1"));
+            mi::base::Handle<mi::neuraylib::IImage> image_2(
+                transaction->create<mi::neuraylib::IImage>( "Image"));
+            MI_CHECK_EQUAL( 0, transaction->store( image_2.get(), "image_2"));
+        }
 
         mi::base::Handle<mi::neuraylib::IFactory> factory(
             neuray->get_api_component<mi::neuraylib::IFactory>());
@@ -688,7 +957,7 @@ void run_tests( mi::neuraylib::INeuray* neuray)
         test_key_missing( factory.get());
         test_different_collections( factory.get());
         test_non_idata_values( factory.get(), transaction.get());
-        test_incompatible_pointer_types( factory.get(), transaction.get());
+        test_incompatible_pointer_types( factory.get());
         test_deep_assignment_to_const_pointer( factory.get(), transaction.get());
 
         // test assign() with zero result code, compare(), clone()
@@ -715,12 +984,41 @@ MI_TEST_AUTO_FUNCTION( test_ifactory )
         MI_CHECK_EQUAL( 0, debug_configuration->set_option( "check_serializer_store=1"));
         MI_CHECK_EQUAL( 0, debug_configuration->set_option( "check_serializer_edit=1"));
 
-
         mi::base::Handle<mi::neuraylib::IFactory> factory(
             neuray->get_api_component<mi::neuraylib::IFactory>());
         MI_CHECK( factory);
 
+        mi::base::Handle<mi::neuraylib::IExtension_api> extension_api(
+            neuray->get_api_component<mi::neuraylib::IExtension_api>());
+        MI_CHECK( extension_api);
 
+        // register a few structure decls
+        mi::base::Handle<mi::IStructure_decl> structure_decl;
+        structure_decl = factory->create<mi::IStructure_decl>( "Structure_decl");
+        MI_CHECK_EQUAL( 0,
+            extension_api->register_structure_decl( "s_empty", structure_decl.get()));
+        structure_decl = factory->create<mi::IStructure_decl>( "Structure_decl");
+        structure_decl->add_member( "Interface", "m_1");
+        MI_CHECK_EQUAL( 0,
+            extension_api->register_structure_decl( "s_interface", structure_decl.get()));
+        structure_decl = factory->create<mi::IStructure_decl>( "Structure_decl");
+        structure_decl->add_member( "Ref", "m_1");
+        MI_CHECK_EQUAL( 0,
+            extension_api->register_structure_decl( "s_ref", structure_decl.get()));
+        structure_decl = factory->create<mi::IStructure_decl>( "Structure_decl");
+        structure_decl->add_member( "Sint32", "m_1");
+        MI_CHECK_EQUAL( 0,
+            extension_api->register_structure_decl( "s_sint32", structure_decl.get()));
+
+        // register a few enum decls
+        mi::base::Handle<mi::IEnum_decl> enum_decl;
+        enum_decl = factory->create<mi::IEnum_decl>( "Enum_decl");
+        MI_CHECK_EQUAL( -6, extension_api->register_enum_decl( "e_empty", enum_decl.get()));
+        enum_decl = factory->create<mi::IEnum_decl>( "Enum_decl");
+        enum_decl->add_enumerator( "ONE", 1);
+        enum_decl->add_enumerator( "TWO", 2);
+        enum_decl->add_enumerator( "EINS", 1);
+        MI_CHECK_EQUAL( 0, extension_api->register_enum_decl( "Test_enum", enum_decl.get()));
         run_tests( neuray.get());
         run_tests( neuray.get());
     }

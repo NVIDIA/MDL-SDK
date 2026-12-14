@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief
@@ -36,6 +12,7 @@
 #include <map>
 
 #include <mi/base/handle.h>
+#include <mi/base/iallocator.h>
 #include <mi/base/interface_implement.h>
 
 #include <base/data/serial/i_serial_buffer_serializer.h>
@@ -44,6 +21,7 @@
 #include <mi/neuraylib/imdl_backend.h>
 #include <mi/neuraylib/imdl_backend_api.h>
 #include <io/scene/mdl_elements/i_mdl_elements_compiled_material.h>
+#include <io/scene/texture/i_texture_color_space.h>
 
 namespace mi { namespace mdl {
 class IGenerated_code_executable;
@@ -136,10 +114,15 @@ public:
 
     /// Default Constructor used for deserialization
     /// and as base constructor (C++11 delegated constructor).
-    Target_code();
+    ///
+    /// \param alloc  the allocator to use for any lazily-constructed compiler
+    ///               primitives (e.g. the on-demand native disassembler);
+    ///               retained for the lifetime of this Target_code.
+    explicit Target_code(mi::base::IAllocator *alloc);
 
     /// Constructor from executable code.
     ///
+    /// \param alloc            the allocator to be used
     /// \param code             MDL generated executable code
     /// \param transaction      the current transaction
     /// \param string_ids       True if string arguments inside target argument blocks
@@ -149,6 +132,7 @@ public:
     ///                         used when running x86 code.
     /// \param be_kind     Kind of back-end that created this target code object.
     Target_code(
+        mi::base::IAllocator *alloc,
         mi::mdl::IGenerated_code_executable* code,
         DB::Transaction* transaction,
         bool string_ids,
@@ -158,12 +142,14 @@ public:
 
     /// Constructor for link mode.
     ///
+    /// \param alloc       the allocator to be used
     /// \param string_ids  True if string arguments inside target argument blocks
     ///                    are mapped to identifiers
     /// \param use_builtin_resource_handler True, if the builtin texture runtime is supposed to be
     ///                         used when running x86 code.
     /// \param be_kind     Kind of back-end that created this target code object.
     Target_code(
+        mi::base::IAllocator *alloc,
         bool string_ids,
         bool use_builtin_resource_handler,
         mi::neuraylib::IMdl_backend_api::Mdl_backend_kind be_kind);
@@ -229,7 +215,8 @@ public:
     /// \param index      The index of the texture resource.
     /// \return           The gamma of the texture resource of the given
     ///                   index, or \c GM_GAMMA_UNKNOWN if \p index is out of range.
-    mi::neuraylib::ITarget_code::Gamma_mode get_texture_gamma(Size index) const override;
+    mi::neuraylib::ITarget_code::Gamma_mode deprecated_get_texture_gamma(
+        Size index) const override;
 
     const char* get_texture_selector( Size index) const override;
 
@@ -247,6 +234,8 @@ public:
     /// \param index      The index of the texture resource.
     /// \return           True if the texture is referenced from inside the material body.
     bool get_texture_is_body_resource(Size index) const override;
+
+    const mi::neuraylib::IColor_space* get_texture_color_space(Size index) const override;
 
     /// Returns the distribution function data this texture refers to.
     ///
@@ -759,7 +748,7 @@ public:
     /// \param mdl_url               the MDL URL, without owner prefix.
     /// \param owner_module          the owner module name of the resource (empty for absolute MDL
     ///                              file paths)
-    /// \param gamma                 texture gamma
+    /// \param color_space           texture color space
     /// \param selector              texture selector
     /// \param shape                 the texture shape of the texture
     /// \param df_data_kind          the kind of BSDF data in case of BSDF data textures
@@ -770,7 +759,7 @@ public:
         const std::string& name,
         const std::string& mdl_url,
         const std::string& owner_module,
-        float gamma,
+        const TEXTURE::Color_space& color_space,
         const std::string& selector,
         Texture_shape shape,
         mi::mdl::IValue_texture::Bsdf_data_kind df_data_kind,
@@ -873,8 +862,11 @@ public:
         const mi::neuraylib::IBuffer* buffer,
         mi::neuraylib::IMdl_execution_context* context);
 
-private:
+protected:
     /// Destructor.
+    ///
+    /// Protected (not private) so derived FP-trap-checked variants can be
+    /// destroyed via the same ref-counted release() mechanism.
     ~Target_code();
 
     /// Returns the distribution kind of a callable function, if the distribution kind
@@ -886,6 +878,9 @@ private:
     Distribution_kind get_bsdf_or_hair_bsdf_kind(mi::Size index, bool allow_none = false) const;
 
 private:
+    /// The allocator to be used.
+    mi::base::Handle<mi::base::IAllocator> m_alloc;
+
     /// If native code was generated, its interface.
     mutable mi::base::Handle<mi::mdl::IGenerated_code_lambda_function> m_native_code;
 
@@ -893,7 +888,16 @@ private:
     mi::neuraylib::IMdl_backend_api::Mdl_backend_kind m_backend_kind;
 
     /// The code.
-    std::string m_code;
+    ///
+    /// For source backends this is filled in finalize() and never changes.
+    /// For the native backend this is filled lazily on the first call to
+    /// get_code()/get_code_size(). Concurrent calls to get_code() on the same
+    /// Target_code are not supported.
+    mutable std::string m_code;
+
+    /// True once the lazy disassembly has been written into m_code.
+    /// Always false for source backends (they bypass the lazy path entirely).
+    mutable bool m_lazy_code_built = false;
 
     /// The code segments if any.
     std::vector<std::string> m_code_segments;
@@ -987,13 +991,13 @@ private:
             std::string const &db_name,
             std::string const &mdl_url,
             std::string const &owner,
-            float gamma,
+            const TEXTURE::Color_space& color_space,
             std::string const &selector,
             Texture_shape shape,
             mi::mdl::IValue_texture::Bsdf_data_kind df_data_kind,
             bool is_body_resource)
         : Resource_info(db_name, mdl_url, owner, is_body_resource)
-        , m_gamma(gamma)
+        , m_color_space(color_space)
         , m_selector(selector)
         , m_texture_shape(shape)
         , m_df_data_kind(df_data_kind)
@@ -1003,14 +1007,14 @@ private:
         /// Default Constructor used for deserialization.
         Texture_info()
             : Resource_info()
-            , m_gamma(0.0f)
+            , m_color_space()
             , m_texture_shape(mi::neuraylib::ITarget_code::Texture_shape_invalid)
             , m_df_data_kind(mi::mdl::IValue_texture::BDK_NONE)
         {
         }
 
-        /// Get the texture gamma
-        float get_gamma() const { return m_gamma; }
+        /// Get the texture color space.
+        const TEXTURE::Color_space& get_color_space() const { return m_color_space; }
 
         /// Get the selector (or \c NULL).
         const char* get_selector() const
@@ -1034,8 +1038,8 @@ private:
             SERIAL::Deserializer* deserializer, DB::Transaction* transaction);
 
     private:
-        /// Texture gamma.
-        float m_gamma;
+        /// Texture color space.
+        TEXTURE::Color_space m_color_space;
 
         /// Texture selector.
         std::string m_selector;

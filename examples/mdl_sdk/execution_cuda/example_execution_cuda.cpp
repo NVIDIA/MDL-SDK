@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2017-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 // examples/mdl_sdk/execution_cuda/example_execution_cuda.cpp
@@ -38,6 +14,8 @@
 // #define DUMP_PTX
 
 #include "example_cuda_shared.h"
+
+using mi::examples::io::parse_number;
 
 // Command line options structure.
 struct Options {
@@ -147,15 +125,15 @@ mi::neuraylib::ICanvas *bake_expression_cuda_ptx(
     check_cuda_success(cuMemFree(device_outbuf));
     check_cuda_success(cuModuleUnload(cuda_module));
 
-    canvas->retain();
-    return canvas.get();
+    return canvas.extract();
 }
 
-void usage(char const *prog_name)
+void usage(char const *prog_name, int exit_code = EXIT_FAILURE)
 {
     std::cout
         << "Usage: " << prog_name << " [options] [(<material_pattern | (<material_name1> ...)]\n"
         << "Options:\n"
+        << "  -h|--help            print this text and exit\n"
         << "  --device <id>        run on CUDA device <id> (default: 0)\n"
         << "  --res <x> <y>        resolution (default: 700x520)\n"
         << "  --cc                 use class compilation\n"
@@ -163,13 +141,15 @@ void usage(char const *prog_name)
         << "  -d                   enable use of derivatives\n"
         << "  -o <outputfile>      image file to write result to\n"
         << "                       (default: example_cuda_<material_pattern>.png)\n"
-        << "  --mdl_path <path>    mdl search path, can occur multiple times.\n"
+        << "  -p|--mdl_path <path> mdl search path, can occur multiple times.\n"
         << "  --fold_ternary_on_df fold all ternary operators on *df types\n"
         << "  <material_pattern>   a number from 1 to 2 ^ num_materials - 1 choosing which\n"
         << "                       material combination to use (default: 2 ^ num_materials - 1)\n"
         << "  <material_name*>     qualified name of materials to use. The example will try to\n"
         << "                       access the path \"surface.scattering.tint\"."
         << std::endl;
+    if (exit_code == EXIT_SUCCESS)
+        exit(EXIT_SUCCESS);
     exit_failure();
 }
 
@@ -189,20 +169,22 @@ int MAIN_UTF8(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         char const *opt = argv[i];
         if (opt[0] == '-') {
-            if (strcmp(opt, "-o") == 0 && i < argc - 1) {
+            if (strcmp(opt, "-h") == 0 || strcmp(opt, "--help") == 0) {
+                usage(argv[0], EXIT_SUCCESS);
+            } else if (strcmp(opt, "-o") == 0 && i < argc - 1) {
                 options.outputfile = argv[++i];
-            } else if (strcmp(opt, "--device") == 0 && i < argc - 2) {
-                options.cuda_device = atoi(argv[++i]);
+            } else if (strcmp(opt, "--device") == 0 && i < argc - 1) {
+                options.cuda_device = parse_number<int>(argv[++i], "--device", 0);
             } else if (strcmp(opt, "--res") == 0 && i < argc - 2) {
-                options.res_x = std::max(atoi(argv[++i]), 1);
-                options.res_y = std::max(atoi(argv[++i]), 1);
+                options.res_x = parse_number<int>(argv[++i], "--res", 1);
+                options.res_y = parse_number<int>(argv[++i], "--res", 1);
             } else if (strcmp(opt, "--cc") == 0) {
                 options.use_class_compilation = true;
             } else if (strcmp(opt, "--noaa") == 0) {
                 options.no_aa = true;
             } else if (strcmp(opt, "-d") == 0) {
                 options.enable_derivatives = true;
-            } else if (strcmp(opt, "--mdl_path") == 0 && i < argc - 1) {
+            } else if ((strcmp(opt, "-p") == 0 || strcmp(opt, "--mdl_path") == 0) && i < argc - 1) {
                 configure_options.additional_mdl_paths.push_back(argv[++i]);
             } else if (strcmp(opt, "--fold_ternary_on_df") == 0) {
                 options.fold_ternary_on_df = true;
@@ -211,7 +193,7 @@ int MAIN_UTF8(int argc, char* argv[])
                 usage(argv[0]);
             }
         } else if (opt[0] >= '0' && opt[0] <= '9') {
-            options.material_pattern = unsigned(atoi(opt));
+            options.material_pattern = parse_number<int>(opt, "material_pattern", 1, 7);
         } else
             options.material_names.push_back(std::string(opt));
     }

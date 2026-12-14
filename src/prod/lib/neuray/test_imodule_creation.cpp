@@ -1,29 +1,5 @@
 /******************************************************************************
- * Copyright (c) 2012-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  *****************************************************************************/
 
 /** \file
@@ -41,8 +17,10 @@
 
 #include <mi/neuraylib/annotation_wrapper.h>
 #include <mi/neuraylib/ibsdf_measurement.h>
+#include <mi/neuraylib/icolor_space.h>
 #include <mi/neuraylib/idebug_configuration.h>
 #include <mi/neuraylib/iimage.h>
+#include <mi/neuraylib/iimage_api.h>
 #include <mi/neuraylib/ilightprofile.h>
 #include <mi/neuraylib/imdl_archive_api.h>
 #include <mi/neuraylib/imdl_configuration.h>
@@ -55,11 +33,8 @@
 #include <mi/neuraylib/istructure.h>
 #include <mi/neuraylib/itexture.h>
 
-#include <cctype>
-#include <filesystem>
 #include <fstream>
 #include <string>
-#include <vector>
 
 #include "test_shared.h"
 
@@ -241,6 +216,20 @@ bool compare_files( const std::string& filename1, const std::string& filename2)
     }
 
     return ! (file1.eof() ^ file2.eof());
+}
+
+bool file_contains( const std::string& filename, const char* text)
+{
+    std::ifstream file( filename);
+    if( !file)
+        return false;
+
+    std::string line;
+    while( std::getline( file, line)) {
+        if( line.find( text) != std::string::npos)
+            return true;
+    }
+    return false;
 }
 
 // Check that the ::anno::origin annotation on the main material/function of the MDLE file has the
@@ -793,7 +782,9 @@ void check_module_builder_variants(
 }
 
 void check_module_builder_resources(
-    mi::neuraylib::ITransaction* transaction, mi::neuraylib::IMdl_factory* mdl_factory)
+    mi::neuraylib::ITransaction* transaction,
+    mi::neuraylib::IMdl_factory* mdl_factory,
+    mi::neuraylib::IImage_api* image_api)
 {
     mi::base::Handle<mi::neuraylib::IType_factory> tf(
         mdl_factory->create_type_factory( transaction));
@@ -820,12 +811,15 @@ void check_module_builder_resources(
         // (using a resource with MDL file path works)
 
         // create a "tex0" argument
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            image_api->create_color_space( "::color_space::cs_g22_rec709"));
+        MI_CHECK( color_space);
         mi::base::Handle<mi::neuraylib::IValue> tex0_value(
             mdl_factory->create_texture(
                 transaction,
                 "/mdl_elements/resources/test.png",
                 mi::neuraylib::IType_texture::TS_2D,
-                2.2f,
+                color_space.get(),
                 /*selector*/ nullptr,
                 /*shared*/ false,
                 context.get()));
@@ -969,7 +963,7 @@ void check_module_builder_resources(
     mi::base::Handle<const mi::neuraylib::IModule> module(
         transaction->access<mi::neuraylib::IModule>( "mdl::resources"));
     MI_CHECK( module);
-    MI_CHECK_EQUAL( 5, module->get_import_count());
+    MI_CHECK_EQUAL( 6, module->get_import_count());
     MI_CHECK_EQUAL( 5, module->get_material_count());
     MI_CHECK_EQUAL( 3, module->get_function_count());
 }
@@ -1970,6 +1964,469 @@ void check_module_builder_misc(
     }
 }
 
+// Tests that the AST builder produces valid syntax if the module that is edited by the module
+// builder is referenced by the added entities.
+//
+// The AST builder was designed to create *new* modules, where it can refer to everything by its
+// full name, and the necessary imports are added at the end. If an existing module is modified
+// (as it is possible with the module builder), then entities of that module must not be referenced
+// by their absolute names since a module cannot import itself.
+//
+// The control cases (enum, struct) are expected to work due to explicit work-arounds in the AST
+// builder. The color space case references a user-defined constant of the module (via the origin
+// identifier of the color space) and demonstrates the problem. This is the known bug MDL-1312, the
+// failure is expected and reported explicitly.
+void check_module_builder_self_references(
+    mi::neuraylib::ITransaction* transaction, mi::neuraylib::IMdl_factory* mdl_factory)
+{
+    mi::base::Handle<mi::neuraylib::IType_factory> tf(
+        mdl_factory->create_type_factory( transaction));
+    mi::base::Handle<mi::neuraylib::IValue_factory> vf(
+        mdl_factory->create_value_factory( transaction));
+    mi::base::Handle<mi::neuraylib::IExpression_factory> ef(
+        mdl_factory->create_expression_factory( transaction));
+
+    const char* module_db_name = "mdl::self_references";
+
+    {
+        // Control case: add enum "Enum" and a function with a parameter of that enum type and a
+        // default value of that type, i.e., references to "Enum" and "Enum::one" from within the
+        // module "::self_references".
+        //
+        // export enum Enum { one = 1, two = 2 };
+        // export Enum fd_enum( Enum p = Enum::one) { return p; }
+
+        mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+            mdl_factory->create_execution_context());
+        mi::base::Handle<mi::neuraylib::IMdl_module_builder> module_builder(
+            mdl_factory->create_module_builder(
+                transaction,
+                module_db_name,
+                mi::neuraylib::MDL_VERSION_1_0,
+                mi::neuraylib::MDL_VERSION_LATEST,
+                context.get()));
+        MI_CHECK_CTX( context);
+
+        mi::base::Handle<mi::neuraylib::IValue> one_value( vf->create_int( 1));
+        mi::base::Handle<mi::neuraylib::IExpression> one_expr(
+            ef->create_constant( one_value.get()));
+        mi::base::Handle<mi::neuraylib::IValue> two_value( vf->create_int( 2));
+        mi::base::Handle<mi::neuraylib::IExpression> two_expr(
+            ef->create_constant( two_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> enumerators(
+            ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, enumerators->add_expression( "one", one_expr.get()));
+        MI_CHECK_EQUAL( 0, enumerators->add_expression( "two", two_expr.get()));
+
+        result = module_builder->add_enum_type(
+            "Enum",
+            enumerators.get(),
+            /*enumerator_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*is_exported*/ true,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+
+        mi::base::Handle<const mi::neuraylib::IType_enum> enum_type(
+            tf->create_enum( "::self_references::Enum"));
+        MI_CHECK( enum_type);
+        mi::base::Handle<mi::neuraylib::IValue_enum> enum_value(
+            vf->create_enum( enum_type.get()));
+        MI_CHECK_EQUAL( 0, enum_value->set_index( 0));
+
+        mi::base::Handle<mi::neuraylib::IType_list> parameters( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, parameters->add_type( "p", enum_type.get()));
+        mi::base::Handle<mi::neuraylib::IExpression> body(
+            ef->create_parameter( enum_type.get(), 0));
+        mi::base::Handle<mi::neuraylib::IExpression> default_expr(
+            ef->create_constant( enum_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> defaults( ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, defaults->add_expression( "p", default_expr.get()));
+
+        result = module_builder->add_function(
+            "fd_enum",
+            body.get(),
+            /*temporaries*/ nullptr,
+            parameters.get(),
+            defaults.get(),
+            /*parameter_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*return_annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*frequency_qualifier*/ mi::neuraylib::IType::MK_NONE,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+    }
+    {
+        // Control case: add struct "Struct" and a function with a parameter of that struct type and
+        // a default value of that type, i.e., references to "Struct" and its constructor from
+        // within the module "::self_references".
+        //
+        // export struct Struct { int a; float b; };
+        // export Struct fd_struct( Struct p = Struct( 1, 2.0)) { return p; }
+
+        mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+            mdl_factory->create_execution_context());
+        mi::base::Handle<mi::neuraylib::IMdl_module_builder> module_builder(
+            mdl_factory->create_module_builder(
+                transaction,
+                module_db_name,
+                mi::neuraylib::MDL_VERSION_1_0,
+                mi::neuraylib::MDL_VERSION_LATEST,
+                context.get()));
+        MI_CHECK_CTX( context);
+
+        mi::base::Handle<const mi::neuraylib::IType> int_type( tf->create_int());
+        mi::base::Handle<const mi::neuraylib::IType> float_type( tf->create_float());
+        mi::base::Handle<mi::neuraylib::IType_list> fields( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, fields->add_type( "a", int_type.get()));
+        MI_CHECK_EQUAL( 0, fields->add_type( "b", float_type.get()));
+
+        result = module_builder->add_struct_type(
+            "Struct",
+            fields.get(),
+            /*field_defaults*/ nullptr,
+            /*field_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*struct_category*/ nullptr,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+
+        mi::base::Handle<const mi::neuraylib::IType_struct> struct_type(
+            tf->create_struct( "::self_references::Struct"));
+        MI_CHECK( struct_type);
+        mi::base::Handle<mi::neuraylib::IValue_struct> struct_value(
+            vf->create_struct( struct_type.get()));
+        mi::base::Handle<mi::neuraylib::IValue_int> a_value(
+            struct_value->get_value<mi::neuraylib::IValue_int>( 0));
+        a_value->set_value( 1);
+        mi::base::Handle<mi::neuraylib::IValue_float> b_value(
+            struct_value->get_value<mi::neuraylib::IValue_float>( 1));
+        b_value->set_value( 2.0f);
+
+        mi::base::Handle<mi::neuraylib::IType_list> parameters( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, parameters->add_type( "p", struct_type.get()));
+        mi::base::Handle<mi::neuraylib::IExpression> body(
+            ef->create_parameter( struct_type.get(), 0));
+        mi::base::Handle<mi::neuraylib::IExpression> default_expr(
+            ef->create_constant( struct_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> defaults( ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, defaults->add_expression( "p", default_expr.get()));
+
+        result = module_builder->add_function(
+            "fd_struct",
+            body.get(),
+            /*temporaries*/ nullptr,
+            parameters.get(),
+            defaults.get(),
+            /*parameter_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*return_annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*frequency_qualifier*/ mi::neuraylib::IType::MK_NONE,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+    }
+    {
+        // Bug case: add a user-defined color space constant "my_cs" and a function with a texture
+        // parameter whose default value uses "my_cs" as color space, i.e., a reference to a
+        // user-defined constant of the module "::self_references" from within that module.
+        //
+        // export const color_space my_cs = color_space( ... );
+        // export texture_2d fd_texture(
+        //     texture_2d p = texture_2d( "/mdl_elements/resources/test.png", my_cs)) { return p; }
+        //
+        // The AST builder creates the reference to the constant from the origin identifier of the
+        // color space, which is always an absolute name ("::self_references::my_cs"). Since
+        // modules cannot import themselves, that name cannot be resolved and the analysis of the
+        // module fails.
+
+        mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+            mdl_factory->create_execution_context());
+        mi::base::Handle<mi::neuraylib::IMdl_module_builder> module_builder(
+            mdl_factory->create_module_builder(
+                transaction,
+                module_db_name,
+                mi::neuraylib::MDL_VERSION_1_0,
+                mi::neuraylib::MDL_VERSION_LATEST,
+                context.get()));
+        MI_CHECK_CTX( context);
+
+        // Add the constant (without origin identifier, the constant is the origin).
+        mi::base::Handle<mi::neuraylib::IValue_struct> anonymous_color_space(
+            vf->create_color_space(
+                { 0.64f, 0.33f },
+                { 0.30f, 0.60f },
+                { 0.15f, 0.06f },
+                { 0.3127f, 0.3290f },
+                1.8f,
+                0.0f,
+                { 0.3127f, 0.3290f }));
+        MI_CHECK( anonymous_color_space);
+        mi::base::Handle<mi::neuraylib::IExpression> constant_expr(
+            ef->create_constant( anonymous_color_space.get()));
+
+        result = module_builder->add_constant(
+            "my_cs",
+            constant_expr.get(),
+            /*annotations*/ nullptr,
+            /*is_exported*/ true,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+
+        // Create a color space value that refers to the constant via its origin identifier. This
+        // requires the constant to be present in the DB.
+        mi::base::Handle<mi::neuraylib::IValue_struct> origin_color_space(
+            vf->create_color_space(
+                { 0.64f, 0.33f },
+                { 0.30f, 0.60f },
+                { 0.15f, 0.06f },
+                { 0.3127f, 0.3290f },
+                1.8f,
+                0.0f,
+                { 0.3127f, 0.3290f },
+                "::self_references::my_cs"));
+        MI_CHECK( origin_color_space);
+        mi::base::Handle<mi::neuraylib::IColor_space> color_space(
+            vf->convert_color_space( origin_color_space.get()));
+        MI_CHECK( color_space);
+        MI_CHECK_EQUAL_CSTR(
+            color_space->get_origin_identifier(), "::self_references::my_cs");
+
+        mi::base::Handle<mi::neuraylib::IValue> texture_value(
+            mdl_factory->create_texture(
+                transaction,
+                "/mdl_elements/resources/test.png",
+                mi::neuraylib::IType_texture::TS_2D,
+                color_space.get(),
+                /*selector*/ nullptr,
+                /*shared*/ false,
+                context.get()));
+        MI_CHECK_CTX( context);
+        MI_CHECK( texture_value);
+
+        // Texture parameters must be uniform.
+        mi::base::Handle<const mi::neuraylib::IType_texture> texture_type(
+            tf->create_texture( mi::neuraylib::IType_texture::TS_2D));
+        mi::base::Handle<const mi::neuraylib::IType> uniform_texture_type(
+            tf->create_alias(
+                texture_type.get(), mi::neuraylib::IType::MK_UNIFORM, /*symbol*/ nullptr));
+        mi::base::Handle<mi::neuraylib::IType_list> parameters( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, parameters->add_type( "p", uniform_texture_type.get()));
+        mi::base::Handle<mi::neuraylib::IExpression> body(
+            ef->create_parameter( uniform_texture_type.get(), 0));
+        mi::base::Handle<mi::neuraylib::IExpression> default_expr(
+            ef->create_constant( texture_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> defaults( ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, defaults->add_expression( "p", default_expr.get()));
+
+        result = module_builder->add_function(
+            "fd_texture",
+            body.get(),
+            /*temporaries*/ nullptr,
+            parameters.get(),
+            defaults.get(),
+            /*parameter_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*return_annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*frequency_qualifier*/ mi::neuraylib::IType::MK_NONE,
+            context.get());
+
+        // MDL-1312 bug: the AST builder uses the absolute name of the constant, which cannot be
+        // resolved inside the module itself. This is a known bug, hence the failure is expected.
+        // As soon as the bug is fixed, this check fails ("unexpected success") and has to be
+        // replaced by the regular check, i.e., MI_CHECK_CTX( context) and
+        // MI_CHECK_EQUAL( 0, result).
+        bool found_c108 = false;
+        for( mi::Size i = 0, n = context->get_messages_count(); i < n; ++i) {
+            mi::base::Handle<const mi::neuraylib::IMessage> message( context->get_message( i));
+            if( strstr( message->get_string(), "C108") != nullptr) {
+                found_c108 = true;
+            }
+        }
+        if( found_c108 && result != 0) {
+            std::cerr << "MDL-1312 bug: add_function() fails to reference a user-defined constant "
+                         "(color space) of the module that is being edited (expected failure)."
+                      << std::endl;
+        }
+        MI_CHECK_MSG( found_c108 && result != 0,
+            "MDL-1312 appears to be fixed: replace the expected failure by regular checks");
+    }
+}
+
+// Tests that the AST builder produces valid syntax if the names of entities of the module that is
+// edited by the module builder clash with the names of entities from other modules.
+//
+// The AST builder only creates names, it does not know which names are already taken in the
+// module. Entities from other modules are imported (and referenced) by name, hence an import can
+// clash with an entity of the edited module that has the same simple name.
+void check_module_builder_name_conflicts(
+    mi::neuraylib::ITransaction* transaction, mi::neuraylib::IMdl_factory* mdl_factory)
+{
+    mi::base::Handle<mi::neuraylib::IType_factory> tf(
+        mdl_factory->create_type_factory( transaction));
+    mi::base::Handle<mi::neuraylib::IValue_factory> vf(
+        mdl_factory->create_value_factory( transaction));
+    mi::base::Handle<mi::neuraylib::IExpression_factory> ef(
+        mdl_factory->create_expression_factory( transaction));
+
+    const char* module_db_name = "mdl::name_conflicts";
+
+    {
+        // The module defines its own enum "Enum" and then adds a function that uses the enum
+        // "Enum" from "::test_mdl$" in the parameter type, the return type, and the default.
+        //
+        // export enum Enum { one = 1, two = 2 };
+        // export ::test_mdl$::Enum fd_foreign_enum(
+        //     ::test_mdl$::Enum p = ::test_mdl$::Enum::one) { return p; }
+
+        mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+            mdl_factory->create_execution_context());
+        mi::base::Handle<mi::neuraylib::IMdl_module_builder> module_builder(
+            mdl_factory->create_module_builder(
+                transaction,
+                module_db_name,
+                mi::neuraylib::MDL_VERSION_1_0,
+                mi::neuraylib::MDL_VERSION_LATEST,
+                context.get()));
+        MI_CHECK_CTX( context);
+
+        mi::base::Handle<mi::neuraylib::IValue> one_value( vf->create_int( 1));
+        mi::base::Handle<mi::neuraylib::IExpression> one_expr(
+            ef->create_constant( one_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> enumerators(
+            ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, enumerators->add_expression( "one", one_expr.get()));
+
+        result = module_builder->add_enum_type(
+            "Enum",
+            enumerators.get(),
+            /*enumerator_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*is_exported*/ true,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+
+        mi::base::Handle<const mi::neuraylib::IType_enum> foreign_enum_type(
+            tf->create_enum( "::" TEST_MDL "::Enum"));
+        MI_CHECK( foreign_enum_type);
+        mi::base::Handle<mi::neuraylib::IValue_enum> foreign_enum_value(
+            vf->create_enum( foreign_enum_type.get()));
+        MI_CHECK_EQUAL( 0, foreign_enum_value->set_index( 0));
+
+        mi::base::Handle<mi::neuraylib::IType_list> parameters( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, parameters->add_type( "p", foreign_enum_type.get()));
+        mi::base::Handle<mi::neuraylib::IExpression> body(
+            ef->create_parameter( foreign_enum_type.get(), 0));
+        mi::base::Handle<mi::neuraylib::IExpression> default_expr(
+            ef->create_constant( foreign_enum_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> defaults( ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, defaults->add_expression( "p", default_expr.get()));
+
+        result = module_builder->add_function(
+            "fd_foreign_enum",
+            body.get(),
+            /*temporaries*/ nullptr,
+            parameters.get(),
+            defaults.get(),
+            /*parameter_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*return_annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*frequency_qualifier*/ mi::neuraylib::IType::MK_NONE,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+    }
+    {
+        // The module defines its own struct "foo_struct" and then adds a function that uses the
+        // struct "foo_struct" from "::test_mdl$" in the parameter type, the return type, and the
+        // default.
+        //
+        // export struct foo_struct { int a; };
+        // export ::test_mdl$::foo_struct fd_foreign_struct(
+        //     ::test_mdl$::foo_struct p = ::test_mdl$::foo_struct( 1, 2.0)) { return p; }
+
+        mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
+            mdl_factory->create_execution_context());
+        mi::base::Handle<mi::neuraylib::IMdl_module_builder> module_builder(
+            mdl_factory->create_module_builder(
+                transaction,
+                module_db_name,
+                mi::neuraylib::MDL_VERSION_1_0,
+                mi::neuraylib::MDL_VERSION_LATEST,
+                context.get()));
+        MI_CHECK_CTX( context);
+
+        mi::base::Handle<const mi::neuraylib::IType> int_type( tf->create_int());
+        mi::base::Handle<mi::neuraylib::IType_list> fields( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, fields->add_type( "a", int_type.get()));
+
+        result = module_builder->add_struct_type(
+            "foo_struct",
+            fields.get(),
+            /*field_defaults*/ nullptr,
+            /*field_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*struct_category*/ nullptr,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+
+        mi::base::Handle<const mi::neuraylib::IType_struct> foreign_struct_type(
+            tf->create_struct( "::" TEST_MDL "::foo_struct"));
+        MI_CHECK( foreign_struct_type);
+        mi::base::Handle<mi::neuraylib::IValue_struct> foreign_struct_value(
+            vf->create_struct( foreign_struct_type.get()));
+        mi::base::Handle<mi::neuraylib::IValue_int> a_value(
+            foreign_struct_value->get_value<mi::neuraylib::IValue_int>( 0));
+        a_value->set_value( 1);
+        mi::base::Handle<mi::neuraylib::IValue_float> b_value(
+            foreign_struct_value->get_value<mi::neuraylib::IValue_float>( 1));
+        b_value->set_value( 2.0f);
+
+        mi::base::Handle<mi::neuraylib::IType_list> parameters( tf->create_type_list());
+        MI_CHECK_EQUAL( 0, parameters->add_type( "p", foreign_struct_type.get()));
+        mi::base::Handle<mi::neuraylib::IExpression> body(
+            ef->create_parameter( foreign_struct_type.get(), 0));
+        mi::base::Handle<mi::neuraylib::IExpression> default_expr(
+            ef->create_constant( foreign_struct_value.get()));
+        mi::base::Handle<mi::neuraylib::IExpression_list> defaults( ef->create_expression_list());
+        MI_CHECK_EQUAL( 0, defaults->add_expression( "p", default_expr.get()));
+
+        result = module_builder->add_function(
+            "fd_foreign_struct",
+            body.get(),
+            /*temporaries*/ nullptr,
+            parameters.get(),
+            defaults.get(),
+            /*parameter_annotations*/ nullptr,
+            /*annotations*/ nullptr,
+            /*return_annotations*/ nullptr,
+            /*is_exported*/ true,
+            /*is_declarative*/ false,
+            /*frequency_qualifier*/ mi::neuraylib::IType::MK_NONE,
+            context.get());
+        MI_CHECK_CTX( context);
+        MI_CHECK_EQUAL( 0, result);
+    }
+}
+
 void check_module_builder_removed(
     mi::neuraylib::ITransaction* transaction, mi::neuraylib::IMdl_factory* mdl_factory)
 {
@@ -2587,7 +3044,8 @@ void check_module_transformer(
                     { "1_4",  "1_6",  mi::neuraylib::MDL_VERSION_1_6 },
                     { "1_5",  "1_6",  mi::neuraylib::MDL_VERSION_1_6 },
                     { "1_9",  "1_10", mi::neuraylib::MDL_VERSION_1_10 },
-                    { "1_10", "1_11", mi::neuraylib::MDL_VERSION_1_11 }
+                    { "1_10", "1_11", mi::neuraylib::MDL_VERSION_1_11 },
+                    { "1_11", "1_12", mi::neuraylib::MDL_VERSION_1_12 }
                 };
 
     for( const auto& d: data) {
@@ -2611,6 +3069,11 @@ void check_module_transformer(
         MI_CHECK_CTX( context);
         module_transformer->export_module( output_file_name.c_str(), context.get());
         MI_CHECK_CTX( context);
+        if( strcmp( d.from, "1_11") == 0 && strcmp( d.to, "1_12") == 0) {
+            MI_CHECK( file_contains( output_file_name, "cs_legacy"));
+            MI_CHECK( file_contains( output_file_name, "cs_lin_rec709"));
+            MI_CHECK( file_contains( output_file_name, "cs_srgb_rec709"));
+        }
         // Import again to check for correctness.
         MI_CHECK_CTX( context);
         mdl_impexp_api->load_module( transaction, output_mdl_name.c_str(), context.get());
@@ -2684,13 +3147,17 @@ void check_mdle(
         mdl_factory->create_expression_factory( transaction));
 
     {
-        // test MDLE creation with a simple material
+        // test MDLE creation with a simple material and a thumbnail
         mi::base::Handle<mi::IStructure> mdle_data(
             transaction->create<mi::IStructure>( "Mdle_data"));
         mi::base::Handle<mi::IString> prototype_name(
             mdle_data->get_value<mi::IString>( "prototype_name"));
         prototype_name->set_c_str( "mdl::" TEST_MDL "::md_1(color)");
         const char* filename = DIR_PREFIX "/md_1.mdle";
+        mi::base::Handle<mi::IString> thumbnail_path(
+            mdle_data->get_value<mi::IString>( "thumbnail_path"));
+        std::string image = MI::TEST::mi_src_path( "io/scene/mdl_elements/resources/test.png");
+        thumbnail_path->set_c_str( image.c_str());
 
         mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(
             mdl_factory->create_execution_context());
@@ -2700,6 +3167,22 @@ void check_mdle(
         MI_CHECK_EQUAL( result, 0);
 
         check_anno_origin_on_mdle( transaction, neuray, filename, "::test_mdl%24::md_1");
+
+        mi::base::Handle<const mi::IString> module_db_name(
+            mdl_factory->get_db_module_name( filename));
+        mi::base::Handle<const mi::neuraylib::IModule> module(
+            transaction->access<mi::neuraylib::IModule>( module_db_name->get_c_str()));
+        MI_CHECK( module);
+        mi::base::Handle<const mi::IArray> overloads( module->get_function_overloads( "main"));
+        MI_CHECK_EQUAL( 1, overloads->get_length());
+        mi::base::Handle<const mi::IString> overload( overloads->get_element<mi::IString>( 0));
+        mi::base::Handle<const mi::neuraylib::IFunction_definition> material(
+            transaction->access<mi::neuraylib::IFunction_definition>( overload->get_c_str()));
+        MI_CHECK( material);
+        const char* thumbnail = material->get_thumbnail();
+        MI_CHECK( thumbnail);
+        MI_CHECK_EQUAL( fs::u8path( thumbnail).generic_u8string(),
+            fs::absolute( fs::u8path( filename)).generic_u8string() + ":thumbnails/main.main.png");
     }
     {
         // test MDLE creation with a simple material (explicit annotation via API)
@@ -3283,6 +3766,8 @@ void run_tests( mi::neuraylib::INeuray* neuray)
 
         mi::base::Handle<mi::neuraylib::IMdl_factory> mdl_factory(
             neuray->get_api_component<mi::neuraylib::IMdl_factory>());
+        mi::base::Handle<mi::neuraylib::IImage_api> image_api(
+            neuray->get_api_component<mi::neuraylib::IImage_api>());
 
         install_external_resolver( neuray);
 
@@ -3299,8 +3784,11 @@ void run_tests( mi::neuraylib::INeuray* neuray)
 
         // Module builder
         check_module_builder_variants( transaction.get(), mdl_factory.get());
-        check_module_builder_resources( transaction.get(), mdl_factory.get());
+        check_module_builder_resources(
+            transaction.get(), mdl_factory.get(), image_api.get());
         check_module_builder_misc( transaction.get(), mdl_factory.get());
+        check_module_builder_name_conflicts( transaction.get(), mdl_factory.get());
+        check_module_builder_self_references( transaction.get(), mdl_factory.get());
         check_module_builder_removed( transaction.get(), mdl_factory.get());
         check_module_builder_utf8( transaction.get(), neuray);
         check_module_builder_implicit_casts( transaction.get(), mdl_factory.get());

@@ -1,29 +1,5 @@
 /***************************************************************************************************
- * Copyright (c) 2020-2026, NVIDIA CORPORATION. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *  * Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *  * Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *  * Neither the name of NVIDIA CORPORATION nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
- * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * Copyright 2026 NVIDIA Corporation. All rights reserved.
  **************************************************************************************************/
 /// \file
 /// \brief API component for MDL related import and export operations.
@@ -489,6 +465,8 @@ public:
     ///
     /// Pass to the first overload of
     /// #mi::neuraylib::IMdl_impexp_api::deserialize_function_name() during deserialization.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_function_name() const = 0;
 
     /// Returns the serialized module name.
@@ -497,6 +475,8 @@ public:
     ///
     /// Pass to #mi::neuraylib::IMdl_impexp_api::deserialize_module_name() or the second overload
     /// of #mi::neuraylib::IMdl_impexp_api::deserialize_function_name() during deserialization.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_module_name() const = 0;
 
     /// Returns the serialized function name (without the module name).
@@ -505,6 +485,8 @@ public:
     ///
     /// Pass to the second overload
     /// of #mi::neuraylib::IMdl_impexp_api::deserialize_function_name() during deserialization.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_function_name_without_module_name() const = 0;
 };
 
@@ -516,6 +498,8 @@ class IDeserialized_function_name : public
 {
 public:
     /// Returns the DB name of the function of material definition.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_db_name() const = 0;
 
     /// Returns the argument types of the serialized function call or material instance.
@@ -535,9 +519,13 @@ class IDeserialized_module_name : public
 {
 public:
     /// Returns the DB name of the module.
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_db_name() const = 0;
 
     /// Returns a string suitable for #mi::neuraylib::IMdl_impexp_api::load_module().
+    ///
+    /// Never returns \c nullptr.
     virtual const char* get_load_module_argument() const = 0;
 };
 
