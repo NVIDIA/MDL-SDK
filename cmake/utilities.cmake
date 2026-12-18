@@ -1212,7 +1212,7 @@ function(TARGET_ADD_CONTENT)
         if(_GROUP)
             string(REPLACE "/" "\\" _GROUP ${_GROUP})
         endif()
-        source_group(${_GROUP} FILES ${TARGET_ADD_CONTENT_FILE_BASE}${_FILE})
+        source_group("${_GROUP}" FILES ${TARGET_ADD_CONTENT_FILE_BASE}${_FILE})
 
         # copy commands
         if(MDL_LOG_FILE_DEPENDENCIES)
